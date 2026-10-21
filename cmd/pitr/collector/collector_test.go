@@ -13,9 +13,11 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
+	tmock "github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/percona/percona-xtradb-cluster-operator/cmd/pitr/pxc"
+	storagemock "github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage/mock"
 )
 
 func TestReadBinlog(t *testing.T) {
@@ -1014,4 +1016,64 @@ func TestRunSkipsWhenNothingNew(t *testing.T) {
 			assert.True(t, conns[1].closed, "the connection is closed after the skipped run")
 		})
 	}
+}
+
+// seekableBody matches a body that the storage client can rewind to retry a
+// request (e.g. on 429 SlowDown) and that holds want.
+func seekableBody(want string) any {
+	return tmock.MatchedBy(func(r io.Reader) bool {
+		rs, ok := r.(io.ReadSeeker)
+		if !ok {
+			return false
+		}
+		if _, err := rs.Seek(0, io.SeekStart); err != nil {
+			return false
+		}
+		data, err := io.ReadAll(rs)
+		return err == nil && string(data) == want
+	})
+}
+
+func TestFlushLastSet(t *testing.T) {
+	t.Parallel()
+
+	const uuidA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	const uuidB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	// MySQL separates the sources of a multi-source set with ",\n".
+	set := uuidA + ":1-100,\n" + uuidB + ":1-5"
+
+	s := storagemock.NewStorage(t)
+	s.On("PutObject", tmock.Anything, lastSetFilePrefix+uuidA, seekableBody(set), int64(len(set))).Return(nil).Once()
+	s.On("PutObject", tmock.Anything, lastSetFilePrefix+uuidB, seekableBody(set), int64(len(set))).Return(nil).Once()
+
+	c := &Collector{storage: s, lastUploadedSet: pxc.NewGTIDSet(set), lastSetPending: true}
+	require.NoError(t, c.flushLastSet(context.Background()))
+	assert.False(t, c.lastSetPending)
+	assert.False(t, c.lastSetWritten.IsZero())
+
+	require.NoError(t, c.flushLastSet(context.Background()), "nothing pending, nothing written")
+}
+
+func TestRecordUploadedThrottlesLastSet(t *testing.T) {
+	t.Parallel()
+
+	const uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	first := uuid + ":1-10"
+	second := uuid + ":1-20"
+	third := uuid + ":1-30"
+
+	s := storagemock.NewStorage(t)
+	s.On("PutObject", tmock.Anything, lastSetFilePrefix+uuid, seekableBody(first), int64(len(first))).Return(nil).Once()
+	s.On("PutObject", tmock.Anything, lastSetFilePrefix+uuid, seekableBody(third), int64(len(third))).Return(nil).Once()
+
+	ctx := context.Background()
+	c := &Collector{storage: s}
+
+	require.NoError(t, c.recordUploaded(ctx, pxc.NewGTIDSet(first)), "never written: written right away")
+	require.NoError(t, c.recordUploaded(ctx, pxc.NewGTIDSet(second)), "written within the interval: left out")
+	require.NoError(t, c.recordUploaded(ctx, pxc.NewGTIDSet(third)), "written within the interval: left out")
+	assert.True(t, c.lastSetPending)
+
+	require.NoError(t, c.flushLastSet(ctx), "the end of the run writes the newest set")
+	assert.False(t, c.lastSetPending)
 }

@@ -155,10 +155,6 @@ func getNonPrimaryProxySQL(ctx context.Context, cl client.Client, cr *api.Percon
 }
 
 func ProxySQLPodsWithoutOnlineWriter(ctx context.Context, cl client.Client, cr *api.PerconaXtraDBCluster) ([]string, error) {
-	if !cr.ProxySQLEnabled() {
-		return nil, NoProxyDetectedError
-	}
-
 	var pods []string
 	var errs []error
 	for i := range cr.Spec.ProxySQL.Size {

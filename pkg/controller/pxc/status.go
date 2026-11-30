@@ -140,8 +140,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateStatus(ctx context.Context, cr *ap
 		}
 	}
 
-	if cr.ProxySQLEnabled() && cr.CompareVersionWith("1.21.0") >= 0 && !cr.Spec.Pause && !cr.IsReadOnly() &&
-		cr.Status.PXC.Status == api.AppStateReady && cr.Status.ProxySQL.Status == api.AppStateReady {
+	if shouldCheckProxySQLWriterHostgroup(cr) {
 		pods, err := pxc.ProxySQLPodsWithoutOnlineWriter(ctx, r.client, cr)
 		if err != nil {
 			logf.FromContext(ctx).Info("Unable to check the ProxySQL writer hostgroup", "error", err.Error())
@@ -150,7 +149,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateStatus(ctx context.Context, cr *ap
 			cr.Status.Messages = append(cr.Status.Messages,
 				fmt.Sprintf("%s: no ONLINE servers in writer hostgroup %d on %s, writes through it fail", naming.ComponentProxySQL, queries.WriterHostgroupID, pod))
 		}
-		if len(pods) > 0 {
+		if len(pods) > 0 && int32(len(pods)) == cr.Spec.ProxySQL.Size {
 			cr.Status.ProxySQL.Status = api.AppStateInit
 		}
 	}
@@ -161,6 +160,15 @@ func (r *ReconcilePerconaXtraDBCluster) updateStatus(ctx context.Context, cr *ap
 	cr.Status.ObservedGeneration = cr.ObjectMeta.Generation
 
 	return r.writeStatus(ctx, cr)
+}
+
+func shouldCheckProxySQLWriterHostgroup(cr *api.PerconaXtraDBCluster) bool {
+	return cr.ProxySQLEnabled() &&
+		cr.CompareVersionWith("1.21.0") >= 0 &&
+		!cr.Spec.Pause &&
+		!cr.IsReadOnly() &&
+		cr.Status.PXC.Status == api.AppStateReady &&
+		cr.Status.ProxySQL.Status == api.AppStateReady
 }
 
 func (r *ReconcilePerconaXtraDBCluster) writeStatus(ctx context.Context, cr *api.PerconaXtraDBCluster) error {

@@ -226,7 +226,28 @@ type PXCSpec struct {
 	// +kubebuilder:validation:Enum={jemalloc,tcmalloc}
 	MySQLAllocator string `json:"mysqlAllocator,omitempty"`
 
+	AuditLog *AuditLogSpec `json:"auditLog,omitempty"`
+
 	*PodSpec `json:",inline"`
+}
+
+type AuditLogSpec struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// +kubebuilder:validation:MaxLength=16384
+	Filter string `json:"filter,omitempty"`
+	// +listType=map
+	// +listMapKey=user
+	UserFilters []AuditLogUserFilter `json:"userFilters,omitempty"`
+}
+
+type AuditLogUserFilter struct {
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Pattern=`^[^@*|%]{1,32}@[^@*|]{1,255}$`
+	User string `json:"user"`
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=16384
+	Filter string `json:"filter"`
 }
 
 // ServiceExpose defines the configuration options for exposing a k8s Service.
@@ -428,6 +449,41 @@ type PerconaXtraDBClusterStatus struct {
 	Size               int32                               `json:"size"`
 	Ready              int32                               `json:"ready"`
 	StorageAutoscaling map[string]StorageAutoscalingStatus `json:"storageAutoscaling,omitempty"`
+	AuditLog           *AuditLogStatus                     `json:"auditLog,omitempty"`
+}
+
+type AuditLogState string
+
+const (
+	AuditLogStateDisabled AuditLogState = "disabled"
+	AuditLogStateEnabling AuditLogState = "enabling"
+	AuditLogStateEnabled  AuditLogState = "enabled"
+	AuditLogStateError    AuditLogState = "error"
+)
+
+type AuditLogStatus struct {
+	State                    AuditLogState                `json:"state,omitempty"`
+	Rules                    []AuditLogRuleStatus         `json:"rules,omitempty"`
+	Ready                    int32                        `json:"ready"`
+	Size                     int32                        `json:"size"`
+	Message                  string                       `json:"message,omitempty"`
+	RulesHash                string                       `json:"rulesHash,omitempty"`
+	RefusedRulesHash         string                       `json:"refusedRulesHash,omitempty"`
+	LastChecked              *metav1.Time                 `json:"lastChecked,omitempty"`
+	InstallAttemptGeneration int64                        `json:"installAttemptGeneration,omitempty"`
+	Pods                     map[string]AuditLogPodStatus `json:"pods,omitempty"`
+}
+
+type AuditLogRuleStatus struct {
+	User   string `json:"user"`
+	Filter string `json:"filter"`
+	Source string `json:"source"`
+}
+
+type AuditLogPodStatus struct {
+	RulesHash string       `json:"rulesHash,omitempty"`
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	Rotated   bool         `json:"rotated,omitempty"`
 }
 
 // TODO: add replication status(error,active and etc)
@@ -1745,6 +1801,11 @@ func (cr *PerconaXtraDBCluster) Version() *v.Version {
 // Returns -1, 0, or 1 if given version is smaller, equal, or larger than the current version, respectively.
 func (cr *PerconaXtraDBCluster) CompareVersionWith(ver string) int {
 	return cr.Version().Compare(v.Must(v.NewVersion(ver)))
+}
+
+func (cr *PerconaXtraDBCluster) AuditLogManaged() bool {
+	auditLog := cr.Spec.PXC.AuditLog
+	return auditLog != nil && auditLog.Enabled
 }
 
 // MySQL defaults for SOURCE_RETRY_COUNT and SOURCE_CONNECT_RETRY. The

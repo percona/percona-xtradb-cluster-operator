@@ -3289,3 +3289,150 @@ wait_cluster_initializing() {
 	done
 	echo ".Ok"
 }
+
+audit_sql() {
+	local pod=$1
+	local sql=$2
+
+	kubectl_bin exec "$pod" -c pxc -- bash -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -s -e "$0"' "$sql"
+}
+
+audit_on_disk() {
+	local pod=$1
+	local marker=$2
+
+	kubectl_bin exec "$pod" -c pxc -- bash -c 'cat /var/lib/mysql/audit_filter* 2>/dev/null | grep -c -F -- "$0" || true' "$marker"
+}
+
+audit_capture_start() {
+	local pod=$1
+	local out=$2
+
+	kubectl logs -f "$pod" -c logs --since=1s >"$out" 2>/dev/null &
+	echo $!
+}
+
+audit_capture_stop() {
+	kill "$@" 2>/dev/null || :
+}
+
+audit_shipped() {
+	local capture=$1
+	local marker=$2
+	local key=${3:-file}
+
+	grep -F -- "$marker" "$capture" | jq -R -r --arg k "$key" 'fromjson? | .[$k] // ""' | grep -c 'audit_filter' || :
+}
+
+audit_events() {
+	local capture=$1
+
+	jq -R -r 'fromjson? | .file // ""' "$capture" | grep -c 'audit_filter' || :
+}
+
+audit_pod_state() {
+	local cluster=$1
+	local pod
+
+	for pod in $(kubectl_bin get pods -l "app.kubernetes.io/instance=$cluster,app.kubernetes.io/component=pxc" -o name | sort); do
+		pod=${pod#pod/}
+		echo "$pod $(kubectl_bin get pod "$pod" -o jsonpath='{.metadata.uid} {range .status.containerStatuses[*]}{.name}={.restartCount} {end}') $(audit_sql "$pod" "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Uptime'")"
+	done
+}
+
+audit_check_pods_unchanged() {
+	local cluster=$1
+	local before=$2
+	local now
+
+	now=$(audit_pod_state "$cluster")
+	if [[ "$(echo "$before" | awk '{$NF=""; print}')" != "$(echo "$now" | awk '{$NF=""; print}')" ]]; then
+		echo "pods changed: before [$before] now [$now]"
+		exit 1
+	fi
+	paste <(echo "$before" | awk '{print $NF}') <(echo "$now" | awk '{print $NF}') | while read -r b n; do
+		if [[ $n -lt $b ]]; then
+			echo "mysqld restarted: uptime $b -> $n"
+			exit 1
+		fi
+	done
+}
+
+wait_audit_state() {
+	local cluster=$1
+	local state=$2
+	local ready=${3:-}
+	local max_retry=${4:-120}
+	local retry=0
+	local got
+	local got_ready
+
+	until [[ $got == "$state" && (-z $ready || $got_ready == "$ready") ]]; do
+		got=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.state}')
+		got_ready=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.ready}')
+		sleep 5
+		((retry += 1))
+		if [[ $retry -ge $max_retry ]]; then
+			kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog}'
+			echo "status.auditLog.state is $got, ready $got_ready; expected $state $ready"
+			exit 1
+		fi
+	done
+}
+
+wait_audit_rules() {
+	local cluster=$1
+	local jsonpath=$2
+	local expected=$3
+	local max_retry=${4:-120}
+	local retry=0
+
+	until [[ "$(kubectl_bin get pxc "$cluster" -o jsonpath="$jsonpath")" == "$expected" ]]; do
+		sleep 5
+		((retry += 1))
+		if [[ $retry -ge $max_retry ]]; then
+			kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog}'
+			echo "$jsonpath is not $expected"
+			exit 1
+		fi
+	done
+}
+
+audit_operator_rows() {
+	local pod=$1
+
+	if [[ "$(audit_sql "$pod" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='mysql' AND table_name='audit_log_user'")" == "0" ]]; then
+		echo 0
+		return
+	fi
+	audit_sql "$pod" "SELECT (SELECT COUNT(*) FROM mysql.audit_log_user WHERE filtername LIKE 'percona\\_operator\\_audit\\_%') + (SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name LIKE 'percona\\_operator\\_audit\\_%')"
+}
+
+audit_wait_link() {
+	local want=$1
+	shift
+	local pod retry
+
+	for pod in "$@"; do
+		retry=0
+		until kubectl_bin exec "$pod" -c logs -- bash -c 'if [ "$0" = present ]; then [ -L /tmp/fluentbit/audit/audit_filter.log ]; else [ ! -L /tmp/fluentbit/audit/audit_filter.log ]; fi' "$want"; do
+			sleep 5
+			((retry += 1))
+			if [[ $retry -ge 36 ]]; then
+				echo "$pod: audit link not $want after 3 minutes"
+				exit 1
+			fi
+		done
+	done
+}
+
+audit_check_offset_db() {
+	local pod
+
+	for pod in "$@"; do
+		kubectl_bin exec "$pod" -c logs -- test -f /var/lib/mysql/flb_audit.db || {
+			echo "$pod: /var/lib/mysql/flb_audit.db is not on disk"
+			exit 1
+		}
+	done
+}

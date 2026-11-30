@@ -1,3 +1,7 @@
+audit-log,8.0
+audit-log,8.4
+audit-log-manual,8.0
+audit-log-manual,8.4
 auto-tuning,8.0
 allocator,8.0
 allocator,8.4

@@ -1,0 +1,182 @@
+#!/bin/bash
+
+set -o errexit
+
+test_dir=$(realpath $(dirname $0))
+. ${test_dir}/../functions
+
+if [[ $IMAGE_PXC =~ 5\.7 ]]; then
+	echo "Skipping audit-log-manual test because 5.7 doesn't support it!"
+	exit 0
+fi
+
+set_debug
+
+echo "evidence: $tmp_dir"
+
+cluster="audit-manual"
+pods=("$cluster-pxc-0" "$cluster-pxc-1" "$cluster-pxc-2")
+mine='{"filter":{"class":{"name":"general"}}}'
+mine_app='{"filter":{"log":false}}'
+captures=()
+
+save_status() {
+	local stage=$1
+
+	kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog}' >"$tmp_dir/status-$stage.json"
+	echo "status.auditLog after $stage: $(cat "$tmp_dir/status-$stage.json")"
+}
+
+start_captures() {
+	local stage=$1
+	local pod
+
+	captures=()
+	for pod in "${pods[@]}"; do
+		captures+=("$(audit_capture_start "$pod" "$tmp_dir/logs-$stage-$pod.json")")
+	done
+	sleep 3
+}
+
+stop_captures() {
+	audit_capture_stop "${captures[@]}"
+}
+
+expect_eq() {
+	if [[ "$1" != "$2" ]]; then
+		echo "$3: got [$1], expected [$2]"
+		exit 1
+	fi
+}
+
+check_shipped_by() {
+	local stage=$1
+	local own=$2
+	local operator=$3
+	local pod marker i=0
+
+	for pod in "${pods[@]}"; do
+		marker="audit_${stage}_${i}_$RANDOM"
+		audit_sql "$pod" "CREATE TABLE auditdb.$marker (id int primary key)"
+		sleep 10
+		on_disk=$(audit_on_disk "$pod" "$marker")
+		[[ $on_disk -gt 0 ]] || {
+			echo "$pod: $marker is not recorded on disk"
+			exit 1
+		}
+		expect_eq "$(audit_shipped "$tmp_dir/logs-$stage-$pod.json" "$marker" own_file)" "$((own * on_disk))" "$pod: $marker shipped by the user's INPUT"
+		expect_eq "$(audit_shipped "$tmp_dir/logs-$stage-$pod.json" "$marker" file)" "$((operator * on_disk))" "$pod: $marker shipped by the operator's INPUT"
+		i=$((i + 1))
+	done
+}
+
+rules_in_db() {
+	audit_sql "${pods[0]}" "SELECT CONCAT(username, '@', userhost, ' ', filtername) FROM mysql.audit_log_user ORDER BY 1"
+}
+
+wait_pods_replaced() {
+	local before=$1
+	local retry=0
+	local pod
+
+	for pod in "${pods[@]}"; do
+		until [[ "$(kubectl_bin get pod "$pod" -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$(echo "$before" | awk -v p="$pod" '$1 == p {print $2}')" ]]; do
+			sleep 10
+			((retry += 1))
+			if [[ $retry -ge 180 ]]; then
+				echo "$pod was not replaced"
+				exit 1
+			fi
+		done
+	done
+	wait_cluster_consistency "$cluster" 3 2
+}
+
+create_infra "$namespace"
+
+desc 'create a 1.20.0 cluster with the log collector and an own audit INPUT'
+spinup_pxc "$cluster" "$test_dir/conf/audit-log-manual.yml" 3 10
+audit_sql "${pods[0]}" "CREATE DATABASE IF NOT EXISTS auditdb"
+
+desc 'set audit up by hand'
+if [[ "$(audit_sql "${pods[0]}" "SELECT (SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name='audit_log_filter' AND plugin_status='ACTIVE') + (SELECT COUNT(*) FROM mysql.component WHERE component_urn='file://component_audit_log_filter')")" == "0" ]]; then
+	kubectl_bin exec "${pods[0]}" -c pxc -- bash -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot mysql </usr/share/percona-xtradb-cluster/audit_log_filter_linux_install.sql'
+fi
+audit_sql "${pods[0]}" "CREATE USER IF NOT EXISTS 'appuser'@'%' IDENTIFIED BY 'Appuser_pass1'; CREATE USER IF NOT EXISTS 'other'@'%' IDENTIFIED BY 'Other_pass1'"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT audit_log_filter_set_filter('mine', '$mine')")" "OK" "set_filter mine"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT audit_log_filter_set_filter('mine_app', '$mine_app')")" "OK" "set_filter mine_app"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT audit_log_filter_set_user('%', 'mine')")" "OK" "set_user %"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT audit_log_filter_set_user('appuser@%', 'mine_app')")" "OK" "set_user appuser"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT audit_log_filter_set_user('other@%', 'mine')")" "OK" "set_user other"
+for pod in "${pods[@]:1}"; do
+	expect_eq "$(audit_sql "$pod" "SELECT audit_log_filter_flush()")" "OK" "$pod: flush"
+done
+hand_rules=$(rules_in_db)
+echo "hand-made rules: $hand_rules"
+start_captures manual
+check_shipped_by manual 1 0
+stop_captures
+
+desc "bump crVersion to $OPERATOR_VERSION without the field"
+before=$(audit_pod_state "$cluster")
+start_captures upgrade
+patch_cluster "$cluster" "{\"spec\":{\"crVersion\":\"$OPERATOR_VERSION\",\"initContainer\":{\"image\":null}}}"
+wait_pods_replaced "$before"
+stop_captures
+wait_audit_state "$cluster" disabled
+save_status upgrade
+expect_eq "$(rules_in_db)" "$hand_rules" "rules after the upgrade"
+audit_wait_link absent "${pods[@]}"
+start_captures upgraded
+check_shipped_by upgraded 1 0
+
+desc 'the nightly command still rotates through logrotate'
+pod=${pods[0]}
+kubectl_bin exec "$pod" -c logrotate -- bash -c '/opt/percona/logcollector/logrotate/run-logrotate.sh "$LOGROTATE_STATUS_FILE" -f /opt/percona/logcollector/logrotate/logrotate-mysql.conf'
+kubectl_bin exec "$pod" -c logrotate -- test -f /var/lib/mysql/audit_filter.log.1
+sleep 5
+kubectl_bin exec "$pod" -c logrotate -- test -f /var/lib/mysql/audit_filter.log
+check_shipped_by upgraded 1 0
+stop_captures
+
+desc 'move the rules into the CR, drop the own INPUT, enable'
+before=$(audit_pod_state "$cluster")
+start_captures enable
+patch_cluster "$cluster" "$(jq -nc --arg f "$mine" --arg a "$mine_app" '{spec: {logcollector: {configuration: null}, pxc: {auditLog: {enabled: true, filter: $f, userFilters: [{user: "appuser@%", filter: $a}]}}}}')"
+wait_pods_replaced "$before"
+stop_captures
+wait_audit_state "$cluster" enabled 3 240
+save_status enabled
+audit_wait_link present "${pods[@]}"
+audit_check_offset_db "${pods[@]}"
+status_rules=$(kubectl_bin get pxc "$cluster" -o jsonpath='{range .status.auditLog.rules[*]}{.user} {.filter}{"\n"}{end}' | sort)
+db_rules=$(rules_in_db | sed -e 's/^%@% /% /')
+expect_eq "$db_rules" "$status_rules" "rules in the database and in the status"
+expect_eq "$(echo "$status_rules" | awk '{print $1}' | tr '\n' ' ')" "% appuser@% " "rules in the status"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='mine'")" "1" "filter mine kept"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_user WHERE filtername IN ('mine', 'mine_app')")" "0" "hand-made filters assigned"
+kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.message}' | grep -q 'other@% -> mine' || {
+	echo "status message does not name other@% -> mine"
+	exit 1
+}
+kubectl_bin get events --field-selector reason=AuditRuleReplaced -o jsonpath='{.items[*].message}' | grep -q 'other@% -> mine' || {
+	echo "no AuditRuleReplaced event for other@% -> mine"
+	exit 1
+}
+start_captures enabled
+check_shipped_by enabled 0 1
+stop_captures
+
+desc 'disable'
+before=$(audit_pod_state "$cluster")
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"enabled":false}}}}'
+wait_audit_state "$cluster" disabled
+save_status disabled
+expect_eq "$(audit_operator_rows "${pods[0]}")" "0" "operator rows after disable"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_user WHERE username='%'")" "0" "rule for %"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='mine'")" "1" "filter mine kept"
+audit_check_pods_unchanged "$cluster" "$before"
+
+echo "evidence: $tmp_dir"
+destroy "$namespace"
+desc "test passed"

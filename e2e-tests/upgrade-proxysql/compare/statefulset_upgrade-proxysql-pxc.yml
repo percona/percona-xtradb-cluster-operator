@@ -82,6 +82,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - logrotate
           command:
@@ -109,6 +111,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - mysqld
           command:
@@ -286,6 +290,11 @@ spec:
             secretName: upgrade-proxysql-mysql-init
         - emptyDir: {}
           name: bin
+        - configMap:
+            defaultMode: 420
+            name: upgrade-proxysql-audit-flag
+            optional: true
+          name: audit-flag
   updateStrategy:
     type: OnDelete
   volumeClaimTemplates:

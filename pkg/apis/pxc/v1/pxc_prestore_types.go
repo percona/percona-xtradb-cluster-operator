@@ -89,6 +89,10 @@ const (
 	RestoreSucceeded      RestoreState = "Succeeded"
 )
 
+func (s RestoreState) Finished() bool {
+	return s == RestoreSucceeded || s == RestoreFailed
+}
+
 const AnnotationUnsafePITR = "percona.com/unsafe-pitr"
 
 func (cr *PerconaXtraDBClusterRestore) CheckNsetDefaults() error {

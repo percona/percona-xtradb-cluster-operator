@@ -446,8 +446,8 @@ func (r *ReconcilePerconaXtraDBCluster) handleMonitorUser(ctx context.Context, c
 				}
 			}
 
-			if !ver.LessThan(mysql84) {
-				if err := r.grantMonitorUserAuditAdminPrivilege(ctx, internalSecrets, um); err != nil {
+			if annotation := monitorAuditAdminAnnotation(cr, ver); annotation != "" {
+				if err := r.grantMonitorUserAuditAdminPrivilege(ctx, internalSecrets, um, annotation); err != nil {
 					return errors.Wrap(err, "monitor user grant audit admin privilege")
 				}
 			}
@@ -1179,10 +1179,20 @@ func (r *ReconcilePerconaXtraDBCluster) grantMonitorUserPrivilege(ctx context.Co
 	return nil
 }
 
-func (r *ReconcilePerconaXtraDBCluster) grantMonitorUserAuditAdminPrivilege(ctx context.Context, internalSysSecretObj *corev1.Secret, um *users.Manager) error {
+func monitorAuditAdminAnnotation(cr *api.PerconaXtraDBCluster, ver *version.Version) string {
+	switch {
+	case !ver.LessThan(mysql84):
+		return "grant-for-1.20.0-audit-admin"
+	case !ver.LessThan(mysql80) && cr.CompareVersionWith("1.21.0") >= 0:
+		return "grant-for-1.21.0-audit-admin"
+	default:
+		return ""
+	}
+}
+
+func (r *ReconcilePerconaXtraDBCluster) grantMonitorUserAuditAdminPrivilege(ctx context.Context, internalSysSecretObj *corev1.Secret, um *users.Manager, annotationName string) error {
 	log := logf.FromContext(ctx)
 
-	annotationName := "grant-for-1.20.0-audit-admin"
 	if internalSysSecretObj.Annotations[annotationName] == "done" {
 		return nil
 	}

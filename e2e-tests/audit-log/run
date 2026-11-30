@@ -1,0 +1,247 @@
+#!/bin/bash
+
+set -o errexit
+
+test_dir=$(realpath $(dirname $0))
+. ${test_dir}/../functions
+
+if [[ $IMAGE_PXC =~ 5\.7 ]]; then
+	echo "Skipping audit-log test because 5.7 doesn't support it!"
+	exit 0
+fi
+
+set_debug
+
+echo "evidence: $tmp_dir"
+
+cluster="audit-log"
+pods=("$cluster-pxc-0" "$cluster-pxc-1" "$cluster-pxc-2")
+default_filter="percona_operator_audit_default_v1"
+audit_file="/var/lib/mysql/audit_filter.log"
+captures=()
+
+save_status() {
+	local stage=$1
+
+	kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog}' >"$tmp_dir/status-$stage.json"
+	echo "status.auditLog after $stage: $(cat "$tmp_dir/status-$stage.json")"
+}
+
+start_captures() {
+	local stage=$1
+	local pod
+
+	captures=()
+	for pod in "${pods[@]}"; do
+		captures+=("$(audit_capture_start "$pod" "$tmp_dir/logs-$stage-$pod.json")")
+	done
+	sleep 3
+}
+
+stop_captures() {
+	audit_capture_stop "${captures[@]}"
+}
+
+expect_eq() {
+	if [[ "$1" != "$2" ]]; then
+		echo "$3: got [$1], expected [$2]"
+		exit 1
+	fi
+}
+
+check_statement() {
+	local stage=$1
+	local sql=$2
+	local recorded=$3
+	local pod marker i=0
+
+	for pod in "${pods[@]}"; do
+		marker="audit_${stage}_${i}_$RANDOM"
+		audit_sql "$pod" "$(printf "$sql" "$marker")"
+		sleep 10
+		on_disk=$(audit_on_disk "$pod" "$marker")
+		if [[ $recorded == 1 ]]; then
+			[[ $on_disk -gt 0 ]] || {
+				echo "$pod: $marker is not recorded on disk"
+				exit 1
+			}
+			expect_eq "$(audit_shipped "$tmp_dir/logs-$stage-$pod.json" "$marker")" "$on_disk" "$pod: shipped events of $marker (one per record on disk)"
+			expect_eq "$(grep -F -- "$marker" "$tmp_dir/logs-$stage-$pod.json" | jq -R -r 'fromjson? | .file' | sort -u)" "$audit_file" "$pod: file key of $marker"
+		else
+			expect_eq "$on_disk" "0" "$pod: records of $marker on disk"
+			expect_eq "$(audit_shipped "$tmp_dir/logs-$stage-$pod.json" "$marker")" "0" "$pod: shipped events of $marker"
+		fi
+		i=$((i + 1))
+	done
+}
+
+create_infra "$namespace"
+
+desc 'create PXC cluster with the log collector'
+spinup_pxc "$cluster" "$test_dir/conf/$cluster.yml" 3 10
+audit_sql "${pods[0]}" "CREATE DATABASE IF NOT EXISTS auditdb"
+
+desc 'enable audit with the built-in filter'
+before=$(audit_pod_state "$cluster")
+start_captures enable
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"enabled":true}}}}'
+wait_audit_state "$cluster" enabled 3
+save_status enable
+audit_wait_link present "${pods[@]}"
+audit_check_offset_db "${pods[@]}"
+expect_eq "$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[*].user}')" "%" "rules"
+expect_eq "$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[0].filter}')" "$default_filter" "rule filter"
+expect_eq "$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[0].source}')" "default" "rule source"
+check_statement enable "CREATE TABLE auditdb.%s (id int primary key)" 1
+for pod in "${pods[@]}"; do
+	dup=$(jq -R -c 'fromjson? | select((.file // "") | test("mysqld-error")) | .log' "$tmp_dir/logs-enable-$pod.json" | sort | uniq -d | wc -l | tr -d ' ')
+	expect_eq "$dup" "0" "$pod: mysqld-error.log lines shipped twice"
+done
+
+desc 'a SELECT is not recorded by the built-in filter'
+check_statement enable "SELECT '%s'" 0
+stop_captures
+audit_check_pods_unchanged "$cluster" "$before"
+
+desc 'log everything through spec.pxc.auditLog.filter'
+before=$(audit_pod_state "$cluster")
+start_captures everything
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":"{\"filter\": {\"log\": true}}"}}}}'
+wait_audit_rules "$cluster" '{.status.auditLog.rules[0].source}' spec
+wait_audit_state "$cluster" enabled 3
+save_status everything
+new_filter=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[0].filter}')
+[[ $new_filter =~ ^percona_operator_audit_[0-9a-f]{8}$ ]] || {
+	echo "unexpected filter name $new_filter"
+	exit 1
+}
+expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='$default_filter'")" "0" "old operator filter"
+check_statement everything "SELECT '%s'" 1
+stop_captures
+audit_check_pods_unchanged "$cluster" "$before"
+
+desc 'a rule for one account'
+before=$(audit_pod_state "$cluster")
+audit_sql "${pods[0]}" "CREATE USER IF NOT EXISTS 'audtest'@'%' IDENTIFIED BY 'Audtest_pass1'"
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"userFilters":[{"user":"audtest@%","filter":"{\"filter\": {\"log\": false}}"}]}}}}'
+wait_audit_rules "$cluster" '{.status.auditLog.rules[?(@.user=="audtest@%")].source}' spec
+wait_audit_state "$cluster" enabled 3
+save_status userfilter
+expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_user WHERE username='audtest' AND userhost='%'")" "1" "audtest rule in mysql.audit_log_user"
+audit_check_pods_unchanged "$cluster" "$before"
+
+desc 'a broken definition keeps the previous rules'
+before=$(audit_pod_state "$cluster")
+start_captures broken
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":"{\"filter\":"}}}}'
+wait_audit_state "$cluster" error
+save_status broken
+kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.message}' | grep -q 'auditLog.filter' || {
+	echo "error message does not name auditLog.filter"
+	exit 1
+}
+check_statement broken "SELECT '%s'" 1
+stop_captures
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":""}}}}'
+wait_audit_rules "$cluster" '{.status.auditLog.rules[?(@.user=="%")].filter}' "$default_filter"
+wait_audit_state "$cluster" enabled 3
+audit_check_pods_unchanged "$cluster" "$before"
+
+desc 'the nightly command rotates through the server'
+before=$(audit_pod_state "$cluster")
+start_captures nightly
+pod=${pods[0]}
+kubectl_bin exec "$pod" -c logrotate -- touch -d '2026-01-02 03:04:05 UTC' /var/lib/mysql/audit_filter.log.1
+stamped_before=$(kubectl_bin exec "$pod" -c logrotate -- bash -c 'ls /var/lib/mysql/audit_filter.2*.log 2>/dev/null | wc -l')
+kubectl_bin exec "$pod" -c logrotate -- bash -c '/opt/percona/logcollector/logrotate/run-logrotate.sh "$LOGROTATE_STATUS_FILE" /opt/percona/logcollector/logrotate/logrotate-mysql.conf'
+stamped_after=$(kubectl_bin exec "$pod" -c logrotate -- bash -c 'ls /var/lib/mysql/audit_filter.2*.log 2>/dev/null | wc -l')
+[[ $stamped_after -gt $stamped_before ]] || {
+	echo "no new timestamped audit file: $stamped_before -> $stamped_after"
+	exit 1
+}
+kubectl_bin exec "$pod" -c logrotate -- test -f /var/lib/mysql/audit_filter.20260102T030405.log.1
+kubectl_bin exec "$pod" -c logrotate -- test ! -e /var/lib/mysql/audit_filter.log.1
+kubectl_bin exec "$pod" -c logrotate -- test -f /var/lib/mysql/audit_filter.log
+check_statement nightly "CREATE TABLE auditdb.%s (id int primary key)" 1
+stop_captures
+audit_check_pods_unchanged "$cluster" "$before"
+
+desc 'a node stopped uncleanly comes back while audit is on'
+victim=${pods[1]}
+kubectl_bin delete pod "$victim" --grace-period=0 --force
+wait_for_running "$cluster-pxc" 3
+wait_pod "$victim"
+kubectl_bin logs "$victim" -c pxc | grep -q 'Recovered position' || {
+	echo "$victim did not go through wsrep recovery"
+	exit 1
+}
+wait_audit_state "$cluster" enabled 3 240
+save_status unclean
+
+desc 'disable audit'
+before=$(audit_pod_state "$cluster")
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"enabled":false}}}}'
+wait_audit_state "$cluster" disabled
+save_status disabled
+expect_eq "$(audit_operator_rows "${pods[0]}")" "0" "operator rows after disable"
+audit_wait_link absent "${pods[@]}"
+start_captures disabled
+check_statement disabled "CREATE TABLE auditdb.%s (id int primary key)" 0
+for pod in "${pods[@]}"; do
+	expect_eq "$(audit_events "$tmp_dir/logs-disabled-$pod.json")" "0" "$pod: audit events after disable"
+done
+stop_captures
+audit_check_pods_unchanged "$cluster" "$before"
+
+desc 'enable again while one pod is deleted'
+victim=${pods[2]}
+kubectl_bin logs "$victim" -c logs >"$tmp_dir/logs-reenable-$victim-old.json"
+start_captures reenable
+patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"enabled":true}}}}'
+kubectl_bin delete pod "$victim" --wait=false
+sleep 20
+stop_captures
+wait_for_running "$cluster-pxc" 3
+wait_pod "$victim"
+kubectl logs -f "$victim" -c logs >"$tmp_dir/logs-reenable-$victim.json" 2>/dev/null &
+victim_capture=$!
+wait_audit_state "$cluster" enabled 3 240
+save_status reenabled
+audit_wait_link present "${pods[@]}"
+audit_check_offset_db "${pods[@]}"
+marker="audit_victim_$RANDOM"
+audit_sql "$victim" "CREATE TABLE auditdb.$marker (id int primary key)"
+sleep 10
+expect_eq "$(audit_on_disk "$victim" "$marker")" "1" "$victim: records of $marker on disk"
+expect_eq "$(audit_shipped "$tmp_dir/logs-reenable-$victim.json" "$marker")" "1" "$victim: shipped events of $marker"
+audit_capture_stop "$victim_capture"
+[[ "$(audit_events "$tmp_dir/logs-reenable-$victim-old.json")" -gt 0 ]] || {
+	echo "$victim: no audit events before the restart to compare with"
+	exit 1
+}
+dup_ids=$(cat "$tmp_dir/logs-reenable-$victim-old.json" "$tmp_dir/logs-reenable-$victim.json" \
+	| jq -R -r 'fromjson? | select((.file // "") | test("audit_filter")) | .log' \
+	| grep -o '<RECORD_ID>[^<]*</RECORD_ID>' | sort | uniq -d | wc -l | tr -d ' ')
+expect_eq "$dup_ids" "0" "$victim: audit record ids shipped twice"
+
+desc 'audit without the log collector is refused'
+kubectl_bin apply -f "$conf_dir/client.yml"
+apply_config "$test_dir/conf/audit-log-no-collector.yml"
+wait_for_running "audit-log-nolc-pxc" 1
+wait_audit_state audit-log-nolc error
+kubectl_bin get pxc audit-log-nolc -o jsonpath='{.status.auditLog}' >"$tmp_dir/status-nolc.json"
+grep -q 'log collector is required' "$tmp_dir/status-nolc.json" || {
+	echo "error message does not name the log collector: $(cat "$tmp_dir/status-nolc.json")"
+	exit 1
+}
+wait_pod audit-log-nolc-pxc-0
+nolc_rows=""
+for _ in $(seq 1 12); do
+	nolc_rows=$(audit_operator_rows audit-log-nolc-pxc-0) && [[ -n $nolc_rows ]] && break
+	sleep 5
+done
+expect_eq "$nolc_rows" "0" "operator rows without the log collector"
+
+echo "evidence: $tmp_dir"
+destroy "$namespace"
+desc "test passed"

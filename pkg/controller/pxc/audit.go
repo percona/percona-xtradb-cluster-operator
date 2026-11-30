@@ -60,14 +60,12 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		return nil
 	}
 
-	restores := &api.PerconaXtraDBClusterRestoreList{}
-	if err := r.client.List(ctx, restores, client.InNamespace(cr.Namespace)); err != nil {
-		return errors.Wrap(err, "list restores")
+	restoring, err := r.isRestoreRunning(ctx, cr.Name, cr.Namespace)
+	if err != nil {
+		return errors.Wrap(err, "check restore")
 	}
-	for _, restore := range restores.Items {
-		if restore.Spec.PXCCluster == cr.Name && !restore.Status.State.Finished() {
-			return nil
-		}
+	if restoring {
+		return nil
 	}
 
 	if !cr.AuditLogManaged() {

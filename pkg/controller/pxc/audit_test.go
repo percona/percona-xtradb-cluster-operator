@@ -641,7 +641,7 @@ func TestReconcileAuditLog_FailedRemovalWithTheLogCollectorOffIsInTheStatus(t *t
 	assert.EqualValues(t, 0, cr.Status.AuditLog.Ready)
 }
 
-func TestReconcileAuditLog_WaitsWhileARestoreIsNotFinished(t *testing.T) {
+func TestReconcileAuditLog_WaitsWhileARestoreRuns(t *testing.T) {
 	tests := []struct {
 		name  string
 		setup func(t *testing.T, cr *api.PerconaXtraDBCluster) *fakeAuditCluster
@@ -672,7 +672,7 @@ func TestReconcileAuditLog_WaitsWhileARestoreIsNotFinished(t *testing.T) {
 			restore := &api.PerconaXtraDBClusterRestore{
 				ObjectMeta: metav1.ObjectMeta{Name: "restore1", Namespace: cr.Namespace},
 				Spec:       api.PerconaXtraDBClusterRestoreSpec{PXCCluster: cr.Name},
-				Status:     api.PerconaXtraDBClusterRestoreStatus{State: api.RestorePrepareCluster},
+				Status:     api.PerconaXtraDBClusterRestoreStatus{State: api.RestoreStartCluster},
 			}
 			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, restore, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
@@ -687,6 +687,21 @@ func TestReconcileAuditLog_WaitsWhileARestoreIsNotFinished(t *testing.T) {
 			assert.NotEmpty(t, fa.log)
 		})
 	}
+}
+
+func TestReconcileAuditLog_RestoreStuckBeforeStoppingTheClusterDoesNotBlock(t *testing.T) {
+	cr := auditCR()
+	fa := newFakeAuditCluster()
+	restore := &api.PerconaXtraDBClusterRestore{
+		ObjectMeta: metav1.ObjectMeta{Name: "restore1", Namespace: cr.Namespace},
+		Spec:       api.PerconaXtraDBClusterRestoreSpec{PXCCluster: cr.Name},
+		Status:     api.PerconaXtraDBClusterRestoreStatus{State: api.RestoreStarting},
+	}
+	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, restore, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
+	assert.NotEmpty(t, fa.log)
 }
 
 func TestReconcileAuditLog_SkipsWhenFresh(t *testing.T) {

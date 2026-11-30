@@ -9,6 +9,16 @@ log() {
 	echo "{\"time\":\"${date}\", \"message\": \"${message}\"}"
 }
 
+# Replaces the own check of a 'server <name> ...' line with
+# 'track galera-nodes/<name>'.
+track_galera_nodes() {
+	local server=$1
+	local node_name
+	node_name=$(echo "$server" | cut -d ' ' -f 2)
+
+	echo "${server// check / } track galera-nodes/${node_name}"
+}
+
 function main() {
 	log "Running $0"
 
@@ -53,23 +63,26 @@ function main() {
 	done
 
 	# Every backend runs haproxy_check_pxc.sh against port 33062 of the same host,
-	# so the servers in galera-replica-nodes and the backup servers in
-	# galera-admin-nodes and galera-mysqlx-nodes mirror the corresponding server
-	# in galera-nodes, which lists every node, instead of running duplicate checks.
+	# so every server in galera-admin-nodes, galera-mysqlx-nodes and
+	# galera-replica-nodes mirrors the corresponding server in galera-nodes, which
+	# lists every node, instead of running duplicate checks. HAProxy still runs the
+	# on-marked-up and on-marked-down actions of a tracking server.
 	# 'track' needs a checked server, so skip this if HA_SERVER_OPTIONS has no check.
 	if [[ " $SERVER_OPTIONS " == *" check "* ]]; then
 		for i in "${!NODE_LIST_ADMIN[@]}"; do
-			node_name=$(echo "${NODE_LIST_ADMIN[i]}" | cut -d ' ' -f 2)
-			NODE_LIST_ADMIN[i]="${NODE_LIST_ADMIN[i]// check / } track galera-nodes/${node_name}"
+			NODE_LIST_ADMIN[i]=$(track_galera_nodes "${NODE_LIST_ADMIN[i]}")
 		done
 		for i in "${!NODE_LIST_MYSQLX[@]}"; do
-			node_name=$(echo "${NODE_LIST_MYSQLX[i]}" | cut -d ' ' -f 2)
-			NODE_LIST_MYSQLX[i]="${NODE_LIST_MYSQLX[i]// check / } track galera-nodes/${node_name}"
+			NODE_LIST_MYSQLX[i]=$(track_galera_nodes "${NODE_LIST_MYSQLX[i]}")
 		done
 		for i in "${!NODE_LIST_REPL[@]}"; do
-			node_name=$(echo "${NODE_LIST_REPL[i]}" | cut -d ' ' -f 2)
-			NODE_LIST_REPL[i]="${NODE_LIST_REPL[i]// check / } track galera-nodes/${node_name}"
+			NODE_LIST_REPL[i]=$(track_galera_nodes "${NODE_LIST_REPL[i]}")
 		done
+		# pxc-0 is kept out of the lists above and added in front of them below
+		if [ -n "$firs_node" ]; then
+			firs_node_admin=$(track_galera_nodes "$firs_node_admin")
+			firs_node_mysqlx=$(track_galera_nodes "$firs_node_mysqlx")
+		fi
 	fi
 
 	if [ -n "$firs_node" ]; then

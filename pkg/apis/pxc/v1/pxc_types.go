@@ -283,7 +283,7 @@ type ReplicationSource struct {
 type TLSSpec struct {
 	Enabled    *bool                   `json:"enabled,omitempty"`
 	SANs       []string                `json:"SANs,omitempty"`
-	IssuerConf *cmmeta.ObjectReference `json:"issuerConf,omitempty"`
+	IssuerConf *cmmeta.IssuerReference `json:"issuerConf,omitempty"`
 	Duration   *metav1.Duration        `json:"certValidityDuration,omitempty"`
 	CADuration *metav1.Duration        `json:"caValidityDuration,omitempty"`
 }
@@ -1293,8 +1293,8 @@ func (cr *PerconaXtraDBCluster) CheckNSetDefaults(serverVersion *version.ServerV
 			}
 			if !channel.IsSource && channel.Config == nil {
 				c.PXC.ReplicationChannels[chIdx].Config = &ReplicationChannelConfig{
-					SourceRetryCount:   3,
-					SourceConnectRetry: 60,
+					SourceRetryCount:   cr.defaultSourceRetryCount(),
+					SourceConnectRetry: defaultSourceConnectRetry,
 				}
 			}
 		}
@@ -1579,87 +1579,83 @@ const (
 )
 
 func (cr *PerconaXtraDBCluster) setProbesDefaults() {
-	if cr.Spec.PXC.LivenessInitialDelaySeconds != nil {
-		cr.Spec.PXC.LivenessProbes.InitialDelaySeconds = *cr.Spec.PXC.LivenessInitialDelaySeconds
-	} else if cr.Spec.PXC.LivenessProbes.InitialDelaySeconds == 0 {
-		cr.Spec.PXC.LivenessProbes.InitialDelaySeconds = DefaultInitialDelaySeconds
-	}
+	applyProbeDefaults(&cr.Spec.PXC.LivenessProbes, probeDefaults{
+		InitialDelaySeconds: DefaultInitialDelaySeconds,
+		TimeoutSeconds:      5,
+		SuccessThreshold:    1,
+		FailureThreshold:    3,
+	}, cr.Spec.PXC.LivenessInitialDelaySeconds)
 
-	if cr.Spec.PXC.LivenessProbes.TimeoutSeconds == 0 {
-		cr.Spec.PXC.LivenessProbes.TimeoutSeconds = 5
-	}
-
-	if cr.Spec.PXC.LivenessProbes.FailureThreshold == 0 {
-		cr.Spec.PXC.LivenessProbes.FailureThreshold = 3
-	}
-
-	if cr.Spec.PXC.LivenessProbes.SuccessThreshold == 0 {
-		cr.Spec.PXC.LivenessProbes.SuccessThreshold = 1
-	}
-
-	if cr.Spec.PXC.ReadinessInitialDelaySeconds != nil {
-		cr.Spec.PXC.ReadinessProbes.InitialDelaySeconds = *cr.Spec.PXC.ReadinessInitialDelaySeconds
-	} else if cr.Spec.PXC.ReadinessProbes.InitialDelaySeconds == 0 {
-		cr.Spec.PXC.ReadinessProbes.InitialDelaySeconds = 15
-	}
-
-	if cr.Spec.PXC.ReadinessProbes.PeriodSeconds == 0 {
-		cr.Spec.PXC.ReadinessProbes.PeriodSeconds = 30
-	}
-
-	if cr.Spec.PXC.ReadinessProbes.FailureThreshold == 0 {
-		cr.Spec.PXC.ReadinessProbes.FailureThreshold = 5
-	}
-
-	if cr.Spec.PXC.ReadinessProbes.SuccessThreshold == 0 {
-		cr.Spec.PXC.ReadinessProbes.SuccessThreshold = 1
-	}
-
-	if cr.Spec.PXC.ReadinessProbes.TimeoutSeconds == 0 {
-		cr.Spec.PXC.ReadinessProbes.TimeoutSeconds = 15
-	}
+	applyProbeDefaults(&cr.Spec.PXC.ReadinessProbes, probeDefaults{
+		InitialDelaySeconds: 15,
+		PeriodSeconds:       30,
+		TimeoutSeconds:      15,
+		SuccessThreshold:    1,
+		FailureThreshold:    5,
+	}, cr.Spec.PXC.ReadinessInitialDelaySeconds)
 
 	if cr.Spec.HAProxyEnabled() {
-		if cr.Spec.HAProxy.ReadinessInitialDelaySeconds != nil {
-			cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds = *cr.Spec.HAProxy.ReadinessInitialDelaySeconds
-		} else if cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds == 0 {
-			cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds = 15
-		}
-		if cr.Spec.HAProxy.ReadinessProbes.PeriodSeconds == 0 {
-			cr.Spec.HAProxy.ReadinessProbes.PeriodSeconds = 5
-		}
+		applyProbeDefaults(&cr.Spec.HAProxy.ReadinessProbes, probeDefaults{
+			InitialDelaySeconds: 15,
+			PeriodSeconds:       5,
+			TimeoutSeconds:      1,
+			SuccessThreshold:    1,
+			FailureThreshold:    3,
+		}, cr.Spec.HAProxy.ReadinessInitialDelaySeconds)
 
-		if cr.Spec.HAProxy.ReadinessProbes.TimeoutSeconds == 0 {
-			cr.Spec.HAProxy.ReadinessProbes.TimeoutSeconds = 1
-		}
+		applyProbeDefaults(&cr.Spec.HAProxy.LivenessProbes, probeDefaults{
+			InitialDelaySeconds: 60,
+			PeriodSeconds:       30,
+			TimeoutSeconds:      5,
+			SuccessThreshold:    1,
+			FailureThreshold:    4,
+		}, cr.Spec.HAProxy.LivenessInitialDelaySeconds)
+	}
 
-		if cr.Spec.HAProxy.ReadinessProbes.SuccessThreshold == 0 {
-			cr.Spec.HAProxy.ReadinessProbes.SuccessThreshold = 1
-		}
+	if cr.Spec.ProxySQLEnabled() && cr.CompareVersionWith("1.21.0") >= 0 {
+		applyProbeDefaults(&cr.Spec.ProxySQL.ReadinessProbes, probeDefaults{
+			InitialDelaySeconds: 15,
+			PeriodSeconds:       5,
+			TimeoutSeconds:      5,
+			SuccessThreshold:    1,
+			FailureThreshold:    3,
+		}, nil)
 
-		if cr.Spec.HAProxy.ReadinessProbes.FailureThreshold == 0 {
-			cr.Spec.HAProxy.ReadinessProbes.FailureThreshold = 3
-		}
+		applyProbeDefaults(&cr.Spec.ProxySQL.LivenessProbes, probeDefaults{
+			InitialDelaySeconds: 60,
+			PeriodSeconds:       30,
+			TimeoutSeconds:      5,
+			SuccessThreshold:    1,
+			FailureThreshold:    4,
+		}, nil)
+	}
+}
 
-		if cr.Spec.HAProxy.LivenessInitialDelaySeconds != nil {
-			cr.Spec.HAProxy.LivenessProbes.InitialDelaySeconds = *cr.Spec.HAProxy.LivenessInitialDelaySeconds
-		} else if cr.Spec.HAProxy.LivenessProbes.InitialDelaySeconds == 0 {
-			cr.Spec.HAProxy.LivenessProbes.InitialDelaySeconds = 60
-		}
+type probeDefaults struct {
+	InitialDelaySeconds int32
+	PeriodSeconds       int32
+	TimeoutSeconds      int32
+	SuccessThreshold    int32
+	FailureThreshold    int32
+}
 
-		if cr.Spec.HAProxy.LivenessProbes.TimeoutSeconds == 0 {
-			cr.Spec.HAProxy.LivenessProbes.TimeoutSeconds = 5
-		}
-		if cr.Spec.HAProxy.LivenessProbes.FailureThreshold == 0 {
-			cr.Spec.HAProxy.LivenessProbes.FailureThreshold = 4
-		}
-		if cr.Spec.HAProxy.LivenessProbes.PeriodSeconds == 0 {
-			cr.Spec.HAProxy.LivenessProbes.PeriodSeconds = 30
-		}
-
-		if cr.Spec.HAProxy.LivenessProbes.SuccessThreshold == 0 {
-			cr.Spec.HAProxy.LivenessProbes.SuccessThreshold = 1
-		}
+func applyProbeDefaults(probe *corev1.Probe, d probeDefaults, legacyInitialDelaySeconds *int32) {
+	if legacyInitialDelaySeconds != nil {
+		probe.InitialDelaySeconds = *legacyInitialDelaySeconds
+	} else if probe.InitialDelaySeconds == 0 {
+		probe.InitialDelaySeconds = d.InitialDelaySeconds
+	}
+	if probe.PeriodSeconds == 0 {
+		probe.PeriodSeconds = d.PeriodSeconds
+	}
+	if probe.TimeoutSeconds == 0 {
+		probe.TimeoutSeconds = d.TimeoutSeconds
+	}
+	if probe.SuccessThreshold == 0 {
+		probe.SuccessThreshold = d.SuccessThreshold
+	}
+	if probe.FailureThreshold == 0 {
+		probe.FailureThreshold = d.FailureThreshold
 	}
 }
 
@@ -1749,6 +1745,26 @@ func (cr *PerconaXtraDBCluster) Version() *v.Version {
 // Returns -1, 0, or 1 if given version is smaller, equal, or larger than the current version, respectively.
 func (cr *PerconaXtraDBCluster) CompareVersionWith(ver string) int {
 	return cr.Version().Compare(v.Must(v.NewVersion(ver)))
+}
+
+// MySQL defaults for SOURCE_RETRY_COUNT and SOURCE_CONNECT_RETRY. The
+// SOURCE_RETRY_COUNT default is 10 starting from MySQL 8.4 and 86400 in 8.0:
+// https://dev.mysql.com/doc/refman/8.4/en/change-replication-source-to.html#crs-opt-source_retry_count
+const (
+	defaultSourceRetryCount   uint = 10
+	defaultSourceRetryCount80 uint = 86400
+	defaultSourceConnectRetry uint = 60
+)
+
+// defaultSourceRetryCount returns the MySQL default of SOURCE_RETRY_COUNT for
+// the current MySQL version. It uses the 8.4 default unless the cluster is
+// known to run a version older than 8.4.
+func (cr *PerconaXtraDBCluster) defaultSourceRetryCount() uint {
+	compare840, err := cr.CompareMySQLVersion("8.4.0")
+	if err == nil && compare840 < 0 {
+		return defaultSourceRetryCount80
+	}
+	return defaultSourceRetryCount
 }
 
 // CompareMySQLVersion compares given version to current MySQL version.

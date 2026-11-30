@@ -10,7 +10,7 @@ metadata:
 #  annotations:
 #    percona.com/issue-vault-token: "true"
 spec:
-  crVersion: 1.20.0
+  crVersion: 1.21.0
 #  storageScaling:
 #    enableVolumeScaling: false
 #    enableExternalAutoscaling: false
@@ -95,7 +95,7 @@ spec:
 #    - name: pxc2_to_pxc1
 #      isSource: false
 #      configuration:
-#        sourceRetryCount: 3
+#        sourceRetryCount: 10
 #        sourceConnectRetry: 60
 #        ssl: false
 #        sslSkipVerify: true
@@ -471,6 +471,18 @@ spec:
 #      nodeCheckIntervalMilliseconds: 2000
 #      maxConnections: 1000
 #    schedulerName: mycustom-scheduler
+#    readinessProbes:
+#      initialDelaySeconds: 15
+#      timeoutSeconds: 5
+#      periodSeconds: 5
+#      successThreshold: 1
+#      failureThreshold: 3
+#    livenessProbes:
+#      initialDelaySeconds: 60
+#      timeoutSeconds: 5
+#      periodSeconds: 30
+#      successThreshold: 1
+#      failureThreshold: 4
 #    imagePullSecrets:
 #      - name: private-registry-credentials
 #    annotations:

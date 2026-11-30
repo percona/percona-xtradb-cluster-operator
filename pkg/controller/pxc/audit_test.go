@@ -589,6 +589,44 @@ func TestReconcileAuditLog_LogCollectorSwitchedOffRunsRemoval(t *testing.T) {
 	assert.Empty(t, cr.Status.AuditLog.Rules)
 }
 
+func TestReconcileAuditLog_LogCollectorSwitchedOffRemovesRulesMissingFromTheStatus(t *testing.T) {
+	tests := []struct {
+		name   string
+		status *api.AuditLogStatus
+	}{
+		{
+			name: "no status was written",
+		},
+		{
+			name:   "the first enable stopped after the rules were written",
+			status: &api.AuditLogStatus{State: api.AuditLogStateEnabling, Message: "read audit rules: connection lost", Size: 3},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cr := auditCR()
+			fa, _ := enabledFakeAudit(t, cr)
+			cr.Status.AuditLog = tt.status
+			cr.Spec.LogCollector.Enabled = false
+			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+
+			assert.Empty(t, fa.rules)
+			assert.NotContains(t, fa.filters, audit.DefaultFilterName)
+			value, _ := flagValue(t, r.client, cr)
+			assert.Equal(t, "false", value)
+			require.NotNil(t, cr.Status.AuditLog)
+			assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
+			assert.Equal(t, "log collector is required: set spec.logcollector.enabled to true", cr.Status.AuditLog.Message)
+
+			connects := fa.connects
+			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			assert.Equal(t, connects, fa.connects)
+		})
+	}
+}
+
 func TestReconcileAuditLog_FailedRemovalWithTheLogCollectorOffIsInTheStatus(t *testing.T) {
 	cr := auditCR()
 	fa, wanted := enabledFakeAudit(t, cr)

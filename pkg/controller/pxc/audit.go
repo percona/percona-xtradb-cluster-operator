@@ -79,7 +79,11 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		return nil
 	}
 	if cr.Spec.LogCollector == nil || !cr.Spec.LogCollector.Enabled {
-		if prev := cr.Status.AuditLog; prev != nil && len(prev.Rules) > 0 {
+		flagOn, err := r.auditFlag(ctx, cr)
+		if err != nil {
+			return err
+		}
+		if flagOn {
 			ready, err := r.readyAuditPods(ctx, cr)
 			if err != nil {
 				return err

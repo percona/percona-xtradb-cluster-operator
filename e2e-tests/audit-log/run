@@ -43,7 +43,7 @@ stop_captures() {
 }
 
 expect_eq() {
-	if [[ "$1" != "$2" ]]; then
+	if [[ $1 != "$2" ]]; then
 		echo "$3: got [$1], expected [$2]"
 		exit 1
 	fi

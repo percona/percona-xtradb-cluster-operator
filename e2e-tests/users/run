@@ -58,11 +58,20 @@ if [[ -n ${empty_pwds[*]} || -n ${wrong_pwds[*]} ]]; then
 fi
 
 desc 'test root'
+origrootpass=$(getSecretData "my-cluster-secrets" "root")
 patch_secret "my-cluster-secrets" "root" "$newpassencrypted"
 sleep 15
 wait_cluster_consistency "$cluster" 3 2
 sleep 15
 compare_mysql_cmd "select-4" "SHOW TABLES;" "-h $cluster-proxysql -uroot -p'$newpass'"
+
+desc 'test root password rotation back to the original password (password_history/password_reuse_interval must not block operator-managed users)'
+origrootpassencrypted=$(echo -n "$origrootpass" | base64)
+patch_secret "my-cluster-secrets" "root" "$origrootpassencrypted"
+sleep 15
+wait_cluster_consistency "$cluster" 3 2
+sleep 15
+compare_mysql_cmd "select-4" "SHOW TABLES;" "-h $cluster-proxysql -uroot -p'$origrootpass'"
 
 desc 'test proxyadmin'
 kubectl_bin patch pxc some-name --type=merge -p="{\"spec\":{\"proxysql\":{\"size\":3}}}"

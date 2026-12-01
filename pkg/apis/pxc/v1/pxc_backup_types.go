@@ -54,8 +54,9 @@ type PXCBackupType string
 const (
 	// BackupTypeFull is a physical backup of the whole dataset, taken with xtrabackup.
 	BackupTypeFull PXCBackupType = "full"
-	// BackupTypeLogical is a SQL-level dump of the user schemas, taken with mydumper
-	// and restored with myloader into a running cluster.
+	// BackupTypeLogical is a SQL-level dump of the user schemas, taken with
+	// MySQL Shell's util.dumpInstance and restored with util.loadDump into
+	// a running cluster.
 	BackupTypeLogical PXCBackupType = "logical"
 )
 
@@ -63,7 +64,7 @@ type PXCBackupSpec struct {
 	PXCCluster  string `json:"pxcCluster"`
 	StorageName string `json:"storageName,omitempty"`
 	// Type of the backup: "full" is a physical backup taken with xtrabackup,
-	// "logical" is a SQL-level dump taken with mydumper.
+	// "logical" is a SQL-level dump taken with MySQL Shell.
 	// Must be one of "full" or "logical". Defaults to "full".
 	// Logical backups are supported only on s3 storage.
 	// +optional
@@ -84,11 +85,7 @@ type PXCBackupStatus struct {
 	// Type is the kind of backup that was taken. Empty means "full".
 	// +optional
 	// +kubebuilder:validation:Enum=full;logical
-	Type PXCBackupType `json:"type,omitempty"`
-	// Size is the total size of the backup's objects in the storage, in bytes.
-	// It is set for logical backups only, and is 0 when it could not be determined.
-	// +optional
-	Size                  int64                             `json:"size,omitempty"`
+	Type                  PXCBackupType                     `json:"type,omitempty"`
 	State                 PXCBackupState                    `json:"state,omitempty"`
 	Error                 string                            `json:"error,omitempty"`
 	CompletedAt           *metav1.Time                      `json:"completed,omitempty"`

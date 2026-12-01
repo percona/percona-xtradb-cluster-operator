@@ -2,12 +2,10 @@ package pxcbackup
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,8 +20,6 @@ import (
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
-	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
-	storagemock "github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage/mock"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
 
@@ -77,50 +73,6 @@ func TestValidateLogicalBackup(t *testing.T) {
 				return
 			}
 			assert.EqualError(t, err, tt.expectedErr)
-		})
-	}
-}
-
-func TestLogicalBackupSize(t *testing.T) {
-	const destination = pxcv1.PXCBackupDestination("s3://bucket/prefix/cluster1-2026-11-10-10:00:00-logical")
-	const expectedListPrefix = "cluster1-2026-11-10-10:00:00-logical/"
-
-	tests := map[string]struct {
-		objects      []storage.ObjectInfo
-		listErr      error
-		expectedSize int64
-		expectedErr  string
-	}{
-		"sum of all objects": {
-			objects: []storage.ObjectInfo{
-				{Name: expectedListPrefix + "metadata", Size: 100},
-				{Name: expectedListPrefix + "shop.orders.00000.sql", Size: 250},
-				{Name: expectedListPrefix + "shop.orders.00001.sql", Size: 4096},
-			},
-			expectedSize: 4446,
-		},
-		"no objects": {
-			objects:      nil,
-			expectedSize: 0,
-		},
-		"listing fails": {
-			listErr:     errors.New("access denied"),
-			expectedErr: "list backup objects: access denied",
-		},
-	}
-
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			s := storagemock.NewStorage(t)
-			s.On("ListObjectInfos", mock.Anything, expectedListPrefix).Return(tt.objects, tt.listErr)
-
-			size, err := logicalBackupSize(context.Background(), s, destination)
-			if tt.expectedErr != "" {
-				require.EqualError(t, err, tt.expectedErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.expectedSize, size)
 		})
 	}
 }
@@ -197,14 +149,11 @@ func buildLogicalTestClient(objs ...client.Object) client.Client {
 		Build()
 }
 
-func newLogicalTestReconciler(cl client.Client, newStorage storage.NewClientFunc) *ReconcilePerconaXtraDBClusterBackup {
+func newLogicalTestReconciler(cl client.Client) *ReconcilePerconaXtraDBClusterBackup {
 	r := reconciler(cl)
 	r.serverVersion = &version.ServerVersion{
 		Platform: version.PlatformKubernetes,
 		Info:     k8sversion.Info{},
-	}
-	if newStorage != nil {
-		r.newStorageClientFunc = newStorage
 	}
 	return r
 }
@@ -220,7 +169,8 @@ func TestReconcileBackupType(t *testing.T) {
 		expectedErr string
 
 		// expectations for a backup that gets a job
-		expectedCommand []string
+		expectedContainer string
+		expectedCommand   []string
 		// expectedDestinationSuffix is what follows the creation time in the
 		// destination. The time itself is formatted in the local time zone,
 		// so it is computed in the test body.
@@ -231,6 +181,7 @@ func TestReconcileBackupType(t *testing.T) {
 			crVersion:                 version.Version(),
 			storageName:               "s3-us-west",
 			backupType:                pxcv1.BackupTypeFull,
+			expectedContainer:         "xtrabackup",
 			expectedCommand:           []string{"bash", "/opt/percona/backup/backup.sh"},
 			expectedDestinationSuffix: "-full",
 			expectedType:              pxcv1.BackupTypeFull,
@@ -239,6 +190,7 @@ func TestReconcileBackupType(t *testing.T) {
 			crVersion:                 version.Version(),
 			storageName:               "s3-us-west",
 			backupType:                "",
+			expectedContainer:         "xtrabackup",
 			expectedCommand:           []string{"bash", "/opt/percona/backup/backup.sh"},
 			expectedDestinationSuffix: "-full",
 			expectedType:              pxcv1.BackupTypeFull,
@@ -247,6 +199,7 @@ func TestReconcileBackupType(t *testing.T) {
 			crVersion:                 version.Version(),
 			storageName:               "s3-us-west",
 			backupType:                pxcv1.BackupTypeLogical,
+			expectedContainer:         "mysqlsh",
 			expectedCommand:           []string{"bash", "/opt/percona/backup/logical-backup.sh"},
 			expectedDestinationSuffix: "-logical",
 			expectedType:              pxcv1.BackupTypeLogical,
@@ -256,6 +209,7 @@ func TestReconcileBackupType(t *testing.T) {
 			storageName:               "s3-us-west",
 			backupType:                pxcv1.BackupTypeLogical,
 			sidecarEnabled:            true,
+			expectedContainer:         "mysqlsh",
 			expectedCommand:           []string{"bash", "/opt/percona/backup/logical-backup.sh"},
 			expectedDestinationSuffix: "-logical",
 			expectedType:              pxcv1.BackupTypeLogical,
@@ -292,7 +246,7 @@ func TestReconcileBackupType(t *testing.T) {
 			cluster := newLogicalTestCluster(t, tt.crVersion)
 			cr := newLogicalTestBackup(tt.storageName, tt.backupType)
 			cl := buildLogicalTestClient(cluster, cr)
-			r := newLogicalTestReconciler(cl, nil)
+			r := newLogicalTestReconciler(cl)
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cr)})
 
@@ -316,6 +270,7 @@ func TestReconcileBackupType(t *testing.T) {
 			assert.Equal(t, naming.BackupJobName(cr.Name), job.Name)
 			require.Len(t, job.Spec.Template.Spec.Containers, 1)
 			container := job.Spec.Template.Spec.Containers[0]
+			assert.Equal(t, tt.expectedContainer, container.Name)
 			assert.Equal(t, tt.expectedCommand, container.Command)
 			assert.Contains(t, container.Env, corev1.EnvVar{Name: "S3_BUCKET", Value: "operator-testing"})
 			assert.Contains(t, container.Env, corev1.EnvVar{
@@ -330,19 +285,12 @@ func TestReconcileBackupType(t *testing.T) {
 				reconciled.CreationTimestamp.Time.Format("2006-01-02-15:04:05") + tt.expectedDestinationSuffix)
 			assert.Equal(t, expectedDestination, reconciled.Status.Destination)
 			assert.Equal(t, tt.expectedType, reconciled.Status.Type)
-			assert.Zero(t, reconciled.Status.Size)
 		})
 	}
 }
 
 func TestUpdateJobStatusLogical(t *testing.T) {
 	const destination = pxcv1.PXCBackupDestination("s3://operator-testing/prefix/cluster1-2026-11-10-10:00:00-logical")
-
-	objects := []storage.ObjectInfo{
-		{Name: "cluster1-2026-11-10-10:00:00-logical/metadata", Size: 100},
-		{Name: "cluster1-2026-11-10-10:00:00-logical/shop.orders.00000.sql", Size: 250},
-		{Name: "cluster1-2026-11-10-10:00:00-logical/shop.orders.00001.sql", Size: 4096},
-	}
 
 	completeJob := batchv1.JobStatus{
 		Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
@@ -354,70 +302,33 @@ func TestUpdateJobStatusLogical(t *testing.T) {
 	tests := map[string]struct {
 		backupType pxcv1.PXCBackupType
 		jobStatus  batchv1.JobStatus
-		// newStorage is the storage client constructor the reconciler uses.
-		// nil means the storage must not be used at all.
-		newStorage func(t *testing.T) storage.NewClientFunc
 
 		expectedState pxcv1.PXCBackupState
 		expectedType  pxcv1.PXCBackupType
-		expectedSize  int64
 	}{
-		"logical backup succeeded: size is the sum of its objects": {
-			backupType: pxcv1.BackupTypeLogical,
-			jobStatus:  completeJob,
-			newStorage: func(t *testing.T) storage.NewClientFunc {
-				s := storagemock.NewStorage(t)
-				s.On("ListObjectInfos", mock.Anything, "cluster1-2026-11-10-10:00:00-logical/").Return(objects, nil)
-				return func(context.Context, storage.Options) (storage.Storage, error) { return s, nil }
-			},
+		"logical backup succeeded": {
+			backupType:    pxcv1.BackupTypeLogical,
+			jobStatus:     completeJob,
 			expectedState: pxcv1.BackupSucceeded,
 			expectedType:  pxcv1.BackupTypeLogical,
-			expectedSize:  4446,
 		},
-		"logical backup succeeded but the bucket can't be listed: still succeeded, size unknown": {
-			backupType: pxcv1.BackupTypeLogical,
-			jobStatus:  completeJob,
-			newStorage: func(t *testing.T) storage.NewClientFunc {
-				s := storagemock.NewStorage(t)
-				s.On("ListObjectInfos", mock.Anything, mock.Anything).Return(nil, errors.New("access denied"))
-				return func(context.Context, storage.Options) (storage.Storage, error) { return s, nil }
-			},
-			expectedState: pxcv1.BackupSucceeded,
-			expectedType:  pxcv1.BackupTypeLogical,
-			expectedSize:  0,
-		},
-		"logical backup succeeded but no storage client can be created: still succeeded, size unknown": {
-			backupType: pxcv1.BackupTypeLogical,
-			jobStatus:  completeJob,
-			newStorage: func(t *testing.T) storage.NewClientFunc {
-				return func(context.Context, storage.Options) (storage.Storage, error) {
-					return nil, errors.New("no credentials")
-				}
-			},
-			expectedState: pxcv1.BackupSucceeded,
-			expectedType:  pxcv1.BackupTypeLogical,
-			expectedSize:  0,
-		},
-		"logical backup failed: storage is not used": {
+		"logical backup failed": {
 			backupType:    pxcv1.BackupTypeLogical,
 			jobStatus:     failedJob,
 			expectedState: pxcv1.BackupFailed,
 			expectedType:  pxcv1.BackupTypeLogical,
-			expectedSize:  0,
 		},
-		"logical backup still starting: type is kept, storage is not used": {
+		"logical backup still starting: type is kept": {
 			backupType:    pxcv1.BackupTypeLogical,
 			jobStatus:     batchv1.JobStatus{},
 			expectedState: pxcv1.BackupStarting,
 			expectedType:  pxcv1.BackupTypeLogical,
-			expectedSize:  0,
 		},
-		"full backup succeeded: type is kept, storage is not used": {
+		"full backup succeeded: type is kept": {
 			backupType:    pxcv1.BackupTypeFull,
 			jobStatus:     completeJob,
 			expectedState: pxcv1.BackupSucceeded,
 			expectedType:  pxcv1.BackupTypeFull,
-			expectedSize:  0,
 		},
 	}
 
@@ -442,16 +353,8 @@ func TestUpdateJobStatusLogical(t *testing.T) {
 				Status: tt.jobStatus,
 			}
 
-			newStorage := func(context.Context, storage.Options) (storage.Storage, error) {
-				t.Error("storage must not be used")
-				return nil, errors.New("storage must not be used")
-			}
-			if tt.newStorage != nil {
-				newStorage = tt.newStorage(t)
-			}
-
 			cl := buildLogicalTestClient(cluster, cr, job)
-			r := newLogicalTestReconciler(cl, newStorage)
+			r := newLogicalTestReconciler(cl)
 
 			err := r.updateJobStatus(ctx, cr, job, cr.Spec.StorageName, storageSpec, cluster)
 			require.NoError(t, err)
@@ -461,7 +364,6 @@ func TestUpdateJobStatusLogical(t *testing.T) {
 
 			assert.Equal(t, tt.expectedState, updated.Status.State)
 			assert.Equal(t, tt.expectedType, updated.Status.Type)
-			assert.Equal(t, tt.expectedSize, updated.Status.Size)
 			assert.Equal(t, destination, updated.Status.Destination)
 		})
 	}
@@ -526,7 +428,7 @@ func TestUpdateJobStatusPITRBookkeeping(t *testing.T) {
 			}
 
 			cl := buildLogicalTestClient(cluster, cr, job)
-			r := newLogicalTestReconciler(cl, nil)
+			r := newLogicalTestReconciler(cl)
 
 			err := r.updateJobStatus(ctx, cr, job, cr.Spec.StorageName, storageSpec, cluster)
 			if tt.expectedErr != "" {

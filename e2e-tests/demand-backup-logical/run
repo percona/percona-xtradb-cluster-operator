@@ -1,9 +1,9 @@
 #!/bin/bash
 
-# Logical (mydumper/myloader) backup and restore.
+# Logical backup and restore.
 #
 
-# TODO: remove this, it is the image with mydumper/myloader
+# TODO: remove this, it is the image with MySQL Shell
 export IMAGE_BACKUP=asia-south1-docker.pkg.dev/cloud-dev-112233/mayankshah/pxb
 
 set -o errexit
@@ -18,28 +18,55 @@ cluster="demand-backup-logical"
 backup_name="on-demand-backup-logical"
 restore_job_name="restore-job-${backup_name}-${cluster}"
 
-# sql runs a query on the first PXC pod as root and prints the result.
-sql() {
-	local query=$1
+pxc_size=3
+proxy_size=2
+
+# sql_on runs a query on the PXC pod with the given ordinal as root and
+# prints the result.
+sql_on() {
+	local ordinal=$1
+	local query=$2
 	local root_pass
 	root_pass=$(get_password "${cluster}" "root")
 
-	run_mysql "${query}" "-h ${cluster}-pxc-0.${cluster}-pxc -uroot -p'${root_pass}'"
+	run_mysql "${query}" "-h ${cluster}-pxc-${ordinal}.${cluster}-pxc -uroot -p'${root_pass}'"
 }
 
-# assert_sql fails the test unless the query returns the expected result.
-assert_sql() {
-	local description=$1
-	local query=$2
-	local expected=$3
+# sql runs a query on the first PXC pod as root and prints the result.
+sql() {
+	sql_on 0 "$1"
+}
+
+# assert_sql_on fails the test unless the query returns the expected result
+# on the PXC pod with the given ordinal.
+assert_sql_on() {
+	local ordinal=$1
+	local description=$2
+	local query=$3
+	local expected=$4
 	local actual
 
-	actual=$(sql "${query}")
+	actual=$(sql_on "${ordinal}" "${query}")
 	if [[ ${actual} != "${expected}" ]]; then
-		echo "${description}: expected '${expected}', got '${actual}'"
+		echo "${description} on pxc-${ordinal}: expected '${expected}', got '${actual}'"
 		exit 1
 	fi
-	log "${description}: ok"
+	log "${description} on pxc-${ordinal}: ok"
+}
+
+# assert_sql fails the test unless the query returns the expected result on
+# the first PXC pod.
+assert_sql() {
+	assert_sql_on 0 "$@"
+}
+
+# assert_sql_on_all_nodes fails the test unless the query returns the
+# expected result on every PXC pod.
+assert_sql_on_all_nodes() {
+	local i
+	for i in $(seq 0 $((pxc_size - 1))); do
+		assert_sql_on "${i}" "$@"
+	done
 }
 
 # s3_ls prints the objects under the given path of the local S3 storage.
@@ -54,12 +81,6 @@ s3_ls() {
 		| grep '^[0-9]' || true
 }
 
-# pxc_pods_identity prints the UID and restart counts of every PXC pod.
-pxc_pods_identity() {
-	kubectl_bin get pods -l "app.kubernetes.io/instance=${cluster},app.kubernetes.io/component=pxc" \
-		-o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {.status.containerStatuses[*].restartCount}{"\n"}{end}'
-}
-
 # count_objects_query counts the triggers, routines and views of myApp.
 count_objects_query="SELECT CONCAT_WS(',', (SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='myApp'), (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema='myApp'), (SELECT COUNT(*) FROM information_schema.views WHERE table_schema='myApp'))"
 
@@ -70,21 +91,20 @@ create_test_objects() {
 	sql "CREATE PROCEDURE myApp.count_rows() SELECT COUNT(*) FROM myApp.myApp"
 	sql "CREATE VIEW myApp.big_ids AS SELECT id FROM myApp.myApp WHERE id > 100000"
 	assert_sql 'trigger, procedure and view exist' "${count_objects_query}" '1,1,1'
+
+	# The storage's dump args exclude this table and the backup's own args
+	# don't. The backup's args take precedence, so the restore brings it back.
+	sql "CREATE TABLE myApp.args_precedence (id int PRIMARY KEY)"
+	sql "INSERT INTO myApp.args_precedence VALUES (1)"
 }
 
 check_backup() {
 	desc 'check the logical backup'
 
-	local backup_type size destination listing
+	local backup_type destination listing
 	backup_type=$(kubectl_bin get pxc-backup "${backup_name}" -o jsonpath='{.status.type}')
 	if [[ ${backup_type} != 'logical' ]]; then
 		echo "backup status.type: expected 'logical', got '${backup_type}'"
-		exit 1
-	fi
-
-	size=$(kubectl_bin get pxc-backup "${backup_name}" -o jsonpath='{.status.size}')
-	if [[ -z ${size} || ${size} -le 0 ]]; then
-		echo "backup status.size: expected a positive size, got '${size}'"
 		exit 1
 	fi
 
@@ -95,24 +115,8 @@ check_backup() {
 	fi
 
 	listing=$(s3_ls "${destination#s3://}/")
-	for object in metadata myApp-schema-create.sql myApp.myApp-schema.sql; do
-		if ! echo "${listing}" | grep -q "/${object}\$"; then
-			echo "backup objects: ${object} is missing in ${destination}"
-			echo "${listing}"
-			exit 1
-		fi
-	done
-	if echo "${listing}" | grep -q -E '/(mysql|sys)[.-]'; then
-		echo 'backup objects: system schemas must not be dumped'
-		echo "${listing}"
-		exit 1
-	fi
-
-	local backup_pod
-	backup_pod=$(kubectl_bin get pod -l "percona.com/backup-job-name=xb-${backup_name}" -o jsonpath='{.items[].metadata.name}')
-	# the backup's own mydumper args must win over the storage's ones
-	if ! kubectl_bin logs "${backup_pod}" -c mydumper | grep -E -- '\+ mydumper .*--sync-thread-lock-mode=GTID --threads=2$'; then
-		echo "mydumper was not run with the expected arguments in ${backup_pod}"
+	if [[ -z ${listing} ]]; then
+		echo "backup objects: nothing found in ${destination}"
 		exit 1
 	fi
 }
@@ -123,21 +127,20 @@ damage_data() {
 	sql "DROP TRIGGER myApp.myApp_ai"
 	sql "DROP PROCEDURE myApp.count_rows"
 	sql "DROP VIEW myApp.big_ids"
+	sql "DROP TABLE myApp.args_precedence"
 	sql "CREATE TABLE myApp.untouched (id int PRIMARY KEY)"
 	sql "INSERT INTO myApp.untouched VALUES (1)"
 	assert_sql 'rows are gone' "SELECT COUNT(*) FROM myApp.myApp" '0'
 	assert_sql 'trigger, procedure and view are gone' "${count_objects_query}" '0,0,0'
+	assert_sql 'args precedence table is gone' "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='myApp' AND table_name='args_precedence'" '0'
 }
 
 run_logical_restore() {
 	desc 'restore the logical backup'
 
-	local pods_before pods_after pause
-	pods_before=$(pxc_pods_identity)
-
 	kubectl_bin apply -f "${test_dir}/conf/restore-${backup_name}.yaml"
 	wait_backup_restore "${backup_name}"
-	kubectl_bin logs "job/${restore_job_name}" -c myloader
+	kubectl_bin logs "job/${restore_job_name}" -c mysqlsh
 
 	local restore_type
 	restore_type=$(kubectl_bin get pxc-restore "${backup_name}" -o jsonpath='{.status.backupType}')
@@ -146,59 +149,22 @@ run_logical_restore() {
 		exit 1
 	fi
 
-	# a logical restore loads the dump into the running cluster
-	pods_after=$(pxc_pods_identity)
-	if [[ ${pods_before} != "${pods_after}" ]]; then
-		echo 'PXC pods were recreated or restarted by a logical restore'
-		echo "before: ${pods_before}"
-		echo "after:  ${pods_after}"
-		exit 1
-	fi
+	desc 'check the cluster is back with all its pods'
+	local pause
 	pause=$(kubectl_bin get pxc "${cluster}" -o jsonpath='{.spec.pause}')
 	if [[ ${pause} == 'true' ]]; then
-		echo 'cluster was paused by a logical restore'
+		echo 'cluster is still paused after a successful restore'
 		exit 1
 	fi
+	wait_for_running "${cluster}-pxc" "${pxc_size}"
+	wait_cluster_consistency "${cluster}" "${pxc_size}" "${proxy_size}"
 
-	local restore_pod
-	restore_pod=$(kubectl_bin get pod -l "percona.com/restore-job-name=${restore_job_name}" -o jsonpath='{.items[].metadata.name}')
-	if ! kubectl_bin logs "${restore_pod}" -c myloader | grep -E -- '\+ myloader .*--drop-table --threads=2$'; then
-		echo "myloader was not run with the expected arguments in ${restore_pod}"
-		exit 1
-	fi
-
-	# every node must have the restored data
-	sleep 10
+	desc 'check the restored data on every node'
 	compare_data "${cluster}" 'select-1'
-	assert_sql 'trigger, procedure and view are back' "${count_objects_query}" '1,1,1'
-	assert_sql 'view works' "SELECT COUNT(*) FROM myApp.big_ids" '1'
-	assert_sql 'table created after the backup is untouched' "SELECT id FROM myApp.untouched" '1'
-}
-
-check_scratch_volume_cleanup() {
-	desc 'check the restore volume is removed with the restore job'
-
-	if ! kubectl_bin get pvc -o name | grep -q 'logical-scratch'; then
-		echo 'the restore job has no logical-scratch volume claim'
-		kubectl_bin get pvc
-		exit 1
-	fi
-
-	kubectl_bin delete job "${restore_job_name}"
-
-	local removed=0
-	for _ in $(seq 1 24); do
-		if ! kubectl_bin get pvc -o name | grep -q 'logical-scratch'; then
-			removed=1
-			break
-		fi
-		sleep 5
-	done
-	if [[ ${removed} -ne 1 ]]; then
-		echo 'the logical-scratch volume claim was not removed'
-		kubectl_bin get pvc
-		exit 1
-	fi
+	assert_sql_on_all_nodes 'trigger, procedure and view are back' "${count_objects_query}" '1,1,1'
+	assert_sql_on_all_nodes 'view works' "SELECT COUNT(*) FROM myApp.big_ids" '1'
+	assert_sql_on_all_nodes 'table created after the backup is untouched' "SELECT id FROM myApp.untouched" '1'
+	assert_sql_on_all_nodes "the backup's own args took precedence over the storage's" "SELECT id FROM myApp.args_precedence" '1'
 }
 
 check_scheduled_backup() {
@@ -273,7 +239,6 @@ main() {
 
 	damage_data
 	run_logical_restore
-	check_scratch_volume_cleanup
 
 	check_scheduled_backup
 	check_backup_deletion

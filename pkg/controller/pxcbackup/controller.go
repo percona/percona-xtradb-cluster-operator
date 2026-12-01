@@ -84,8 +84,6 @@ func newReconciler(ctx context.Context, mgr manager.Manager) (reconcile.Reconcil
 		clientcmd:           cli,
 		chLimit:             make(chan struct{}, limit),
 		bcpDeleteInProgress: new(sync.Map),
-
-		newStorageClientFunc: storage.NewClient,
 	}, nil
 }
 
@@ -110,8 +108,6 @@ type ReconcilePerconaXtraDBClusterBackup struct {
 	clientcmd           clientcmd.Client
 	chLimit             chan struct{}
 	bcpDeleteInProgress *sync.Map
-
-	newStorageClientFunc storage.NewClientFunc
 }
 
 // Reconcile reads that state of the cluster for a PerconaXtraDBClusterBackup object and makes changes based on the state read
@@ -735,7 +731,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) updateJobStatus(
 
 	status := api.PXCBackupStatus{
 		Type:                  bcp.Status.Type,
-		Size:                  bcp.Status.Size,
 		State:                 getPXCBackupStateFromJob(job),
 		Destination:           bcp.Status.Destination,
 		StorageName:           storageName,
@@ -752,10 +747,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) updateJobStatus(
 
 	if status.State == api.BackupSucceeded {
 		status.CompletedAt = job.Status.CompletionTime
-
-		if bcp.Status.IsLogical() {
-			status.Size = r.getLogicalBackupSize(ctx, cluster, bcp)
-		}
 	}
 
 	// There is a bug in k8s 1.33.2 (possibly some earlier versions as well), where a suspended job after being un-suspended

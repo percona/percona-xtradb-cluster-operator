@@ -68,11 +68,11 @@ spec:
                 properties:
                   args:
                     properties:
-                      mydumper:
+                      mysqlshDump:
                         items:
                           type: string
                         type: array
-                      myloader:
+                      mysqlshLoad:
                         items:
                           type: string
                         type: array
@@ -391,9 +391,6 @@ spec:
                   skipBucketExistsCheck:
                     type: boolean
                 type: object
-              size:
-                format: int64
-                type: integer
               sslInternalSecretName:
                 type: string
               sslSecretName:

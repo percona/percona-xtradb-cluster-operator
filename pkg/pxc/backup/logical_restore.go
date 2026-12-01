@@ -6,7 +6,6 @@ import (
 	"github.com/pkg/errors"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -14,42 +13,24 @@ import (
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/config"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
 )
 
 const (
-	// logicalRestoreContainerName is the name of the container of a logical restore job.
-	logicalRestoreContainerName = "myloader"
-
-	logicalRestoreScript = "/opt/percona/backup/logical-restore.sh"
-
-	// logicalRestoreMinVolumeSize is the smallest volume a logical restore gets.
-	logicalRestoreMinVolumeSize = int64(1) << 30 // 1Gi
-	// logicalRestoreHeadroomDivisor adds 1/10 of the dump size on top of it.
-	logicalRestoreHeadroomDivisor = 10
+	logicalRestoreScript              = "/opt/percona/backup/logical-restore.sh"
+	logicalRestoreMysqldScript        = "/opt/percona/backup/logical-restore-mysqld.sh"
+	logicalRestoreMysqldContainerName = "mysqld"
+	logicalRestoreMysqldTmpVolumeName = "mysqld-tmp"
+	logicalRestoreHost                = "127.0.0.1"
 )
 
-// LogicalRestoreVolumeSize returns the size of the volume a logical restore
-// downloads the dump to. An override is used as is. Otherwise the size is
-// the dump size plus 10%, and at least 1Gi.
-func LogicalRestoreVolumeSize(dumpSize int64, override *resource.Quantity) resource.Quantity {
-	if override != nil {
-		return override.DeepCopy()
-	}
-
-	// round the headroom up to a whole byte
-	headroom := (dumpSize + logicalRestoreHeadroomDivisor - 1) / logicalRestoreHeadroomDivisor
-	size := max(dumpSize+headroom, logicalRestoreMinVolumeSize)
-
-	return *resource.NewQuantity(size, resource.BinarySI)
-}
-
-// LogicalRestoreJob returns the job that restores a logical backup: it
-// downloads the dump to a temporary volume and loads it with myloader into
-// the first PXC pod of the running cluster.
-//
-// The volume is a generic ephemeral volume, so its claim is created and
-// deleted together with the job's pod. The job never mounts a database volume.
+// LogicalRestoreJob returns the job that restores a logical backup into the
+// stopped cluster. A native sidecar runs a standalone mysqld, without Galera,
+// on the data directory of the first PXC pod, and the main container loads
+// the dump into it with MySQL Shell straight from the storage. The cluster
+// copies the data to the other PXC pods by SST when it starts again.
 func LogicalRestoreJob(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterRestore,
@@ -57,7 +38,6 @@ func LogicalRestoreJob(
 	cluster *api.PerconaXtraDBCluster,
 	initImage string,
 	scheme *runtime.Scheme,
-	volumeSize resource.Quantity,
 ) (*batchv1.Job, error) {
 	if bcp.Status.S3 == nil {
 		return nil, errors.New("nil s3 backup status storage")
@@ -67,16 +47,10 @@ func LogicalRestoreJob(
 	if err != nil {
 		return nil, errors.Wrap(err, "restore job envs")
 	}
-	envs = append(envs,
-		corev1.EnvVar{
-			Name:  "PXC_HOST",
-			Value: logicalRestoreHost(cr.Spec.PXCCluster),
-		},
-		corev1.EnvVar{
-			Name:  "SCRATCH_DIR",
-			Value: LogicalScratchMountPath,
-		},
-	)
+	envs = append(envs, corev1.EnvVar{
+		Name:  "PXC_HOST",
+		Value: logicalRestoreHost,
+	})
 
 	volumes := []corev1.Volume{
 		{
@@ -85,16 +59,13 @@ func LogicalRestoreJob(
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
-		logicalRestoreScratchVolume(cr, volumeSize),
 	}
+	volumes = append(volumes, logicalRestoreMysqldVolumes(cluster)...)
+
 	volumeMounts := []corev1.VolumeMount{
 		{
 			Name:      naming.BinVolumeName,
 			MountPath: naming.BinVolumeMountPath,
-		},
-		{
-			Name:      LogicalScratchVolumeName,
-			MountPath: LogicalScratchMountPath,
 		},
 	}
 
@@ -121,20 +92,27 @@ func LogicalRestoreJob(
 		},
 		Spec: batchv1.JobSpec{
 			TTLSecondsAfterFinished: cluster.Spec.Backup.TTLSecondsAfterFinished,
+			// A retry pod must not start while the failed one still holds
+			// the first PXC pod's volume: two mysqld processes would then run
+			// on one data directory.
+			PodReplacementPolicy: new(batchv1.Failed),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: cluster.Spec.PXC.Annotations,
 					Labels:      labels,
 				},
 				Spec: corev1.PodSpec{
-					ImagePullSecrets: cluster.Spec.Backup.ImagePullSecrets,
+					ImagePullSecrets: mergeImagePullSecrets(cluster.Spec.Backup.ImagePullSecrets, cluster.Spec.PXC.ImagePullSecrets),
 					SecurityContext:  cluster.Spec.PXC.PodSecurityContext,
+					// mysqld gets the PXC grace period to shut down cleanly.
+					TerminationGracePeriodSeconds: cluster.Spec.PXC.TerminationGracePeriodSeconds,
 					InitContainers: []corev1.Container{
 						statefulset.BackupInitContainer(cluster, initImage, cluster.Spec.PXC.ContainerSecurityContext),
+						logicalRestoreMysqldContainer(cluster),
 					},
 					Containers: []corev1.Container{
 						{
-							Name:            logicalRestoreContainerName,
+							Name:            logicalContainerName,
 							Image:           cluster.Spec.Backup.Image,
 							ImagePullPolicy: cluster.Spec.Backup.ImagePullPolicy,
 							Command:         []string{"bash", logicalRestoreScript},
@@ -160,6 +138,9 @@ func LogicalRestoreJob(
 		},
 	}
 
+	podSpec := &job.Spec.Template.Spec
+	addMysqlshConfigVolume(podSpec, &podSpec.Containers[0])
+
 	if err := controllerutil.SetControllerReference(cr, job, scheme); err != nil {
 		return nil, errors.Wrap(err, "set controller reference")
 	}
@@ -170,39 +151,101 @@ func LogicalRestoreJob(
 	return job, nil
 }
 
-// logicalRestoreHost returns the address of the PXC pod a logical restore
-// writes through. It is the first pod, which is where the proxy sends writes
-// by default, so the load doesn't conflict with application writes that
-// arrive on another node.
-func logicalRestoreHost(clusterName string) string {
-	service := clusterName + "-" + naming.ComponentPXC
-	return service + "-0." + service
+func logicalRestoreMysqldContainer(cluster *api.PerconaXtraDBCluster) corev1.Container {
+	return corev1.Container{
+		Name:            logicalRestoreMysqldContainerName,
+		Image:           cluster.Spec.PXC.Image,
+		ImagePullPolicy: cluster.Spec.PXC.ImagePullPolicy,
+		Command:         []string{"bash", logicalRestoreMysqldScript},
+		RestartPolicy:   new(corev1.ContainerRestartPolicyAlways),
+		Env: []corev1.EnvVar{
+			{
+				// the server_id of the first PXC pod, which keeps the data
+				Name:  "SERVER_ID",
+				Value: statefulset.ClusterHash(cluster) + "0",
+			},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{
+				Name:      naming.DataVolumeName,
+				MountPath: "/var/lib/mysql",
+			},
+			{
+				Name:      naming.BinVolumeName,
+				MountPath: naming.BinVolumeMountPath,
+			},
+			{
+				Name:      "config",
+				MountPath: "/etc/percona-xtradb-cluster.conf.d",
+			},
+			{
+				Name:      "auto-config",
+				MountPath: "/etc/my.cnf.d",
+			},
+			{
+				Name:      "ssl-internal",
+				MountPath: "/etc/mysql/ssl-internal",
+			},
+			{
+				Name:      "ssl",
+				MountPath: "/etc/mysql/ssl",
+			},
+			{
+				Name:      statefulset.VaultSecretVolumeName,
+				MountPath: statefulset.VaultSecretMountPath,
+			},
+			{
+				Name:      logicalRestoreMysqldTmpVolumeName,
+				MountPath: "/tmp",
+			},
+		},
+		StartupProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				Exec: &corev1.ExecAction{
+					Command: []string{"mysqladmin", "--host=" + logicalRestoreHost, "--port=3306", "ping"},
+				},
+			},
+			PeriodSeconds:    2,
+			TimeoutSeconds:   5,
+			FailureThreshold: 600,
+		},
+		Resources:       cluster.Spec.PXC.Resources,
+		SecurityContext: cluster.Spec.PXC.ContainerSecurityContext,
+	}
 }
 
-// logicalRestoreScratchVolume returns the temporary volume the dump is
-// downloaded to.
-func logicalRestoreScratchVolume(cr *api.PerconaXtraDBClusterRestore, size resource.Quantity) corev1.Volume {
-	var storageClassName *string
-	if cr.Spec.Job != nil && cr.Spec.Job.Volume != nil {
-		storageClassName = cr.Spec.Job.Volume.StorageClassName
-	}
-
-	return corev1.Volume{
-		Name: LogicalScratchVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Ephemeral: &corev1.EphemeralVolumeSource{
-				VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
-					Spec: corev1.PersistentVolumeClaimSpec{
-						AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-						StorageClassName: storageClassName,
-						Resources: corev1.VolumeResourceRequirements{
-							Requests: corev1.ResourceList{
-								corev1.ResourceStorage: size,
-							},
-						},
-					},
+func logicalRestoreMysqldVolumes(cluster *api.PerconaXtraDBCluster) []corev1.Volume {
+	return []corev1.Volume{
+		{
+			Name: naming.DataVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+					ClaimName: naming.DataVolumeName + "-" + cluster.Name + "-" + naming.ComponentPXC + "-0",
 				},
 			},
 		},
+		app.GetConfigVolumes("config", config.CustomConfigMapName(cluster.Name, naming.ComponentPXC)),
+		app.GetConfigVolumes("auto-config", config.AutoTuneConfigMapName(cluster.Name, naming.ComponentPXC)),
+		app.GetSecretVolumes("ssl-internal", cluster.Spec.PXC.SSLInternalSecretName, true),
+		app.GetSecretVolumes("ssl", cluster.Spec.PXC.SSLSecretName, !cluster.TLSEnabled()),
+		app.GetSecretVolumes(statefulset.VaultSecretVolumeName, cluster.Spec.PXC.VaultSecretName, true),
+		app.GetTmpVolume(logicalRestoreMysqldTmpVolumeName),
 	}
+}
+
+// mergeImagePullSecrets returns the pull secrets of every list, each once,
+// in the order they first appear.
+func mergeImagePullSecrets(lists ...[]corev1.LocalObjectReference) []corev1.LocalObjectReference {
+	var merged []corev1.LocalObjectReference
+	seen := make(map[string]struct{})
+	for _, list := range lists {
+		for _, secret := range list {
+			if _, ok := seen[secret.Name]; ok {
+				continue
+			}
+			seen[secret.Name] = struct{}{}
+			merged = append(merged, secret)
+		}
+	}
+	return merged
 }

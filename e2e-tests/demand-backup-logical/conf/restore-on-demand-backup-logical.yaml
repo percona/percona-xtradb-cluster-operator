@@ -7,11 +7,8 @@ spec:
   backupName: on-demand-backup-logical
   containerOptions:
     args:
-      myloader:
+      mysqlshLoad:
       - '--threads=2'
-  job:
-    volume:
-      size: 2Gi
   resources:
     requests:
       memory: 0.5G

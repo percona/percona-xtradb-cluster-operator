@@ -40,11 +40,6 @@ func NewController(opts common.Options) *controller {
 func (c *controller) Restore(ctx context.Context) error {
 	cr := c.CR
 
-	if cr.Spec.Job != nil && cr.Spec.Job.Volume != nil {
-		common.FailRestore(cr, "job.volume is only supported for logical restores")
-		return nil
-	}
-
 	restorer, err := getRestorer(ctx, c.Options)
 	if err != nil {
 		common.FailRestore(cr, err.Error())
@@ -101,14 +96,7 @@ func (c *controller) reconcileStateNew(ctx context.Context, restorer Restorer) e
 		cr.Status.State = api.RestoreFailed
 		return err
 	}
-	cr.Status.PXCSize = cluster.Spec.PXC.Size
-	if cluster.Spec.ProxySQL != nil {
-		cr.Status.ProxySQLSize = cluster.Spec.ProxySQL.Size
-	}
-	if cluster.Spec.HAProxy != nil {
-		cr.Status.HAProxySize = cluster.Spec.HAProxy.Size
-	}
-	cr.Status.Unsafe = cluster.Spec.Unsafe
+	common.RecordClusterSizes(cr, cluster)
 
 	log.Info("stopping cluster", "cluster", cr.Spec.PXCCluster)
 	cr.Status.State = api.RestoreStopCluster
@@ -144,9 +132,8 @@ func (c *controller) reconcileStateStopCluster(ctx context.Context, restorer Res
 	cr, cluster := c.CR, c.Cluster
 
 	// TODO: we should use PauseCluster and delete PVCs
-	err := k8s.PauseClusterWithWait(ctx, c.Client, cluster, true)
-	if err != nil {
-		return errors.Wrapf(err, "stop cluster %s", cluster.Name)
+	if err := common.StopCluster(ctx, c.Client, cluster); err != nil {
+		return err
 	}
 
 	log.Info("starting restore", "cluster", cr.Spec.PXCCluster, "backup", cr.Spec.BackupName)
@@ -347,48 +334,18 @@ func (c *controller) reconcileStatePITR(ctx context.Context, restorer Restorer) 
 }
 
 func (c *controller) reconcileStateStartCluster(ctx context.Context, restorer Restorer) error {
-	log := logf.FromContext(ctx)
 	cr, cluster := c.CR, c.Cluster
 
-	if cluster.Spec.Pause ||
-		(cr.Status.PXCSize != 0 && cluster.Spec.PXC.Size != cr.Status.PXCSize) ||
-		(cluster.Spec.HAProxy != nil && cr.Status.HAProxySize != 0 && cr.Status.HAProxySize != cluster.Spec.HAProxy.Size) ||
-		(cluster.Spec.ProxySQL != nil && cr.Status.ProxySQLSize != 0 && cr.Status.ProxySQLSize != cluster.Spec.ProxySQL.Size) {
-		if err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
-			current := new(api.PerconaXtraDBCluster)
-			err := c.Client.Get(ctx, types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace}, current)
-			if err != nil {
-				return errors.Wrap(err, "get cluster")
-			}
-			current.Spec.Pause = false
-			current.Spec.PXC.Size = cr.Status.PXCSize
-			current.Spec.Unsafe = cr.Status.Unsafe
-
-			if current.Spec.ProxySQL != nil {
-				current.Spec.ProxySQL.Size = cr.Status.ProxySQLSize
-			}
-
-			if current.Spec.HAProxy != nil {
-				current.Spec.HAProxy.Size = cr.Status.HAProxySize
-			}
-
-			return c.Client.Update(ctx, current)
-		}); err != nil {
-			return errors.Wrap(err, "update cluster")
-		}
-		return nil
+	started, err := common.StartCluster(ctx, c.Client, cr, cluster)
+	if err != nil || !started {
+		return err
 	}
 
-	if cluster.Status.ObservedGeneration == cluster.Generation && cluster.Status.PXC.Status == api.AppStateReady {
-		if err := restorer.Finalize(ctx); err != nil {
-			return errors.Wrap(err, "failed to finalize restore")
-		}
-
-		cr.Status.State = api.RestoreSucceeded
-		return nil
+	if err := restorer.Finalize(ctx); err != nil {
+		return errors.Wrap(err, "failed to finalize restore")
 	}
 
-	log.Info("Waiting for cluster to start", "cluster", cluster.Name)
+	cr.Status.State = api.RestoreSucceeded
 	return nil
 }
 

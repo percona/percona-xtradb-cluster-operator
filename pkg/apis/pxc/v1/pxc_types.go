@@ -360,7 +360,7 @@ type PXCScheduledBackupSchedule struct {
 	// +kubebuilder:validation:Required
 	StorageName string `json:"storageName,omitempty"`
 	// Type of the backups this schedule creates: "full" is a physical backup
-	// taken with xtrabackup, "logical" is a SQL-level dump taken with mydumper.
+	// taken with xtrabackup, "logical" is a SQL-level dump taken with MySQL Shell.
 	// Must be one of "full" or "logical". Defaults to "full".
 	// Logical backups are supported only on s3 storage.
 	// +optional
@@ -969,12 +969,14 @@ type BackupContainerArgs struct {
 	Xtrabackup []string `json:"xtrabackup,omitempty"`
 	Xbcloud    []string `json:"xbcloud,omitempty"`
 	Xbstream   []string `json:"xbstream,omitempty"`
-	// Mydumper holds extra arguments for mydumper. Used by logical backups only.
+	// MysqlshDump holds extra options for MySQL Shell's util.dumpInstance,
+	// for example "--threads=8". Used by logical backups only.
 	// +optional
-	Mydumper []string `json:"mydumper,omitempty"`
-	// Myloader holds extra arguments for myloader. Used by restores of logical backups only.
+	MysqlshDump []string `json:"mysqlshDump,omitempty"`
+	// MysqlshLoad holds extra options for MySQL Shell's util.loadDump,
+	// for example "--threads=8". Used by restores of logical backups only.
 	// +optional
-	Myloader []string `json:"myloader,omitempty"`
+	MysqlshLoad []string `json:"mysqlshLoad,omitempty"`
 }
 
 func (b *BackupContainerArgs) Env() []corev1.EnvVar {
@@ -997,16 +999,16 @@ func (b *BackupContainerArgs) Env() []corev1.EnvVar {
 			Value: strings.Join(b.Xbstream, " "),
 		})
 	}
-	if len(b.Mydumper) > 0 {
+	if len(b.MysqlshDump) > 0 {
 		envs = append(envs, corev1.EnvVar{
-			Name:  "MYDUMPER_EXTRA_ARGS",
-			Value: strings.Join(b.Mydumper, " "),
+			Name:  "MYSQLSH_DUMP_EXTRA_ARGS",
+			Value: strings.Join(b.MysqlshDump, " "),
 		})
 	}
-	if len(b.Myloader) > 0 {
+	if len(b.MysqlshLoad) > 0 {
 		envs = append(envs, corev1.EnvVar{
-			Name:  "MYLOADER_EXTRA_ARGS",
-			Value: strings.Join(b.Myloader, " "),
+			Name:  "MYSQLSH_LOAD_EXTRA_ARGS",
+			Value: strings.Join(b.MysqlshLoad, " "),
 		})
 	}
 	return envs

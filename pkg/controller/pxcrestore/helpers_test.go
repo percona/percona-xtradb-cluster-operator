@@ -37,24 +37,24 @@ const (
 	logicalTestDestination = api.PXCBackupDestination("s3://some-bucket/test-cluster-2026-11-10-10:00:00-logical")
 	// logicalTestListPath is the path the storage is listed with for logicalTestDestination.
 	logicalTestListPath = "test-cluster-2026-11-10-10:00:00-logical/"
-
-	gi = int64(1) << 30
 )
+
+// logicalTestPXCVolumes are the data volume claims of the test cluster's PXC pods.
+var logicalTestPXCVolumes = []string{
+	"datadir-test-cluster-pxc-0",
+	"datadir-test-cluster-pxc-1",
+	"datadir-test-cluster-pxc-2",
+}
 
 // logicalFakeStorage is a storage that holds a fixed list of objects.
 type logicalFakeStorage struct {
 	storage.Storage
 
-	objects []storage.ObjectInfo
+	objects []string
 	listErr error
-	// listCalls counts the listings, when set
-	listCalls *int
 }
 
-func (s *logicalFakeStorage) ListObjectInfos(_ context.Context, prefix string) ([]storage.ObjectInfo, error) {
-	if s.listCalls != nil {
-		*s.listCalls++
-	}
+func (s *logicalFakeStorage) ListObjects(_ context.Context, prefix string) ([]string, error) {
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
@@ -62,18 +62,6 @@ func (s *logicalFakeStorage) ListObjectInfos(_ context.Context, prefix string) (
 		return nil, errors.Errorf("unexpected list path: got %s want %s", prefix, logicalTestListPath)
 	}
 	return s.objects, nil
-}
-
-func (s *logicalFakeStorage) ListObjects(ctx context.Context, prefix string) ([]string, error) {
-	objects, err := s.ListObjectInfos(ctx, prefix)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(objects))
-	for _, object := range objects {
-		names = append(names, object.Name)
-	}
-	return names, nil
 }
 
 func (s *logicalFakeStorage) GetPrefix() string { return "" }
@@ -84,11 +72,21 @@ func newLogicalFakeStorageFunc(s *logicalFakeStorage) storage.NewClientFunc {
 	}
 }
 
-// logicalDumpObjects returns the objects of a complete logical backup of the given size.
-func logicalDumpObjects(size int64) []storage.ObjectInfo {
-	return []storage.ObjectInfo{
-		{Name: logicalTestListPath + "metadata", Size: 1024},
-		{Name: logicalTestListPath + "shop.orders.00000.sql", Size: size - 1024},
+// completeLogicalDump returns the objects of a complete logical backup, as
+// MySQL Shell writes them. namePrefix is put before every name, as a storage
+// whose bucket has a path does with a slash.
+func completeLogicalDump(namePrefix string) []string {
+	return append(incompleteLogicalDump(namePrefix), namePrefix+logicalTestListPath+"@.done.json")
+}
+
+// incompleteLogicalDump returns the objects of a logical backup that was
+// interrupted: MySQL Shell never wrote its last object.
+func incompleteLogicalDump(namePrefix string) []string {
+	return []string{
+		namePrefix + logicalTestListPath + "@.json",
+		namePrefix + logicalTestListPath + "@.sql",
+		namePrefix + logicalTestListPath + "shop.json",
+		namePrefix + logicalTestListPath + "shop@orders@@0.tsv.zst",
 	}
 }
 
@@ -103,7 +101,7 @@ func newLogicalRestoreTestCluster(t *testing.T) *api.PerconaXtraDBCluster {
 	return cluster
 }
 
-func newLogicalRestoreTestBackup(t *testing.T, backupType api.PXCBackupType, size int64) *api.PerconaXtraDBClusterBackup {
+func newLogicalRestoreTestBackup(t *testing.T, backupType api.PXCBackupType) *api.PerconaXtraDBClusterBackup {
 	t.Helper()
 
 	bcp := testutil.ReadDefaultBackup(t, logicalTestBackup, logicalTestNamespace)
@@ -111,7 +109,6 @@ func newLogicalRestoreTestBackup(t *testing.T, backupType api.PXCBackupType, siz
 	bcp.Spec.StorageName = "s3-us-west"
 	bcp.Spec.Type = backupType
 	bcp.Status.Type = backupType
-	bcp.Status.Size = size
 	bcp.Status.State = api.BackupSucceeded
 	bcp.Status.StorageName = "s3-us-west"
 	bcp.Status.StorageType = api.BackupStorageS3

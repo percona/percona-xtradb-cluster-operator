@@ -18,12 +18,8 @@ spec:
 #      - "--someflag=abc"
 #      xbstream:
 #      - "--someflag=abc"
-#      myloader: # used by restores of logical backups only
+#      mysqlshLoad: # used by restores of logical backups only
 #      - "--threads=8"
-#  job: # used by restores of logical backups only
-#    volume: # the temporary volume the dump is downloaded to; by default its size is the backup size plus 10%
-#      size: 10Gi
-#      storageClassName: standard
 #  resources:
 #    requests:
 #      memory: 100M

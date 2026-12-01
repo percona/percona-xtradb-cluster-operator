@@ -245,9 +245,6 @@ spec:
                       skipBucketExistsCheck:
                         type: boolean
                     type: object
-                  size:
-                    format: int64
-                    type: integer
                   sslInternalSecretName:
                     type: string
                   sslSecretName:
@@ -272,11 +269,11 @@ spec:
                 properties:
                   args:
                     properties:
-                      mydumper:
+                      mysqlshDump:
                         items:
                           type: string
                         type: array
-                      myloader:
+                      mysqlshLoad:
                         items:
                           type: string
                         type: array
@@ -376,20 +373,6 @@ spec:
                       - name
                       type: object
                     type: array
-                type: object
-              job:
-                properties:
-                  volume:
-                    properties:
-                      size:
-                        anyOf:
-                        - type: integer
-                        - type: string
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                        x-kubernetes-int-or-string: true
-                      storageClassName:
-                        type: string
-                    type: object
                 type: object
               pitr:
                 properties:
@@ -591,9 +574,6 @@ spec:
                           skipBucketExistsCheck:
                             type: boolean
                         type: object
-                      size:
-                        format: int64
-                        type: integer
                       sslInternalSecretName:
                         type: string
                       sslSecretName:

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -252,12 +251,72 @@ func TestReconcileLogicalRestore(t *testing.T) {
 		}
 	}
 
+	// backupSourceWithoutType makes the restore point at the backup with
+	// a backupSource that doesn't state the backup's type.
+	backupSourceWithoutType := func(cr *api.PerconaXtraDBClusterRestore) {
+		cr.Spec.BackupName = ""
+		cr.Spec.BackupSource = &api.PXCBackupStatus{
+			Destination: logicalTestDestination,
+			StorageType: api.BackupStorageS3,
+			S3: &api.BackupStorageS3Spec{
+				Bucket:            "some-bucket",
+				CredentialsSecret: logicalTestS3Secret,
+			},
+		}
+	}
+
+	// inState puts a logical restore in the given state.
+	inState := func(state api.RestoreState) func(cr *api.PerconaXtraDBClusterRestore) {
+		return func(cr *api.PerconaXtraDBClusterRestore) {
+			cr.Status.State = state
+			cr.Status.BackupType = api.BackupTypeLogical
+		}
+	}
+
+	// recordedSizes puts a logical restore in the given state, with the sizes
+	// it recorded when it started.
+	recordedSizes := func(state api.RestoreState) func(cr *api.PerconaXtraDBClusterRestore) {
+		return func(cr *api.PerconaXtraDBClusterRestore) {
+			inState(state)(cr)
+			cr.Status.PXCSize = 3
+			cr.Status.HAProxySize = 3
+			cr.Status.ProxySQLSize = 3
+		}
+	}
+
+	// stoppedCluster is the cluster as the restore leaves it while it runs.
+	stoppedCluster := func(cluster *api.PerconaXtraDBCluster) {
+		cluster.Spec.Pause = true
+		cluster.Status.Status = api.AppStatePaused
+		cluster.Status.PXC.Status = api.AppStatePaused
+	}
+
+	// pxcVolumes returns the data volume claims of the cluster's three PXC pods.
+	pxcVolumes := func(t *testing.T) []runtime.Object {
+		cluster := newLogicalRestoreTestCluster(t)
+		objects := []runtime.Object{}
+		for _, name := range logicalTestPXCVolumes {
+			objects = append(objects, &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: logicalTestNamespace,
+					Labels:    statefulset.NewNode(cluster).Labels(),
+				},
+			})
+		}
+		return objects
+	}
+
+	// clusterUnchanged checks that the reconcile left the cluster alone.
+	clusterUnchanged := func(t *testing.T, before, after *api.PerconaXtraDBCluster) {
+		assert.Equal(t, before.Spec, after.Spec)
+	}
+
 	tests := map[string]struct {
 		// what exists before the reconcile
 		cr           func(cr *api.PerconaXtraDBClusterRestore)
 		cluster      func(cluster *api.PerconaXtraDBCluster)
 		backupType   api.PXCBackupType
-		backupSize   int64
 		storage      *logicalFakeStorage
 		extraObjects func(t *testing.T) []runtime.Object
 		noS3Secret   bool
@@ -266,68 +325,66 @@ func TestReconcileLogicalRestore(t *testing.T) {
 		expectedState      api.RestoreState
 		expectedComments   string
 		expectedBackupType api.PXCBackupType
-		// expectedVolumeSize is the size of the job's scratch volume.
-		// Empty means no job must have been created by this reconcile.
-		expectedVolumeSize string
+		// expectRecordedSizes means the restore's status must hold the
+		// cluster's sizes and unsafe flags.
+		expectRecordedSizes bool
+		// expectJob means this reconcile must have created the logical restore job.
+		expectJob bool
+		// expectedVolumes are the PXC data volume claims left. Nil means
+		// they are not checked.
+		expectedVolumes []string
+		// checkCluster checks the cluster after the reconcile. Nil means the
+		// cluster must be left alone.
+		checkCluster func(t *testing.T, before, after *api.PerconaXtraDBCluster)
 	}{
-		"new restore creates the job, sized from the backup's recorded size": {
-			backupType:         api.BackupTypeLogical,
-			backupSize:         10 * gi,
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(10 * gi)},
-			expectedState:      api.RestoreRestore,
-			expectedBackupType: api.BackupTypeLogical,
-			expectedVolumeSize: "11Gi",
+		"new restore records the cluster sizes and stops the cluster next": {
+			backupType:          api.BackupTypeLogical,
+			storage:             &logicalFakeStorage{objects: completeLogicalDump("")},
+			expectedState:       api.RestoreStopCluster,
+			expectedBackupType:  api.BackupTypeLogical,
+			expectRecordedSizes: true,
 		},
-		"new restore of a backup with no recorded size is sized from the bucket": {
-			backupType:         api.BackupTypeLogical,
-			backupSize:         0,
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(20 * gi)},
-			expectedState:      api.RestoreRestore,
-			expectedBackupType: api.BackupTypeLogical,
-			expectedVolumeSize: "22Gi",
-		},
-		"new restore with a volume size override uses it": {
-			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Spec.Job = &api.RestoreJobSpec{
-					Volume: &api.RestoreJobVolume{Size: new(resource.MustParse("5Gi"))},
-				}
-			},
-			backupType:         api.BackupTypeLogical,
-			backupSize:         10 * gi,
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(10 * gi)},
-			expectedState:      api.RestoreRestore,
-			expectedBackupType: api.BackupTypeLogical,
-			expectedVolumeSize: "5Gi",
+		"new restore from a storage that lists names with a leading slash stops the cluster next": {
+			backupType:          api.BackupTypeLogical,
+			storage:             &logicalFakeStorage{objects: completeLogicalDump("/")},
+			expectedState:       api.RestoreStopCluster,
+			expectedBackupType:  api.BackupTypeLogical,
+			expectRecordedSizes: true,
 		},
 		"new restore from a backupSource without a type that points at a logical dump": {
-			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Spec.BackupName = ""
-				cr.Spec.BackupSource = &api.PXCBackupStatus{
-					Destination: logicalTestDestination,
-					StorageType: api.BackupStorageS3,
-					S3: &api.BackupStorageS3Spec{
-						Bucket:            "some-bucket",
-						CredentialsSecret: logicalTestS3Secret,
-					},
-				}
+			cr:                  backupSourceWithoutType,
+			storage:             &logicalFakeStorage{objects: completeLogicalDump("")},
+			expectedState:       api.RestoreStopCluster,
+			expectedBackupType:  api.BackupTypeLogical,
+			expectRecordedSizes: true,
+		},
+		"new restore of a cluster that is not ready stops the cluster next": {
+			cluster: func(cluster *api.PerconaXtraDBCluster) {
+				cluster.Status.Status = api.AppStateInit
+				cluster.Status.PXC.Status = api.AppStateInit
 			},
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(2 * gi)},
-			expectedState:      api.RestoreRestore,
+			backupType:          api.BackupTypeLogical,
+			storage:             &logicalFakeStorage{objects: completeLogicalDump("")},
+			expectedState:       api.RestoreStopCluster,
+			expectedBackupType:  api.BackupTypeLogical,
+			expectRecordedSizes: true,
+		},
+		"new restore from a backupSource without a type that points at an incomplete logical dump is rejected, not restored as a physical backup": {
+			cr:                 backupSourceWithoutType,
+			storage:            &logicalFakeStorage{objects: incompleteLogicalDump("")},
+			expectedState:      api.RestoreFailed,
+			expectedComments:   "backup not found or incomplete: no @.done.json object in " + string(logicalTestDestination),
 			expectedBackupType: api.BackupTypeLogical,
-			expectedVolumeSize: "2362232013", // 2Gi plus 10%, rounded up
+		},
+		"new restore from a backupSource without a type that points at an incomplete logical dump, listed with a leading slash, is rejected": {
+			cr:                 backupSourceWithoutType,
+			storage:            &logicalFakeStorage{objects: incompleteLogicalDump("/")},
+			expectedState:      api.RestoreFailed,
+			expectedComments:   "backup not found or incomplete: no @.done.json object in " + string(logicalTestDestination),
+			expectedBackupType: api.BackupTypeLogical,
 		},
 		"new restore from a backupSource without a type waits while the bucket can't be listed": {
-			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Spec.BackupName = ""
-				cr.Spec.BackupSource = &api.PXCBackupStatus{
-					Destination: logicalTestDestination,
-					StorageType: api.BackupStorageS3,
-					S3: &api.BackupStorageS3Spec{
-						Bucket:            "some-bucket",
-						CredentialsSecret: logicalTestS3Secret,
-					},
-				}
-			},
+			cr:                 backupSourceWithoutType,
 			storage:            &logicalFakeStorage{listErr: errors.New("connection refused")},
 			expectedState:      api.RestoreStarting,
 			expectedBackupType: "",
@@ -337,21 +394,9 @@ func TestReconcileLogicalRestore(t *testing.T) {
 				cr.Spec.PITR = &api.PITR{Type: "latest", BackupSource: &api.PXCBackupStatus{StorageName: "s3-us-west"}}
 			},
 			backupType:         api.BackupTypeLogical,
-			backupSize:         gi,
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(gi)},
+			storage:            &logicalFakeStorage{objects: completeLogicalDump("")},
 			expectedState:      api.RestoreFailed,
 			expectedComments:   "point-in-time recovery is not supported for logical backups",
-			expectedBackupType: api.BackupTypeLogical,
-		},
-		"cluster that is not ready is rejected": {
-			cluster: func(cluster *api.PerconaXtraDBCluster) {
-				cluster.Status.Status = api.AppStateInit
-			},
-			backupType:         api.BackupTypeLogical,
-			backupSize:         gi,
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(gi)},
-			expectedState:      api.RestoreFailed,
-			expectedComments:   "cluster must be ready for a logical restore, current status: initializing",
 			expectedBackupType: api.BackupTypeLogical,
 		},
 		"old crVersion is rejected": {
@@ -359,33 +404,27 @@ func TestReconcileLogicalRestore(t *testing.T) {
 				cluster.Spec.CRVersion = "1.20.0"
 			},
 			backupType:         api.BackupTypeLogical,
-			backupSize:         gi,
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(gi)},
+			storage:            &logicalFakeStorage{objects: completeLogicalDump("")},
 			expectedState:      api.RestoreFailed,
 			expectedComments:   "logical restores require crVersion 1.21.0 or newer",
 			expectedBackupType: api.BackupTypeLogical,
 		},
-		"backup without a metadata object is rejected": {
-			backupType: api.BackupTypeLogical,
-			backupSize: gi,
-			storage: &logicalFakeStorage{objects: []storage.ObjectInfo{
-				{Name: logicalTestListPath + "shop.orders.00000.sql", Size: gi},
-			}},
+		"backup that is incomplete is rejected": {
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{objects: incompleteLogicalDump("")},
 			expectedState:      api.RestoreFailed,
-			expectedComments:   "backup not found or incomplete: no metadata object in " + string(logicalTestDestination),
+			expectedComments:   "backup not found or incomplete: no @.done.json object in " + string(logicalTestDestination),
 			expectedBackupType: api.BackupTypeLogical,
 		},
 		"backup that is gone from the bucket is rejected": {
 			backupType:         api.BackupTypeLogical,
-			backupSize:         gi,
 			storage:            &logicalFakeStorage{},
 			expectedState:      api.RestoreFailed,
-			expectedComments:   "backup not found or incomplete: no metadata object in " + string(logicalTestDestination),
+			expectedComments:   "backup not found or incomplete: no @.done.json object in " + string(logicalTestDestination),
 			expectedBackupType: api.BackupTypeLogical,
 		},
 		"bucket that can't be listed is rejected": {
 			backupType:         api.BackupTypeLogical,
-			backupSize:         gi,
 			storage:            &logicalFakeStorage{listErr: errors.New("access denied")},
 			expectedState:      api.RestoreFailed,
 			expectedComments:   "failed to validate backup existence: list backup objects: access denied",
@@ -393,98 +432,119 @@ func TestReconcileLogicalRestore(t *testing.T) {
 		},
 		"missing credentials secret is rejected": {
 			backupType:         api.BackupTypeLogical,
-			backupSize:         gi,
-			storage:            &logicalFakeStorage{objects: logicalDumpObjects(gi)},
+			storage:            &logicalFakeStorage{objects: completeLogicalDump("")},
 			noS3Secret:         true,
 			expectedState:      api.RestoreFailed,
 			expectedComments:   "failed to validate job: secrets my-cluster-name-backup-s3 not found",
 			expectedBackupType: api.BackupTypeLogical,
 		},
-		"physical restore with job.volume is rejected": {
-			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Spec.Job = &api.RestoreJobSpec{
-					Volume: &api.RestoreJobVolume{Size: new(resource.MustParse("5Gi"))},
-				}
-			},
-			backupType:         api.BackupTypeFull,
-			storage:            &logicalFakeStorage{},
-			expectedState:      api.RestoreFailed,
-			expectedComments:   "job.volume is only supported for logical restores",
-			expectedBackupType: api.BackupTypeFull,
-		},
 		"backup taken before the type existed is restored as a physical backup": {
 			backupType: "",
-			storage: &logicalFakeStorage{objects: []storage.ObjectInfo{
-				{Name: logicalTestListPath + "xtrabackup.stream.00000000000000000000", Size: gi},
+			storage: &logicalFakeStorage{objects: []string{
+				logicalTestListPath + "xtrabackup.stream.00000000000000000000",
 			}},
-			expectedState:      api.RestoreStopCluster,
-			expectedBackupType: api.BackupTypeFull,
+			expectedState:       api.RestoreStopCluster,
+			expectedBackupType:  api.BackupTypeFull,
+			expectRecordedSizes: true,
+		},
+		"stopping the cluster pauses it, deletes the volumes of all pods but the first, and creates the job": {
+			cr:                 recordedSizes(api.RestoreStopCluster),
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{},
+			extraObjects:       pxcVolumes,
+			expectedState:      api.RestoreRestore,
+			expectedBackupType: api.BackupTypeLogical,
+			expectJob:          true,
+			expectedVolumes:    []string{"datadir-test-cluster-pxc-0"},
+			checkCluster: func(t *testing.T, before, after *api.PerconaXtraDBCluster) {
+				assert.True(t, after.Spec.Pause)
+				assert.Equal(t, before.Spec.PXC.Size, after.Spec.PXC.Size)
+			},
 		},
 		"running restore keeps waiting for its job": {
-			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Status.State = api.RestoreRestore
-				cr.Status.BackupType = api.BackupTypeLogical
-			},
-			backupType: api.BackupTypeLogical,
-			storage:    &logicalFakeStorage{},
-			extraObjects: func(t *testing.T) []runtime.Object {
-				return []runtime.Object{restoreJob(t, batchv1.JobStatus{})}
-			},
+			cr:                 recordedSizes(api.RestoreRestore),
+			cluster:            stoppedCluster,
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{},
+			extraObjects:       func(t *testing.T) []runtime.Object { return []runtime.Object{restoreJob(t, batchv1.JobStatus{})} },
 			expectedState:      api.RestoreRestore,
 			expectedBackupType: api.BackupTypeLogical,
 		},
-		"running restore succeeds when its job completes": {
-			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Status.State = api.RestoreRestore
-				cr.Status.BackupType = api.BackupTypeLogical
-			},
-			backupType: api.BackupTypeLogical,
-			storage:    &logicalFakeStorage{},
-			extraObjects: func(t *testing.T) []runtime.Object {
-				return []runtime.Object{restoreJob(t, completeJob)}
-			},
-			expectedState:      api.RestoreSucceeded,
+		"running restore starts the cluster when its job completes": {
+			cr:                 recordedSizes(api.RestoreRestore),
+			cluster:            stoppedCluster,
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{},
+			extraObjects:       func(t *testing.T) []runtime.Object { return []runtime.Object{restoreJob(t, completeJob)} },
+			expectedState:      api.RestoreStartCluster,
 			expectedBackupType: api.BackupTypeLogical,
 		},
-		"running restore fails when its job fails": {
-			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Status.State = api.RestoreRestore
-				cr.Status.BackupType = api.BackupTypeLogical
-			},
-			backupType: api.BackupTypeLogical,
-			storage:    &logicalFakeStorage{},
-			extraObjects: func(t *testing.T) []runtime.Object {
-				return []runtime.Object{restoreJob(t, failedJob)}
-			},
+		"running restore fails when its job fails, and leaves the cluster paused": {
+			cr:                 recordedSizes(api.RestoreRestore),
+			cluster:            stoppedCluster,
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{},
+			extraObjects:       func(t *testing.T) []runtime.Object { return []runtime.Object{restoreJob(t, failedJob)} },
 			expectedState:      api.RestoreFailed,
 			expectedComments:   "job restore-job-test-restore-test-cluster failed: BackoffLimitExceeded",
 			expectedBackupType: api.BackupTypeLogical,
+			checkCluster: func(t *testing.T, before, after *api.PerconaXtraDBCluster) {
+				assert.Equal(t, before.Spec, after.Spec)
+				assert.True(t, after.Spec.Pause)
+			},
 		},
-		"running logical restore stays logical when the bucket no longer has a metadata object": {
+		"running logical restore stays logical when the bucket no longer has the dump": {
 			cr: func(cr *api.PerconaXtraDBClusterRestore) {
-				cr.Spec.BackupName = ""
-				cr.Spec.BackupSource = &api.PXCBackupStatus{
-					Destination: logicalTestDestination,
-					StorageType: api.BackupStorageS3,
-					S3: &api.BackupStorageS3Spec{
-						Bucket:            "some-bucket",
-						CredentialsSecret: logicalTestS3Secret,
-					},
-				}
-				cr.Status.State = api.RestoreRestore
-				cr.Status.BackupType = api.BackupTypeLogical
+				backupSourceWithoutType(cr)
+				recordedSizes(api.RestoreRestore)(cr)
 			},
-			storage: &logicalFakeStorage{},
-			extraObjects: func(t *testing.T) []runtime.Object {
-				return []runtime.Object{restoreJob(t, completeJob)}
+			cluster:            stoppedCluster,
+			storage:            &logicalFakeStorage{},
+			extraObjects:       func(t *testing.T) []runtime.Object { return []runtime.Object{restoreJob(t, completeJob)} },
+			expectedState:      api.RestoreStartCluster,
+			expectedBackupType: api.BackupTypeLogical,
+		},
+		"starting the cluster unpauses it with the recorded sizes": {
+			cr: recordedSizes(api.RestoreStartCluster),
+			cluster: func(cluster *api.PerconaXtraDBCluster) {
+				stoppedCluster(cluster)
+				cluster.Spec.PXC.Size = 1
+				cluster.Spec.HAProxy.Size = 0
+				cluster.Spec.Unsafe.PXCSize = true
 			},
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{},
+			expectedState:      api.RestoreStartCluster,
+			expectedBackupType: api.BackupTypeLogical,
+			checkCluster: func(t *testing.T, before, after *api.PerconaXtraDBCluster) {
+				assert.False(t, after.Spec.Pause)
+				assert.Equal(t, int32(3), after.Spec.PXC.Size)
+				assert.Equal(t, int32(3), after.Spec.HAProxy.Size)
+				assert.Equal(t, int32(3), after.Spec.ProxySQL.Size)
+				assert.Equal(t, api.UnsafeFlags{}, after.Spec.Unsafe)
+			},
+		},
+		"starting the cluster waits until the cluster is ready": {
+			cr: recordedSizes(api.RestoreStartCluster),
+			cluster: func(cluster *api.PerconaXtraDBCluster) {
+				cluster.Status.Status = api.AppStateInit
+				cluster.Status.PXC.Status = api.AppStateInit
+			},
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{},
+			expectedState:      api.RestoreStartCluster,
+			expectedBackupType: api.BackupTypeLogical,
+		},
+		"starting the cluster succeeds once the cluster is ready": {
+			cr:                 recordedSizes(api.RestoreStartCluster),
+			backupType:         api.BackupTypeLogical,
+			storage:            &logicalFakeStorage{},
 			expectedState:      api.RestoreSucceeded,
 			expectedBackupType: api.BackupTypeLogical,
 		},
 		"second restore on the same cluster is rejected while a logical one is running": {
 			backupType: api.BackupTypeLogical,
-			backupSize: gi,
-			storage:    &logicalFakeStorage{objects: logicalDumpObjects(gi)},
+			storage:    &logicalFakeStorage{objects: completeLogicalDump("")},
 			extraObjects: func(t *testing.T) []runtime.Object {
 				other := newLogicalRestoreTestRestore(t)
 				other.Name = "other-restore"
@@ -520,7 +580,7 @@ func TestReconcileLogicalRestore(t *testing.T) {
 				objects = append(objects, testutil.ReadDefaultS3Secret(t, logicalTestS3Secret, logicalTestNamespace))
 			}
 			if cr.Spec.BackupSource == nil {
-				objects = append(objects, newLogicalRestoreTestBackup(t, tt.backupType, tt.backupSize))
+				objects = append(objects, newLogicalRestoreTestBackup(t, tt.backupType))
 			}
 			if tt.extraObjects != nil {
 				objects = append(objects, tt.extraObjects(t)...)
@@ -545,17 +605,34 @@ func TestReconcileLogicalRestore(t *testing.T) {
 			assert.Equal(t, tt.expectedComments, reconciled.Status.Comments)
 			assert.Equal(t, tt.expectedBackupType, reconciled.Status.BackupType)
 
-			// a logical restore must never touch the cluster
-			if tt.expectedState != api.RestoreStopCluster {
-				clusterAfter := new(api.PerconaXtraDBCluster)
-				require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(cluster), clusterAfter))
-				assert.Equal(t, clusterBefore.Spec, clusterAfter.Spec)
-				assert.False(t, clusterAfter.Spec.Pause)
+			if tt.expectRecordedSizes {
+				assert.Equal(t, clusterBefore.Spec.PXC.Size, reconciled.Status.PXCSize)
+				assert.Equal(t, clusterBefore.Spec.HAProxy.Size, reconciled.Status.HAProxySize)
+				assert.Equal(t, clusterBefore.Spec.ProxySQL.Size, reconciled.Status.ProxySQLSize)
+				assert.Equal(t, clusterBefore.Spec.Unsafe, reconciled.Status.Unsafe)
+			}
+
+			clusterAfter := new(api.PerconaXtraDBCluster)
+			require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(cluster), clusterAfter))
+			checkCluster := tt.checkCluster
+			if checkCluster == nil {
+				checkCluster = clusterUnchanged
+			}
+			checkCluster(t, clusterBefore, clusterAfter)
+
+			if tt.expectedVolumes != nil {
+				pvcs := new(corev1.PersistentVolumeClaimList)
+				require.NoError(t, cl.List(ctx, pvcs, client.InNamespace(logicalTestNamespace)))
+				names := []string{}
+				for _, pvc := range pvcs.Items {
+					names = append(names, pvc.Name)
+				}
+				assert.Equal(t, tt.expectedVolumes, names)
 			}
 
 			jobs := new(batchv1.JobList)
 			require.NoError(t, cl.List(ctx, jobs, client.InNamespace(logicalTestNamespace)))
-			if tt.expectedVolumeSize == "" {
+			if !tt.expectJob {
 				if !hadJob {
 					assert.Empty(t, jobs.Items, "no job must be created")
 				}
@@ -565,17 +642,100 @@ func TestReconcileLogicalRestore(t *testing.T) {
 			require.Len(t, jobs.Items, 1)
 			job := jobs.Items[0]
 			assert.Equal(t, naming.RestoreJobName(cr, false), job.Name)
-			assert.Equal(t, []string{"bash", "/opt/percona/backup/logical-restore.sh"}, job.Spec.Template.Spec.Containers[0].Command)
+			podSpec := job.Spec.Template.Spec
+			require.Len(t, podSpec.Containers, 1)
+			container := podSpec.Containers[0]
+			assert.Equal(t, "mysqlsh", container.Name)
+			assert.Equal(t, []string{"bash", "/opt/percona/backup/logical-restore.sh"}, container.Command)
+			assert.Contains(t, container.Env, corev1.EnvVar{Name: "PXC_HOST", Value: "127.0.0.1"})
+			require.Len(t, podSpec.InitContainers, 2)
+			assert.Equal(t, "mysqld", podSpec.InitContainers[1].Name)
+		})
+	}
+}
 
-			var requested *resource.Quantity
-			for _, volume := range job.Spec.Template.Spec.Volumes {
-				if volume.Ephemeral != nil {
-					requested = new(volume.Ephemeral.VolumeClaimTemplate.Spec.Resources.Requests[corev1.ResourceStorage])
-				}
+// TestOperatorRestartLogical checks that the operator catches up with
+// a logical restore after a restart, in each state of the restore. Each
+// state is reconciled twice, as if the operator restarted just before it
+// saved the new state, and each reconcile must move the restore forward.
+func TestOperatorRestartLogical(t *testing.T) {
+	states := []api.RestoreState{
+		api.RestoreStarting,
+		api.RestoreStopCluster,
+		api.RestoreRestore,
+		api.RestoreStartCluster,
+	}
+
+	tests := map[api.RestoreState]struct {
+		expectedState api.RestoreState
+	}{
+		api.RestoreStarting:     {expectedState: api.RestoreStopCluster},
+		api.RestoreStopCluster:  {expectedState: api.RestoreRestore},
+		api.RestoreRestore:      {expectedState: api.RestoreStartCluster},
+		api.RestoreStartCluster: {expectedState: api.RestoreSucceeded},
+	}
+
+	for _, state := range states {
+		tt := tests[state]
+		t.Run(string(state), func(t *testing.T) {
+			ctx := t.Context()
+
+			cr := newLogicalRestoreTestRestore(t)
+			cr.Status.State = state
+			cr.Status.BackupType = api.BackupTypeLogical
+			cluster := newLogicalRestoreTestCluster(t)
+
+			objects := []runtime.Object{
+				cr,
+				cluster,
+				newLogicalRestoreTestBackup(t, api.BackupTypeLogical),
+				testutil.ReadDefaultCRSecret(t, logicalTestCluster+"-secrets", logicalTestNamespace),
+				testutil.ReadDefaultS3Secret(t, logicalTestS3Secret, logicalTestNamespace),
+				&corev1.PersistentVolumeClaim{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      logicalTestPXCVolumes[0],
+						Namespace: logicalTestNamespace,
+						Labels:    statefulset.NewNode(cluster).Labels(),
+					},
+				},
 			}
-			require.NotNil(t, requested, "the job has no scratch volume")
-			expected := resource.MustParse(tt.expectedVolumeSize)
-			assert.Zero(t, expected.Cmp(*requested), "expected %s, got %s", expected.String(), requested.String())
+			if state == api.RestoreRestore {
+				// the job the restore is waiting for in this state
+				objects = append(objects, &batchv1.Job{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      naming.RestoreJobName(cr, false),
+						Namespace: logicalTestNamespace,
+					},
+					Status: batchv1.JobStatus{
+						Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+					},
+				})
+			}
+
+			cl := testutil.BuildFakeClient(objects...)
+			r := reconciler(cl)
+			r.newStorageClientFunc = newLogicalFakeStorageFunc(&logicalFakeStorage{objects: completeLogicalDump("")})
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cr)}
+
+			for range 2 {
+				_, err := r.Reconcile(ctx, req)
+				require.NoError(t, err)
+
+				restore := new(api.PerconaXtraDBClusterRestore)
+				require.NoError(t, cl.Get(ctx, req.NamespacedName, restore))
+				assert.Equal(t, tt.expectedState, restore.Status.State)
+				assert.Empty(t, restore.Status.Comments)
+
+				// the operator restarted just before it saved the new state
+				restore.Status.State = state
+				require.NoError(t, cl.Status().Update(ctx, restore))
+			}
+
+			if state == api.RestoreStopCluster {
+				jobs := new(batchv1.JobList)
+				require.NoError(t, cl.List(ctx, jobs, client.InNamespace(logicalTestNamespace)))
+				assert.Len(t, jobs.Items, 1)
+			}
 		})
 	}
 }

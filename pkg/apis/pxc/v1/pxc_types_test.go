@@ -1124,28 +1124,28 @@ func TestBackupContainerArgsEnv(t *testing.T) {
 			args:     BackupContainerArgs{},
 			expected: []corev1.EnvVar{},
 		},
-		"mydumper args": {
-			args: BackupContainerArgs{Mydumper: []string{"--threads=8", `--regex=^shop\.`}},
+		"mysqlsh dump args": {
+			args: BackupContainerArgs{MysqlshDump: []string{"--threads=8", `--excludeTables=shop.audit`}},
 			expected: []corev1.EnvVar{
-				{Name: "MYDUMPER_EXTRA_ARGS", Value: `--threads=8 --regex=^shop\.`},
+				{Name: "MYSQLSH_DUMP_EXTRA_ARGS", Value: `--threads=8 --excludeTables=shop.audit`},
 			},
 		},
-		"myloader args": {
-			args: BackupContainerArgs{Myloader: []string{"--threads=2"}},
+		"mysqlsh load args": {
+			args: BackupContainerArgs{MysqlshLoad: []string{"--threads=2"}},
 			expected: []corev1.EnvVar{
-				{Name: "MYLOADER_EXTRA_ARGS", Value: "--threads=2"},
+				{Name: "MYSQLSH_LOAD_EXTRA_ARGS", Value: "--threads=2"},
 			},
 		},
 		"physical and logical args together": {
 			args: BackupContainerArgs{
-				Xtrabackup: []string{"--parallel=2"},
-				Mydumper:   []string{"--threads=8"},
-				Myloader:   []string{"--threads=2"},
+				Xtrabackup:  []string{"--parallel=2"},
+				MysqlshDump: []string{"--threads=8"},
+				MysqlshLoad: []string{"--threads=2"},
 			},
 			expected: []corev1.EnvVar{
 				{Name: "XB_EXTRA_ARGS", Value: "--parallel=2"},
-				{Name: "MYDUMPER_EXTRA_ARGS", Value: "--threads=8"},
-				{Name: "MYLOADER_EXTRA_ARGS", Value: "--threads=2"},
+				{Name: "MYSQLSH_DUMP_EXTRA_ARGS", Value: "--threads=8"},
+				{Name: "MYSQLSH_LOAD_EXTRA_ARGS", Value: "--threads=2"},
 			},
 		},
 	}

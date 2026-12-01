@@ -11,5 +11,5 @@ spec:
   activeDeadlineSeconds: 7200
   containerOptions:
     args:
-      mydumper:
+      mysqlshDump:
       - '--threads=2'

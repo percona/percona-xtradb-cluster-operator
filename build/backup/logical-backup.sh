@@ -1,7 +1,8 @@
 #!/bin/bash
 
-# Takes a logical backup of a PXC cluster with mydumper and uploads it to S3,
-# one object per mydumper file, under s3://$S3_BUCKET/$S3_BUCKET_PATH/.
+# Takes a logical backup of a PXC cluster with MySQL Shell's dump-instance
+# utility, straight to s3://$S3_BUCKET/$S3_BUCKET_PATH/. A complete dump ends
+# with the @.done.json object.
 
 set -o errexit
 set -o xtrace
@@ -16,116 +17,90 @@ LIB_PATH='/opt/percona/backup/lib/pxc'
 # shellcheck source=build/backup/lib/pxc/logical.sh
 . ${LIB_PATH}/logical.sh
 
-UPLOAD_SCRIPT='/opt/percona/backup/logical-upload.sh'
-SCRATCH_DIR=${SCRATCH_DIR:-/scratch}
-DUMP_DIR="${SCRATCH_DIR}/dump"
-UPLOAD_FAILED_MARKER="${SCRATCH_DIR}/upload-failed"
 DESTINATION="s3://${S3_BUCKET}/${S3_BUCKET_PATH}"
 
-DEFAULT_CHUNK_FILESIZE=64
-DEFAULT_EXEC_THREADS=4
-# mydumper dumps the mysql and sys schemas unless they are filtered out. The
-# pattern is matched against 'db.table' for tables and against 'db' alone for
-# the CREATE DATABASE file, so it has to cover both forms.
-DEFAULT_REGEX='^(?!(mysql|sys)(\.|$))'
-# mydumper's own default lock mode leaves a PXC 8.4 node in Donor/Desynced and
-# can hang it. GTID mode takes no locks.
-DEFAULT_LOCK_MODE='GTID'
+# The user's dump options must not set these. The dump has to stay consistent
+# (consistent, skipConsistencyChecks), and the storage, credentials and
+# password are set by this script.
+REFUSED_OPTIONS=(consistent skipConsistencyChecks "${FIXED_OPTIONS[@]}")
 
-export SCRATCH_DIR
-
-clean_destination() {
-	# shellcheck disable=SC2086
-	aws $AWS_S3_NO_VERIFY_SSL s3 rm --only-show-errors --recursive "${DESTINATION}/"
-	rm -rf "${DUMP_DIR}" "${UPLOAD_FAILED_MARKER}"
-	mkdir -p "${DUMP_DIR}"
-}
-
-run_mydumper() {
-	local node=$1
-	local args=(
-		--user=xtrabackup
-		"--host=${node}.${PXC_SERVICE}"
-		"--outputdir=${DUMP_DIR}"
-		"--chunk-filesize=${DEFAULT_CHUNK_FILESIZE}"
-		--triggers
-		--routines
-		--events
-		"--exec=${UPLOAD_SCRIPT} FILENAME"
-		"--exec-threads=${DEFAULT_EXEC_THREADS}"
-	)
-
-	# A repeated --regex does not replace the first one, so the defaults are only
-	# added when the user did not set these options.
-	if ! has_arg "${MYDUMPER_EXTRA_ARGS}" --regex -x; then
-		args+=("--regex=${DEFAULT_REGEX}")
-	fi
-	if ! has_arg "${MYDUMPER_EXTRA_ARGS}" --sync-thread-lock-mode; then
-		args+=("--sync-thread-lock-mode=${DEFAULT_LOCK_MODE}")
-	fi
-
-	# shellcheck disable=SC2086
-	mydumper "${args[@]}" ${MYDUMPER_EXTRA_ARGS}
-}
-
-# upload_remaining_files uploads what mydumper did not pass to --exec. That is
-# the metadata file, which goes last because its presence marks the backup as
-# complete.
-upload_remaining_files() {
-	local file
-	for file in "${DUMP_DIR}"/*; do
-		if [[ ! -f ${file} || $(basename "${file}") == 'metadata' ]]; then
-			continue
-		fi
-		"${UPLOAD_SCRIPT}" "${file}" || return 1
-	done
-	if [[ -f "${DUMP_DIR}/metadata" ]]; then
-		"${UPLOAD_SCRIPT}" "${DUMP_DIR}/metadata" || return 1
-	fi
-}
-
-if ! command -v mydumper >/dev/null; then
-	log 'ERROR' 'mydumper not found in image'
-	exit 1
-fi
-
-use_s3_path_style
-s3_add_bucket_dest
-
-NODE_NAME=$(get_backup_source)
-if [ -z "${NODE_NAME}" ]; then
-	/opt/percona/peer-list -on-start=/opt/percona/backup/lib/pxc/get-pxc-state.sh -service="${PXC_SERVICE}"
-	log 'ERROR' 'Cannot find node for backup'
+fail() {
+	log 'ERROR' "$1"
 	log 'ERROR' 'Backup was finished unsuccessful'
 	exit 1
+}
+
+# check_dump_args fails when the user's dump options set an option this script
+# refuses. create_invisible_pks is refused as a compatibility value because a
+# dump taken with it makes the restore create invisible primary keys, which
+# PXC does not apply the same way on every node.
+check_dump_args() {
+	refuse_args "${MYSQLSH_DUMP_EXTRA_ARGS}" MYSQLSH_DUMP_EXTRA_ARGS "${REFUSED_OPTIONS[@]}" || return 1
+
+	local dump_args=${MYSQLSH_DUMP_EXTRA_ARGS,,}
+	if [[ ${dump_args//-/_} == *create_invisible_pks* ]]; then
+		log 'ERROR' 'MYSQLSH_DUMP_EXTRA_ARGS must not use the create_invisible_pks compatibility option'
+		return 1
+	fi
+}
+
+# clean_destination deletes what an earlier attempt of the job left in the
+# destination: mysqlsh refuses to dump into a prefix that is not empty. Some
+# S3-compatible stores (SeaweedFS) keep an empty <prefix>/ directory object
+# after its contents are deleted, and mysqlsh counts it as a file, so it is
+# deleted too.
+clean_destination() {
+	# shellcheck disable=SC2086
+	aws ${AWS_S3_NO_VERIFY_SSL} s3 rm --only-show-errors --recursive "${DESTINATION}/"
+	# shellcheck disable=SC2086
+	aws ${AWS_S3_NO_VERIFY_SSL} s3api delete-object --bucket "${S3_BUCKET}" --key "${S3_BUCKET_PATH}/" >/dev/null
+}
+
+run_dump() {
+	local node=$1
+
+	local user_args=()
+	read -r -a user_args <<<"${MYSQLSH_DUMP_EXTRA_ARGS}"
+
+	# overridable defaults
+	local defaults=()
+	if ! has_arg "${MYSQLSH_DUMP_EXTRA_ARGS}" users; then
+		defaults+=(--users=false)
+	fi
+
+	run_mysqlsh "${node}.${PXC_SERVICE}" -- util dump-instance "${S3_BUCKET_PATH}" \
+		"${user_args[@]}" \
+		"${defaults[@]}" \
+		"--s3BucketName=${S3_BUCKET}" \
+		"${S3_OPTIONS[@]}"
+}
+
+trap 'stop_mysqlsh; exit 143' TERM
+trap 'stop_mysqlsh; exit 130' INT
+
+require_tools mysqlsh aws mysql || fail 'The backup image must contain mysqlsh, aws and mysql'
+check_dump_args || fail 'Refused MYSQLSH_DUMP_EXTRA_ARGS'
+
+setup_s3
+
+NODE_NAME=$(get_backup_source) || :
+if [ -z "${NODE_NAME}" ]; then
+	/opt/percona/peer-list -on-start=/opt/percona/backup/lib/pxc/get-pxc-state.sh -service="${PXC_SERVICE}"
+	fail 'Cannot find node for backup'
 fi
 
 clean_destination
-export_mysql_password
 
 log 'INFO' "Logical backup of ${NODE_NAME} to ${DESTINATION} was started"
 
-set +o errexit
-run_mydumper "${NODE_NAME}"
-mydumper_status=$?
-set -o errexit
-
-if [[ ${mydumper_status} -ne 0 ]]; then
-	log 'ERROR' "mydumper exited with ${mydumper_status}"
-	log 'ERROR' 'Backup was finished unsuccessful'
-	exit 1
+dump_status=0
+run_dump "${NODE_NAME}" || dump_status=$?
+if ((dump_status != 0)); then
+	fail "mysqlsh exited with ${dump_status}"
 fi
 
-if ! upload_remaining_files || [[ -f ${UPLOAD_FAILED_MARKER} ]]; then
-	log 'ERROR' 'Some backup files were not uploaded'
-	log 'ERROR' 'Backup was finished unsuccessful'
-	exit 1
-fi
-
-if ! is_object_exist "${S3_BUCKET}" "${S3_BUCKET_PATH}/metadata"; then
-	log 'ERROR' "metadata is missing in ${DESTINATION}"
-	log 'ERROR' 'Backup was finished unsuccessful'
-	exit 1
+if ! s3_object_exists "${S3_BUCKET}" "${S3_BUCKET_PATH}/@.done.json"; then
+	fail "@.done.json is missing in ${DESTINATION}"
 fi
 
 log 'INFO' 'Backup was finished successfully'

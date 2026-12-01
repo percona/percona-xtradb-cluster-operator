@@ -750,9 +750,9 @@ spec:
 #            - "--someflag=abc"
 #            xbstream:
 #            - "--someflag=abc"
-#            mydumper: # used by logical backups only
+#            mysqlshDump: # used by logical backups only
 #            - "--threads=8"
-#            myloader: # used by restores of logical backups only
+#            mysqlshLoad: # used by restores of logical backups only
 #            - "--threads=8"
         s3:
           bucket: S3-BACKUP-BUCKET-NAME-HERE

@@ -80,31 +80,31 @@ func TestLogicalJobSpec(t *testing.T) {
 	tests := map[string]struct {
 		storageOptions *pxcv1.BackupContainerOptions
 		backupOptions  *pxcv1.BackupContainerOptions
-		// expectedMydumperArgs is the expected value of MYDUMPER_EXTRA_ARGS.
+		// expectedDumpArgs is the expected value of MYSQLSH_DUMP_EXTRA_ARGS.
 		// Empty means the variable must not be set.
-		expectedMydumperArgs string
+		expectedDumpArgs string
 	}{
 		"no container options": {},
-		"mydumper args on the backup": {
+		"mysqlsh dump args on the backup": {
 			backupOptions: &pxcv1.BackupContainerOptions{
-				Args: pxcv1.BackupContainerArgs{Mydumper: []string{"--threads=8", "--sync-thread-lock-mode=NO_LOCK"}},
+				Args: pxcv1.BackupContainerArgs{MysqlshDump: []string{"--threads=8", "--excludeSchemas=staging"}},
 			},
-			expectedMydumperArgs: "--threads=8 --sync-thread-lock-mode=NO_LOCK",
+			expectedDumpArgs: "--threads=8 --excludeSchemas=staging",
 		},
-		"mydumper args on the storage": {
+		"mysqlsh dump args on the storage": {
 			storageOptions: &pxcv1.BackupContainerOptions{
-				Args: pxcv1.BackupContainerArgs{Mydumper: []string{"--threads=2"}},
+				Args: pxcv1.BackupContainerArgs{MysqlshDump: []string{"--threads=2"}},
 			},
-			expectedMydumperArgs: "--threads=2",
+			expectedDumpArgs: "--threads=2",
 		},
 		"backup args take precedence over storage args": {
 			storageOptions: &pxcv1.BackupContainerOptions{
-				Args: pxcv1.BackupContainerArgs{Mydumper: []string{"--threads=2"}},
+				Args: pxcv1.BackupContainerArgs{MysqlshDump: []string{"--threads=2"}},
 			},
 			backupOptions: &pxcv1.BackupContainerOptions{
-				Args: pxcv1.BackupContainerArgs{Mydumper: []string{"--threads=8"}},
+				Args: pxcv1.BackupContainerArgs{MysqlshDump: []string{"--threads=8"}},
 			},
-			expectedMydumperArgs: "--threads=8",
+			expectedDumpArgs: "--threads=8",
 		},
 	}
 
@@ -138,23 +138,16 @@ func TestLogicalJobSpec(t *testing.T) {
 			physicalContainer := physical.Template.Spec.Containers[0]
 
 			// what a logical backup job changes
-			assert.Equal(t, "mydumper", container.Name)
+			assert.Equal(t, "mysqlsh", container.Name)
 			assert.Equal(t, "xtrabackup", physicalContainer.Name)
 			assert.Equal(t, []string{"bash", "/opt/percona/backup/logical-backup.sh"}, container.Command)
-			assert.Contains(t, container.Env, corev1.EnvVar{Name: "SCRATCH_DIR", Value: "/scratch"})
-			assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{Name: "logical-scratch", MountPath: "/scratch"})
-			assert.Contains(t, logical.Template.Spec.Volumes, corev1.Volume{
-				Name:         "logical-scratch",
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-			})
+			assertMysqlshConfigVolume(t, logical.Template.Spec, container)
 
-			mydumperArgs := ""
+			envs := make(map[string]string)
 			for _, env := range container.Env {
-				if env.Name == "MYDUMPER_EXTRA_ARGS" {
-					mydumperArgs = env.Value
-				}
+				envs[env.Name] = env.Value
 			}
-			assert.Equal(t, tt.expectedMydumperArgs, mydumperArgs)
+			assert.Equal(t, tt.expectedDumpArgs, envs["MYSQLSH_DUMP_EXTRA_ARGS"])
 
 			// what it keeps from the physical backup job
 			assert.Subset(t, container.Env, physicalContainer.Env)
@@ -177,5 +170,27 @@ func TestLogicalJobSpec(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, physical, physicalAgain)
 		})
+	}
+}
+
+// assertMysqlshConfigVolume checks that the container of a logical job has
+// an empty directory at /tmp/mysqlsh for MySQL Shell, points MySQL Shell to it,
+// and has no other scratch space.
+func assertMysqlshConfigVolume(t *testing.T, podSpec corev1.PodSpec, container corev1.Container) {
+	t.Helper()
+
+	assert.Contains(t, container.Env, corev1.EnvVar{Name: "MYSQLSH_USER_CONFIG_HOME", Value: "/tmp/mysqlsh"})
+	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{Name: "mysqlsh-config", MountPath: "/tmp/mysqlsh"})
+	assert.Contains(t, podSpec.Volumes, corev1.Volume{
+		Name:         "mysqlsh-config",
+		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+	})
+
+	for _, env := range container.Env {
+		assert.NotEqual(t, "SCRATCH_DIR", env.Name, "logical jobs have no scratch directory")
+	}
+	for _, volume := range podSpec.Volumes {
+		assert.NotEqual(t, "logical-scratch", volume.Name, "logical jobs have no scratch volume")
+		assert.Nil(t, volume.Ephemeral, "volume %s is an ephemeral volume", volume.Name)
 	}
 }

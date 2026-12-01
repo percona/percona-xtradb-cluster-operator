@@ -44,6 +44,12 @@ var (
 			Help: "Total number of failed binlog collection cycles",
 		},
 	)
+	pxcBinlogCollectorBackupSkip = prometheus.NewCounter(
+		prometheus.CounterOpts{
+			Name: "pxc_binlog_collector_skip_total",
+			Help: "Total number of skipped binlog collection cycles",
+		},
+	)
 	pxcBinlogCollectorUploadedTotal = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Name: "pxc_binlog_collector_uploaded_total",
@@ -312,7 +318,7 @@ func (c *Collector) Run(ctx context.Context) error {
 	if plan.nothingNew {
 		log.Printf("no new transactions on host %s since the last run, skipping", c.db.GetHost())
 		pxcBinlogCollectorLastProcessingTime.SetToCurrentTime()
-		pxcBinlogCollectorBackupSuccess.Inc()
+		pxcBinlogCollectorBackupSkip.Inc()
 		return nil
 	}
 

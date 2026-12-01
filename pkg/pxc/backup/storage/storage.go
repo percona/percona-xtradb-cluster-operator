@@ -1,5 +1,7 @@
 package storage
 
+//go:generate sh -c "cd ../../../.. && go tool mockery"
+
 import (
 	"context"
 	"crypto/tls"

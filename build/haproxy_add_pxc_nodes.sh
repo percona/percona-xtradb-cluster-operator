@@ -47,9 +47,9 @@ function main() {
 		fi
 
 		node_name=$(echo "$pxc_host" | cut -d . -f -1)
-		node_id=$(echo $node_name | awk -F'-' '{print $NF}')
+		node_id=$(echo "$node_name" | awk -F'-' '{print $NF}')
 		NODE_LIST_REPL+=("server $node_name $pxc_host:3306 $send_proxy $SERVER_OPTIONS")
-		if [ "x$node_id" == 'x0' ]; then
+		if [ "$node_id" == '0' ]; then
 			firs_node_replica="$pxc_host"
 			main_node="$pxc_host"
 			firs_node="server $node_name $pxc_host:3306 $send_proxy $SERVER_OPTIONS on-marked-up shutdown-backup-sessions"
@@ -115,65 +115,67 @@ function main() {
 
 	log "number of available nodes are ${#NODE_LIST_REPL[@]}"
 	echo "${#NODE_LIST_REPL[@]}" >$path_to_haproxy_cfg/AVAILABLE_NODES
-	(
-		IFS=$'\n'
-		echo "${NODE_LIST[*]}"
-	) >>"$path_to_haproxy_cfg/haproxy.cfg"
-
-	cat <<-EOF >>"$path_to_haproxy_cfg/haproxy.cfg"
-		    backend galera-admin-nodes
-		      mode tcp
-		      option srvtcpka
-		      balance roundrobin
-		      option external-check
-		      external-check command /opt/percona/haproxy_check_pxc.sh
-	EOF
-
-	(
-		IFS=$'\n'
-		echo "${NODE_LIST_ADMIN[*]}"
-	) >>"$path_to_haproxy_cfg/haproxy.cfg"
-
-	cat <<-EOF >>"$path_to_haproxy_cfg/haproxy.cfg"
-		    backend galera-replica-nodes
-		      mode tcp
-		      option srvtcpka
-		      balance roundrobin
-		      option external-check
-		      external-check command /opt/percona/haproxy_check_pxc.sh
-	EOF
-	if [ "${REPLICAS_SVC_ONLY_READERS}" == "false" ]; then
+	{
 		(
 			IFS=$'\n'
-			echo "${NODE_LIST_REPL[*]}"
-		) >>"$path_to_haproxy_cfg/haproxy.cfg"
-	else
-		if [ -n "$firs_node_replica" ]; then
-			(
-				IFS=$'\n'
-				echo "${NODE_LIST_REPL[*]:1}"
-			) >>"$path_to_haproxy_cfg/haproxy.cfg"
-		else
-			NODE_LIST_REPL=("$(printf "%s\n" "${NODE_LIST_REPL[@]}" | sort -r | tail -n +2)")
+			echo "${NODE_LIST[*]}"
+		)
+
+		cat <<-EOF
+			    backend galera-admin-nodes
+			      mode tcp
+			      option srvtcpka
+			      balance roundrobin
+			      option external-check
+			      external-check command /opt/percona/haproxy_check_pxc.sh
+		EOF
+
+		(
+			IFS=$'\n'
+			echo "${NODE_LIST_ADMIN[*]}"
+		)
+
+		cat <<-EOF
+			    backend galera-replica-nodes
+			      mode tcp
+			      option srvtcpka
+			      balance roundrobin
+			      option external-check
+			      external-check command /opt/percona/haproxy_check_pxc.sh
+		EOF
+		if [ "${REPLICAS_SVC_ONLY_READERS}" == "false" ]; then
 			(
 				IFS=$'\n'
 				echo "${NODE_LIST_REPL[*]}"
-			) >>"$path_to_haproxy_cfg/haproxy.cfg"
+			)
+		else
+			if [ -n "$firs_node_replica" ]; then
+				(
+					IFS=$'\n'
+					echo "${NODE_LIST_REPL[*]:1}"
+				)
+			else
+				NODE_LIST_REPL=("$(printf "%s\n" "${NODE_LIST_REPL[@]}" | sort -r | tail -n +2)")
+				(
+					IFS=$'\n'
+					echo "${NODE_LIST_REPL[*]}"
+				)
+			fi
 		fi
-	fi
 
-	cat <<-EOF >>"$path_to_haproxy_cfg/haproxy.cfg"
-		    backend galera-mysqlx-nodes
-		      mode tcp
-		      option srvtcpka
-		      balance roundrobin
-		      option external-check
-		      external-check command /opt/percona/haproxy_check_pxc.sh
-	EOF
-	(
-		IFS=$'\n'
-		echo "${NODE_LIST_MYSQLX[*]}"
-	) >>"$path_to_haproxy_cfg/haproxy.cfg"
+		cat <<-EOF
+			    backend galera-mysqlx-nodes
+			      mode tcp
+			      option srvtcpka
+			      balance roundrobin
+			      option external-check
+			      external-check command /opt/percona/haproxy_check_pxc.sh
+		EOF
+		(
+			IFS=$'\n'
+			echo "${NODE_LIST_MYSQLX[*]}"
+		)
+	} >>"$path_to_haproxy_cfg/haproxy.cfg"
 
 	SOCKET='/etc/haproxy/pxc/haproxy.sock'
 	path_to_custom_global_cnf='/etc/haproxy-custom'
@@ -181,7 +183,7 @@ function main() {
 		haproxy -c -f "$path_to_custom_global_cnf/haproxy-global.cfg" -f $path_to_haproxy_cfg/haproxy.cfg || EC=$?
 	fi
 
-	if [ -f "$path_to_custom_global_cnf/haproxy-global.cfg" -a -z "$EC" ]; then
+	if [ -f "$path_to_custom_global_cnf/haproxy-global.cfg" ] && [ -z "$EC" ]; then
 		SOCKET_CUSTOM=$(grep 'stats socket' "$path_to_custom_global_cnf/haproxy-global.cfg" | awk '{print $3}')
 		if [ -S "$SOCKET_CUSTOM" ]; then
 			SOCKET="$SOCKET_CUSTOM"

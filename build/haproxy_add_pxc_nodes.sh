@@ -12,11 +12,12 @@ log() {
 # Replaces the own check of a 'server <name> ...' line with
 # 'track galera-nodes/<name>'.
 track_galera_nodes() {
-	local server=$1
+	local server="$1 "
 	local node_name
 	node_name=$(echo "$server" | cut -d ' ' -f 2)
 
-	echo "${server// check / } track galera-nodes/${node_name}"
+	server=${server// check / }
+	echo "${server% } track galera-nodes/${node_name}"
 }
 
 function main() {

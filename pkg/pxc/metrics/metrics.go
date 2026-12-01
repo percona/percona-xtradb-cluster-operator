@@ -69,7 +69,7 @@ func getPVCUsage(
 		return true, nil
 	})
 	if err != nil {
-		if execErr != nil {
+		if execErr != nil && ctx.Err() == nil {
 			err = execErr
 		}
 		return nil, errors.Wrap(err, "wait for df execution")

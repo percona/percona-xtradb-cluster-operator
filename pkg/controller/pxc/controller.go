@@ -215,6 +215,10 @@ func (r *CronRegistry) AddFuncWithSeconds(spec string, cmd func()) (cron.EntryID
 	return id, nil
 }
 
+func (r *CronRegistry) Stop() {
+	r.crons.Stop()
+}
+
 const (
 	stateFree   = 0
 	stateLocked = 1
@@ -650,7 +654,11 @@ func (r *ReconcilePerconaXtraDBCluster) deleteStatefulSetPods(ctx context.Contex
 		if delay <= 0 {
 			delay = defaultStsPodsDeleteDelay
 		}
-		time.Sleep(delay)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
 		return nil
 	}
 

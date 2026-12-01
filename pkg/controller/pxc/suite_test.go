@@ -80,7 +80,7 @@ func reconciler() *ReconcilePerconaXtraDBCluster {
 	cli, _ := clientcmd.NewClient()
 
 	crons := NewCronRegistry()
-	DeferCleanup(func() { crons.crons.Stop() })
+	DeferCleanup(crons.Stop)
 
 	return (&ReconcilePerconaXtraDBCluster{
 		client:    k8sClient,

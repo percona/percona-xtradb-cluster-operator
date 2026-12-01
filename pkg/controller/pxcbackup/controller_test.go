@@ -227,15 +227,14 @@ var _ = Describe("Backup Job deleted when running deadline is exceeded", Ordered
 		Expect(err).To(Not(HaveOccurred()))
 		Expect(pxcBackup.Status.State).To(Equal(pxcv1.BackupStarting))
 
-		time.Sleep(2 * time.Second)
-
-		_, err = reconciler.Reconcile(ctx, pxcBackupReq)
-		Expect(err).To(Not(HaveOccurred()))
-
 		// Make sure that the backup is marked as failed
-		err = k8sClient.Get(ctx, pxcBackupReq.NamespacedName, pxcBackup)
-		Expect(err).To(Not(HaveOccurred()))
-		Expect(pxcBackup.Status.State).To(Equal(pxcv1.BackupFailed))
+		Eventually(func(g Gomega) {
+			_, err := reconciler.Reconcile(ctx, pxcBackupReq)
+			g.Expect(err).To(Not(HaveOccurred()))
+
+			g.Expect(k8sClient.Get(ctx, pxcBackupReq.NamespacedName, pxcBackup)).To(Succeed())
+			g.Expect(pxcBackup.Status.State).To(Equal(pxcv1.BackupFailed))
+		}).WithTimeout(5 * time.Second).WithPolling(250 * time.Millisecond).Should(Succeed())
 		Expect(pxcBackup.Status.Error).To(ContainSubstring("running deadline seconds exceeded"))
 
 		// Make sure that the job is deleted

@@ -5,7 +5,7 @@ set -o xtrace
 
 function log() {
 	set +o xtrace
-	echo "[$(date +%Y-%m-%dT%H:%M:%S%z)]" $*
+	echo "[$(date +%Y-%m-%dT%H:%M:%S%z)]" "$*"
 	set -o xtrace
 }
 

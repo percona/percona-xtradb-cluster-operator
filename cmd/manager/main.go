@@ -16,7 +16,9 @@ import (
 	"github.com/kelseyhightower/envconfig"
 	uzap "go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -132,6 +134,12 @@ func main() {
 	err = configureGroupKindConcurrency(&options, envs)
 	if err != nil {
 		setupLog.Error(err, "failed to configure group kind concurrency")
+		os.Exit(1)
+	}
+
+	err = configureSecretCache(&options, envs)
+	if err != nil {
+		setupLog.Error(err, "failed to configure secret cache")
 		os.Exit(1)
 	}
 
@@ -270,6 +278,11 @@ type envConfig struct {
 	RenewDeadline    time.Duration `default:"10s" envconfig:"PXCO_LEADER_ELECTION_RENEW_DEADLINE"`
 	RetryPeriod      time.Duration `default:"2s" envconfig:"PXCO_LEADER_ELECTION_RETRY_PERIOD"`
 
+	// SecretFieldSelector restricts the Secrets the operator list/watches
+	// and caches. It is useful in clusters with a large number of unrelated
+	// Secrets (e.g. type!=helm.sh/release.v1). Empty means all Secrets.
+	SecretFieldSelector string `envconfig:"PXCO_SECRET_FIELD_SELECTOR"`
+
 	FeatureGates string `envconfig:"PXCO_FEATURE_GATES"`
 
 	Workers *int `envconfig:"MAX_CONCURRENT_RECONCILES"`
@@ -317,5 +330,22 @@ func configureGroupKindConcurrency(options *ctrl.Options, envs *envConfig) error
 			options.Controller.GroupKindConcurrency[gk] = *envs.Workers
 		}
 	}
+	return nil
+}
+
+func configureSecretCache(options *ctrl.Options, envs *envConfig) error {
+	if envs.SecretFieldSelector == "" {
+		return nil
+	}
+
+	selector, err := fields.ParseSelector(envs.SecretFieldSelector)
+	if err != nil {
+		return fmt.Errorf("PXCO_SECRET_FIELD_SELECTOR is invalid: %w", err)
+	}
+
+	if options.Cache.ByObject == nil {
+		options.Cache.ByObject = make(map[client.Object]cache.ByObject)
+	}
+	options.Cache.ByObject[&corev1.Secret{}] = cache.ByObject{Field: selector}
 	return nil
 }

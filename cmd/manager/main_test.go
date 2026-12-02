@@ -7,6 +7,7 @@ import (
 	"github.com/kelseyhightower/envconfig"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -193,5 +194,52 @@ func TestConfigureGroupKindConcurrency(t *testing.T) {
 		err := envconfig.Process("", envs)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "MAX_CONCURRENT_RECONCILES")
+	})
+}
+
+func secretCacheSelector(options ctrl.Options) (string, bool) {
+	for obj, byObject := range options.Cache.ByObject {
+		if _, ok := obj.(*corev1.Secret); ok {
+			return byObject.Field.String(), true
+		}
+	}
+	return "", false
+}
+
+func TestConfigureSecretCache(t *testing.T) {
+	t.Run("unset selector leaves cache untouched", func(t *testing.T) {
+		envs := parseEnvConfig(t)
+		options := ctrl.Options{}
+		err := configureSecretCache(&options, envs)
+		require.NoError(t, err)
+
+		_, found := secretCacheSelector(options)
+		assert.False(t, found)
+	})
+
+	t.Run("valid selector", func(t *testing.T) {
+		t.Setenv("PXCO_SECRET_FIELD_SELECTOR", "type!=helm.sh/release.v1,type!=kubernetes.io/dockerconfigjson")
+
+		envs := parseEnvConfig(t)
+		options := ctrl.Options{}
+		err := configureSecretCache(&options, envs)
+		require.NoError(t, err)
+
+		selector, found := secretCacheSelector(options)
+		require.True(t, found)
+		assert.Equal(t, "type!=helm.sh/release.v1,type!=kubernetes.io/dockerconfigjson", selector)
+	})
+
+	t.Run("invalid selector", func(t *testing.T) {
+		t.Setenv("PXCO_SECRET_FIELD_SELECTOR", "type~helm")
+
+		envs := parseEnvConfig(t)
+		options := ctrl.Options{}
+		err := configureSecretCache(&options, envs)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "PXCO_SECRET_FIELD_SELECTOR")
+
+		_, found := secretCacheSelector(options)
+		assert.False(t, found)
 	})
 }

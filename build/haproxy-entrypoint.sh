@@ -24,7 +24,7 @@ if [ "$1" = 'haproxy' ]; then
 	fi
 
 	haproxy_opt='-W -db '
-	if [ -f "$custom_conf" -a -z "$EC" ]; then
+	if [ -f "$custom_conf" ] && [ -z "$EC" ]; then
 		haproxy_opt+="-f $custom_conf "
 	else
 		haproxy_opt+='-f /opt/percona/haproxy-global.cfg '
@@ -34,6 +34,7 @@ if [ "$1" = 'haproxy' ]; then
 fi
 
 log 'test -e /opt/percona/hookscript/hook.sh && source /opt/percona/hookscript/hook.sh'
+# shellcheck source=/dev/null
 test -e /opt/percona/hookscript/hook.sh && source /opt/percona/hookscript/hook.sh
 
 DEFAULT_RLIMIT_NOFILE=1048576
@@ -51,5 +52,7 @@ if ! ulimit -n "${RLIMIT_NOFILE}"; then
 	log "Failed to set open file limit to ${RLIMIT_NOFILE}, continuing with $(ulimit -n)."
 fi
 
-log "$@ $haproxy_opt"
+log "$* $haproxy_opt"
+
+# shellcheck disable=SC2086
 exec "$@" $haproxy_opt

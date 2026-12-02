@@ -351,7 +351,7 @@ func (c *HAProxy) PMMContainer(ctx context.Context, cl client.Client, spec *api.
 	}
 
 	if !spec.HasToken(secret) {
-		return nil, errors.New("can't enable PMM: pmmservertoken key is missing or empty in the secrets, or secrets and internal secrets are out of sync")
+		return nil, errors.New("can't enable PMM: pmmservertoken key is missing or empty in the secrets, or secrets and internal secrets are out of sync. PMM2 is no longer supported, add pmmservertoken to the secrets")
 	}
 
 	envVarsSecret := &corev1.Secret{}

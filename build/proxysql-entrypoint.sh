@@ -29,7 +29,7 @@ PROXY_ADMIN_CFG=/etc/proxysql-admin.cnf
 # Percona scheduler
 PERCONA_SCHEDULER_CFG_TMPL=/opt/percona/proxysql_scheduler_config.tmpl
 if [[ -f ${PERCONA_SCHEDULER_CFG_TMPL} && -n ${PERCONA_SCHEDULER_CFG} ]]; then
-	cp ${PERCONA_SCHEDULER_CFG_TMPL} ${PERCONA_SCHEDULER_CFG}
+	cp ${PERCONA_SCHEDULER_CFG_TMPL} "${PERCONA_SCHEDULER_CFG}"
 fi
 
 # internal scheduler
@@ -39,8 +39,11 @@ sed_in_place "s/stacksize=1048576/stacksize=${MYSQL_STACKSIZE:-1048576}/g" ${PRO
 sed_in_place "s/threads=2/threads=${MYSQL_THREADS:-2}/g" ${PROXY_CFG}
 
 set +o xtrace # hide sensitive information
+# shellcheck disable=SC2001
 OPERATOR_PASSWORD_ESCAPED=$(sed 's/[][\-\!\#\$\%\&\(\)\*\+\,\.\:\;\<\=\>\?\@\^\_\~\{\}]/\\&/g' <<<"${OPERATOR_PASSWORD}")
+# shellcheck disable=SC2001
 MONITOR_PASSWORD_ESCAPED=$(sed 's/[][\-\!\#\$\%\&\(\)\*\+\,\.\:\;\<\=\>\?\@\^\_\~\{\}]/\\&/g' <<<"${MONITOR_PASSWORD}")
+# shellcheck disable=SC2001
 PROXY_ADMIN_PASSWORD_ESCAPED=$(sed 's/[][\-\!\#\$\%\&\(\)\*\+\,\.\:\;\<\=\>\?\@\^\_\~\{\}]/\\&/g' <<<"${PROXY_ADMIN_PASSWORD}")
 
 sed_in_place "s/\"admin:admin\"/\"${PROXY_ADMIN_USER:-admin}:${PROXY_ADMIN_PASSWORD_ESCAPED:-admin}\"/g" ${PROXY_CFG}
@@ -60,28 +63,28 @@ set -o xtrace # hide sensitive information
 # Percona scheduler
 if [[ -f ${PERCONA_SCHEDULER_CFG} ]]; then
 	set +o xtrace # hide sensitive information
-	sed_in_place "s/SCHEDULER_PROXYSQLPASSWORD/'${PROXY_ADMIN_PASSWORD_ESCAPED:-admin}'/" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_CLUSTERPASSWORD/'${OPERATOR_PASSWORD_ESCAPED:-operator}'/" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_MONITORPASSWORD/'${MONITOR_PASSWORD_ESCAPED:-monitor}'/" ${PERCONA_SCHEDULER_CFG}
+	sed_in_place "s/SCHEDULER_PROXYSQLPASSWORD/'${PROXY_ADMIN_PASSWORD_ESCAPED:-admin}'/" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_CLUSTERPASSWORD/'${OPERATOR_PASSWORD_ESCAPED:-operator}'/" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_MONITORPASSWORD/'${MONITOR_PASSWORD_ESCAPED:-monitor}'/" "${PERCONA_SCHEDULER_CFG}"
 	set -o xtrace # hide sensitive information
 
-	sed_in_place "s/SCHEDULER_PROXYSQLHOST/'$(hostname -f)'/" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_CLUSTERHOST/'${PXC_SERVICE}.$(hostname -f | cut -d '.' -f3-)'/" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_CLUSTERPORT/'${CLUSTER_PORT:-3306}'/" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_MAXCONNECTIONS/${SCHEDULER_MAXCONNECTIONS}/g" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_NODECHECKINTERVAL/${SCHEDULER_NODECHECKINTERVAL}/g" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_CHECKTIMEOUT/${SCHEDULER_CHECKTIMEOUT}/g" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_PINGTIMEOUT/${SCHEDULER_PINGTIMEOUT}/g" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_RETRYDOWN/${SCHEDULER_RETRYDOWN}/g" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_RETRYUP/${SCHEDULER_RETRYUP}/g" ${PERCONA_SCHEDULER_CFG}
-	sed_in_place "s/SCHEDULER_WRITERALSOREADER/${SCHEDULER_WRITERALSOREADER}/g" ${PERCONA_SCHEDULER_CFG}
+	sed_in_place "s/SCHEDULER_PROXYSQLHOST/'$(hostname -f)'/" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_CLUSTERHOST/'${PXC_SERVICE}.$(hostname -f | cut -d '.' -f3-)'/" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_CLUSTERPORT/'${CLUSTER_PORT:-3306}'/" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_MAXCONNECTIONS/${SCHEDULER_MAXCONNECTIONS}/g" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_NODECHECKINTERVAL/${SCHEDULER_NODECHECKINTERVAL}/g" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_CHECKTIMEOUT/${SCHEDULER_CHECKTIMEOUT}/g" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_PINGTIMEOUT/${SCHEDULER_PINGTIMEOUT}/g" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_RETRYDOWN/${SCHEDULER_RETRYDOWN}/g" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_RETRYUP/${SCHEDULER_RETRYUP}/g" "${PERCONA_SCHEDULER_CFG}"
+	sed_in_place "s/SCHEDULER_WRITERALSOREADER/${SCHEDULER_WRITERALSOREADER}/g" "${PERCONA_SCHEDULER_CFG}"
 
 	if [[ ${PXC_READ_ONLY} == "true" ]]; then
-		sed_in_place "s/failBack = true/failBack = false/g" ${PERCONA_SCHEDULER_CFG}
+		sed_in_place "s/failBack = true/failBack = false/g" "${PERCONA_SCHEDULER_CFG}"
 		# yes 101, https://github.com/percona/proxysql-admin-tool/blob/v3.0.1/percona-scheduler-admin#L2310
-		sed_in_place "s/maxNumWriters = 1/maxNumWriters = 101/g" ${PERCONA_SCHEDULER_CFG}
-		sed_in_place "s/singlePrimary = true/singlePrimary = false/g" ${PERCONA_SCHEDULER_CFG}
-		sed_in_place "s/activeFailover = 1/activeFailover = 0/g" ${PERCONA_SCHEDULER_CFG}
+		sed_in_place "s/maxNumWriters = 1/maxNumWriters = 101/g" "${PERCONA_SCHEDULER_CFG}"
+		sed_in_place "s/singlePrimary = true/singlePrimary = false/g" "${PERCONA_SCHEDULER_CFG}"
+		sed_in_place "s/activeFailover = 1/activeFailover = 0/g" "${PERCONA_SCHEDULER_CFG}"
 	fi
 fi
 
@@ -94,14 +97,14 @@ SSL_DIR=${SSL_DIR:-/etc/proxysql/ssl}
 if [ -f "${SSL_DIR}/ca.crt" ]; then
 	CA=${SSL_DIR}/ca.crt
 	if [[ -f ${PERCONA_SCHEDULER_CFG} ]]; then
-		sed_in_place "s:^sslCertificatePath.*= .*\"$:sslCertificatePath = \"${SSL_DIR}\":" ${PERCONA_SCHEDULER_CFG}
+		sed_in_place "s:^sslCertificatePath.*= .*\"$:sslCertificatePath = \"${SSL_DIR}\":" "${PERCONA_SCHEDULER_CFG}"
 	fi
 fi
 SSL_INTERNAL_DIR=${SSL_INTERNAL_DIR:-/etc/proxysql/ssl-internal}
 if [ -f "${SSL_INTERNAL_DIR}/ca.crt" ]; then
 	CA=${SSL_INTERNAL_DIR}/ca.crt
 	if [[ -f ${PERCONA_SCHEDULER_CFG} ]]; then
-		sed_in_place "s:^sslCertificatePath.*= .*\"$:sslCertificatePath = \"${SSL_INTERNAL_DIR}\":" ${PERCONA_SCHEDULER_CFG}
+		sed_in_place "s:^sslCertificatePath.*= .*\"$:sslCertificatePath = \"${SSL_INTERNAL_DIR}\":" "${PERCONA_SCHEDULER_CFG}"
 	fi
 fi
 
@@ -121,9 +124,9 @@ if [ -f "$CA" ] && [ -f "$KEY" ] && [ -f "$CERT" ] && [ -n "$PXC_SERVICE" ]; the
 
 	# Percona scheduler
 	if [[ -f ${PERCONA_SCHEDULER_CFG} ]]; then
-		sed_in_place "s:^sslCa.*=.*\"$:sslCa = \"${CA##*/}\":" ${PERCONA_SCHEDULER_CFG}
-		sed_in_place "s:^sslKey.*=.*\"$:sslKey = \"${KEY##*/}\":" ${PERCONA_SCHEDULER_CFG}
-		sed_in_place "s:^sslClient.*=.*\"$:sslClient = \"${CERT##*/}\":" ${PERCONA_SCHEDULER_CFG}
+		sed_in_place "s:^sslCa.*=.*\"$:sslCa = \"${CA##*/}\":" "${PERCONA_SCHEDULER_CFG}"
+		sed_in_place "s:^sslKey.*=.*\"$:sslKey = \"${KEY##*/}\":" "${PERCONA_SCHEDULER_CFG}"
+		sed_in_place "s:^sslClient.*=.*\"$:sslClient = \"${CERT##*/}\":" "${PERCONA_SCHEDULER_CFG}"
 	fi
 fi
 
@@ -135,6 +138,7 @@ if [ -f "${SSL_DIR}/ca.crt" ]; then
 	cp "${SSL_DIR}/ca.crt" /var/lib/proxysql/proxysql-ca.pem
 fi
 
+# shellcheck disable=SC1091
 test -e /opt/percona/hookscript/hook.sh && source /opt/percona/hookscript/hook.sh
 
 # Start zombie reaper to clean up processes spawned by commands
@@ -143,17 +147,17 @@ test -e /opt/percona/hookscript/hook.sh && source /opt/percona/hookscript/hook.s
 (
 	set +o xtrace
 	while true; do
-	       sleep 0.5
-	       # Reap any zombie processes that are children of PID 1
-	       while wait -n 2>/dev/null; do :; done
+		sleep 0.5
+		# Reap any zombie processes that are children of PID 1
+		while wait -n 2>/dev/null; do :; done
 	done
 ) &
 REAPER_PID=$!
 
 # Cleanup function
 cleanup() {
-       kill $REAPER_PID 2>/dev/null || true
-       wait $REAPER_PID 2>/dev/null || true
+	kill $REAPER_PID 2>/dev/null || true
+	wait $REAPER_PID 2>/dev/null || true
 }
 trap cleanup EXIT TERM INT
 
@@ -163,8 +167,9 @@ trap cleanup EXIT TERM INT
 MAIN_PID=$!
 
 # Forward signals to main process
+# shellcheck disable=SC2317,SC2329
 forward_signal() {
-       kill -"$1" "$MAIN_PID" 2>/dev/null || true
+	kill -"$1" "$MAIN_PID" 2>/dev/null || true
 }
 trap 'forward_signal TERM' TERM
 trap 'forward_signal INT' INT

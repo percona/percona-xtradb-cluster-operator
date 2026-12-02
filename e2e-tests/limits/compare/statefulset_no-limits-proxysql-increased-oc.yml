@@ -96,7 +96,7 @@ spec:
                   key: monitor
                   name: internal-no-limits
             - name: DB_USER
-              value: monitor
+              value: proxystats
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:

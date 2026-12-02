@@ -4,7 +4,6 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -157,8 +156,9 @@ func withMySQLdSection(part string) string {
 	return "[mysqld]\n" + part
 }
 
-// FormatValue renders an option value as the right-hand side of SET GLOBAL.
-func FormatValue(value string) string {
+// CanonicalValue renders an option value the way mysqld reports it: byte
+// suffixes expanded and booleans as ON/OFF.
+func CanonicalValue(value string) string {
 	value = strings.TrimSpace(value)
 
 	if _, err := strconv.ParseFloat(value, 64); err == nil {
@@ -176,15 +176,7 @@ func FormatValue(value string) string {
 		return "OFF"
 	}
 
-	return QuoteLiteral(value)
-}
-
-// QuoteLiteral renders value as a single SQL string literal. Quotes are doubled
-// rather than backslash-escaped so it holds under NO_BACKSLASH_ESCAPES too.
-func QuoteLiteral(value string) string {
-	escaped := strings.ReplaceAll(value, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `'`, `''`)
-	return fmt.Sprintf("'%s'", escaped)
+	return value
 }
 
 // ValueMatches reports whether current, as mysqld reports it, is what the
@@ -197,7 +189,7 @@ func ValueMatches(name, current, configured string) bool {
 }
 
 func scalarMatches(current, configured string) bool {
-	if FormatValue(current) == FormatValue(configured) {
+	if CanonicalValue(current) == CanonicalValue(configured) {
 		return true
 	}
 

@@ -1,8 +1,10 @@
 package queries
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,6 +24,62 @@ func TestGlobalVariableRejectsInvalidNames(t *testing.T) {
 			value, err := db.GlobalVariable(variable)
 			require.ErrorIs(t, err, ErrInvalidVariableName)
 			assert.Empty(t, value)
+		})
+	}
+}
+
+func TestSQLLiteral(t *testing.T) {
+	tests := map[string]struct {
+		value string
+		want  string
+	}{
+		"integer":         {value: "134217728", want: "134217728"},
+		"negative float":  {value: "-0.5", want: "-0.5"},
+		"on":              {value: "ON", want: "ON"},
+		"off":             {value: "OFF", want: "OFF"},
+		"string":          {value: "O_DIRECT", want: "'O_DIRECT'"},
+		"lower case on":   {value: "on", want: "'on'"},
+		"not a number":    {value: "NaN", want: "'NaN'"},
+		"exponent":        {value: "1e5", want: "'1e5'"},
+		"quote escaped":   {value: "it's", want: "'it''s'"},
+		"backslash":       {value: `a\b`, want: `'a\\b'`},
+		"injection":       {value: "1; DROP DATABASE mysql", want: "'1; DROP DATABASE mysql'"},
+		"provider string": {value: "gcache.size=1G;gcs.fc_limit=16", want: "'gcache.size=1G;gcs.fc_limit=16'"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sqlLiteral(tc.value))
+		})
+	}
+}
+
+func TestSetVariableError(t *testing.T) {
+	errDriver := errors.New("driver: bad connection")
+
+	tests := map[string]struct {
+		err     error
+		wantErr error
+	}{
+		"unknown variable":    {err: &mysql.MySQLError{Number: 1193}, wantErr: ErrUnknownVariable},
+		"read-only variable":  {err: &mysql.MySQLError{Number: 1238}, wantErr: ErrReadOnlyVariable},
+		"incorrect arguments": {err: &mysql.MySQLError{Number: 1210}, wantErr: ErrIncorrectArguments},
+		"other mysql error":   {err: &mysql.MySQLError{Number: 1232}},
+		"not a mysql error":   {err: errDriver},
+		"no error":            {},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := setVariableError(tc.err)
+			if tc.err == nil {
+				assert.NoError(t, got)
+				return
+			}
+			require.ErrorIs(t, got, tc.err)
+			for _, sentinel := range []error{ErrUnknownVariable, ErrReadOnlyVariable, ErrIncorrectArguments} {
+				assert.Equal(t, sentinel == tc.wantErr, errors.Is(got, sentinel), "sentinel %v", sentinel)
+			}
 		})
 	}
 }

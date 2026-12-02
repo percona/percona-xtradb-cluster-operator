@@ -204,7 +204,7 @@ func TestOptionNames(t *testing.T) {
 	}
 }
 
-func TestFormatValue(t *testing.T) {
+func TestCanonicalValue(t *testing.T) {
 	tests := map[string]struct {
 		value string
 		want  string
@@ -217,17 +217,16 @@ func TestFormatValue(t *testing.T) {
 		"on":              {value: "On", want: "ON"},
 		"false":           {value: "FALSE", want: "OFF"},
 		"off":             {value: "off", want: "OFF"},
-		"string":          {value: "O_DIRECT", want: "'O_DIRECT'"},
-		"quote escaped":   {value: "it's", want: "'it''s'"},
-		"backslash":       {value: `a\b`, want: `'a\\b'`},
-		"bare suffix":     {value: "G", want: "'G'"},
-		"not a quantity":  {value: "1x", want: "'1x'"},
-		"provider string": {value: "gcache.size=1G;gcs.fc_limit=16", want: "'gcache.size=1G;gcs.fc_limit=16'"},
+		"yes stays":       {value: "yes", want: "yes"},
+		"string":          {value: "O_DIRECT", want: "O_DIRECT"},
+		"bare suffix":     {value: "G", want: "G"},
+		"not a quantity":  {value: "1x", want: "1x"},
+		"provider string": {value: "gcache.size=1G;gcs.fc_limit=16", want: "gcache.size=1G;gcs.fc_limit=16"},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, FormatValue(tc.value))
+			assert.Equal(t, tc.want, CanonicalValue(tc.value))
 		})
 	}
 }

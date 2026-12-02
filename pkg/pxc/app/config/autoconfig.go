@@ -3,19 +3,14 @@ package config
 import (
 	"strconv"
 
-	mysqlcalc "github.com/Tusamarco/mysqloperatorcalculator/v2/calculator"
-	v "github.com/hashicorp/go-version"
 	"github.com/pkg/errors"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/autoconfig"
 )
 
-var (
-	ErrInsufficientStorage = errors.New("data volume is too small for the calculated configuration")
-	ErrVersionUnsupported  = errors.New("mysql version is out of the autoconfig supported range")
-)
+var ErrInsufficientStorage = errors.New("data volume is too small for the calculated configuration")
 
 const maxPreallocatedPercent = 25
 
@@ -37,54 +32,23 @@ func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
 		return nil, errors.New("memory is required for autoconfig")
 	}
 
-	ver, err := parseVersion(req.Version)
+	calculated, err := autoconfig.Calculate(autoconfig.Request{
+		Version:     req.Version,
+		CPUMillis:   req.CPU.MilliValue(),
+		MemoryBytes: req.Memory.Value(),
+		LoadType:    loadType(req.LoadType),
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	calcReq := mysqlcalc.ConfigurationRequest{
-		DBType:         mysqlcalc.DBTypePXC,
-		LoadType:       mysqlcalc.LoadType{ID: calculatorLoadType(req.LoadType)},
-		Output:         mysqlcalc.ResultOutputFormatJSON,
-		MySQLVersion:   ver,
-		MySQLDedicated: true,
-		Dimension: mysqlcalc.Dimension{
-			ID:          mysqlcalc.DimensionOpen,
-			Cpu:         int(req.CPU.MilliValue()),
-			MemoryBytes: float64(req.Memory.Value()),
-		},
-	}
-
-	var conf mysqlcalc.Configuration
-	conf.Init()
-
-	calc := new(mysqlcalc.MySQLOperatorCalculator)
-	calc.Init(calcReq, conf)
-	calcErr, msg, families := calc.GetCalculate()
-	if calcErr != nil {
-		return nil, errors.Wrap(calcErr, "calculate mysql configuration")
-	}
-	if msg.Type == mysqlcalc.ErrorexecI {
-		return nil, errors.Errorf("calculate mysql configuration: %s: %s", msg.Name, msg.Text)
-	}
-	family, ok := families[mysqlcalc.FamilyTypeMySQL]
-	if !ok || len(family.Groups) == 0 {
-		return nil, errors.Errorf("calculate mysql configuration: no mysql parameters returned: %s", msg.Text)
-	}
-
 	params := make(MySQLdConfig)
-	for groupName, group := range family.Groups {
-		switch groupName {
-		case mysqlcalc.GroupNameResources, mysqlcalc.GroupNameProbes, "readinessProbe", "livenessProbe":
+	for name, value := range calculated {
+		name = NormalizeOptionName(name)
+		if req.User.HasVariable(name) {
 			continue
 		}
-		for _, p := range group.Parameters {
-			name := NormalizeOptionName(p.Name)
-			if req.User.HasVariable(name) {
-				continue
-			}
-			params[name] = p.Value
-		}
+		params[name] = value
 	}
 
 	if err := checkPreallocatedFits(req.Storage, params); err != nil {
@@ -94,56 +58,16 @@ func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
 	return params, nil
 }
 
-// EffectiveResource returns the limit, else the request, else nil.
-func EffectiveResource(res corev1.ResourceRequirements, name corev1.ResourceName) *resource.Quantity {
-	if q, ok := res.Limits[name]; ok {
-		return &q
-	}
-	if q, ok := res.Requests[name]; ok {
-		return &q
-	}
-	return nil
-}
-
-func parseVersion(s string) (mysqlcalc.Version, error) {
-	parsed, err := v.NewVersion(s)
-	if err != nil {
-		return mysqlcalc.Version{}, errors.Wrapf(err, "parse mysql version %q", s)
-	}
-
-	seg := parsed.Segments()
-	ver := mysqlcalc.Version{Major: seg[0], Minor: seg[1], Patch: seg[2]}
-	if compareVersions(ver, mysqlcalc.MySQLMinSupported) < 0 || compareVersions(ver, mysqlcalc.MySQLMaxSupported) > 0 {
-		return mysqlcalc.Version{}, errors.Wrapf(ErrVersionUnsupported, "%s is outside %s..%s",
-			s, versionString(mysqlcalc.MySQLMinSupported), versionString(mysqlcalc.MySQLMaxSupported))
-	}
-	return ver, nil
-}
-
-func compareVersions(a, b mysqlcalc.Version) int {
-	if a.Major != b.Major {
-		return a.Major - b.Major
-	}
-	if a.Minor != b.Minor {
-		return a.Minor - b.Minor
-	}
-	return a.Patch - b.Patch
-}
-
-func versionString(ver mysqlcalc.Version) string {
-	return strconv.Itoa(ver.Major) + "." + strconv.Itoa(ver.Minor) + "." + strconv.Itoa(ver.Patch)
-}
-
-func calculatorLoadType(lt api.AutoConfigLoadType) int {
+func loadType(lt api.AutoConfigLoadType) autoconfig.LoadType {
 	switch lt {
 	case api.AutoConfigLoadTypeMostlyReads:
-		return mysqlcalc.LoadTypeMostlyReads
+		return autoconfig.LoadTypeMostlyReads
 	case api.AutoConfigLoadTypeEqualReadsWrites:
-		return mysqlcalc.LoadTypeEqualReadsWrites
+		return autoconfig.LoadTypeEqualReadsWrites
 	case api.AutoConfigLoadTypeHeavyWrites:
-		return mysqlcalc.LoadTypeHeavyWrites
+		return autoconfig.LoadTypeHeavyWrites
 	default:
-		return mysqlcalc.LoadTypeSomeWrites
+		return autoconfig.LoadTypeSomeWrites
 	}
 }
 

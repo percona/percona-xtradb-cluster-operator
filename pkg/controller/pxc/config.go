@@ -151,10 +151,10 @@ func (r *ReconcilePerconaXtraDBCluster) autoConfigParams(ctx context.Context, cr
 		return nil, errors.Wrap(err, "get data volume capacity")
 	}
 
-	memory := config.EffectiveResource(res, corev1.ResourceMemory)
+	memory := k8s.LimitOrRequest(res, corev1.ResourceMemory)
 	calculated, err := config.AutoConfigParams(config.AutoConfigRequest{
 		Version:  cr.Spec.PXC.AutoConfig.Version,
-		CPU:      config.EffectiveResource(res, corev1.ResourceCPU),
+		CPU:      k8s.LimitOrRequest(res, corev1.ResourceCPU),
 		Memory:   memory,
 		Storage:  storage,
 		LoadType: cr.Spec.PXC.AutoConfig.LoadType,
@@ -180,17 +180,17 @@ func (r *ReconcilePerconaXtraDBCluster) autoConfigParams(ctx context.Context, cr
 func (r *ReconcilePerconaXtraDBCluster) userMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) ([]string, error) {
 	nn := types.NamespacedName{Namespace: cr.Namespace, Name: config.CustomConfigMapName(cr.Name, naming.ComponentPXC)}
 
-	secret := new(corev1.Secret)
-	err := r.client.Get(ctx, nn, secret)
-	if err == nil {
+	obj, err := r.getFirstExisting(ctx, nn, &corev1.Secret{}, &corev1.ConfigMap{})
+	if err != nil {
+		return nil, errors.Wrap(err, "get custom configuration")
+	}
+
+	if secret, ok := obj.(*corev1.Secret); ok {
 		data := make(map[string]string, len(secret.Data))
 		for k, v := range secret.Data {
 			data[k] = string(v)
 		}
 		return cnfFiles(data), nil
-	}
-	if !k8serrors.IsNotFound(err) {
-		return nil, errors.Wrap(err, "get secret")
 	}
 
 	// rendered from the cr: the cache can still hold the ConfigMap revision
@@ -199,11 +199,8 @@ func (r *ReconcilePerconaXtraDBCluster) userMySQLConfig(ctx context.Context, cr 
 		return []string{cr.Spec.PXC.Configuration}, nil
 	}
 
-	cm := new(corev1.ConfigMap)
-	if err := r.client.Get(ctx, nn, cm); err != nil {
-		return nil, errors.Wrap(client.IgnoreNotFound(err), "get configmap")
-	}
-	if metav1.IsControlledBy(cm, cr) {
+	cm, ok := obj.(*corev1.ConfigMap)
+	if !ok || metav1.IsControlledBy(cm, cr) {
 		return nil, nil
 	}
 	return cnfFiles(cm.Data), nil

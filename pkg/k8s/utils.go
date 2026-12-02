@@ -8,6 +8,7 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -54,6 +55,17 @@ func GetInitImage(ctx context.Context, cr *api.PerconaXtraDBCluster, cli client.
 		imageName = strings.Split(imageName, ":")[0] + ":" + cr.Spec.CRVersion
 	}
 	return imageName, nil
+}
+
+// LimitOrRequest returns the limit, else the request, else nil.
+func LimitOrRequest(res corev1.ResourceRequirements, name corev1.ResourceName) *resource.Quantity {
+	if q, ok := res.Limits[name]; ok {
+		return &q
+	}
+	if q, ok := res.Requests[name]; ok {
+		return &q
+	}
+	return nil
 }
 
 func IsPodReady(pod corev1.Pod) bool {

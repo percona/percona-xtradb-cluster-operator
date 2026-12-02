@@ -58,6 +58,12 @@ var ErrNotFound = errors.New("not found")
 
 var ErrInvalidVariableName = errors.New("invalid global variable name")
 
+var (
+	ErrUnknownVariable    = errors.New("unknown system variable")
+	ErrReadOnlyVariable   = errors.New("read-only system variable")
+	ErrIncorrectArguments = errors.New("incorrect arguments to SET")
+)
+
 func New(ctx context.Context, client client.Client, namespace, secretName, user, host string, port int32, timeout int32) (Database, error) {
 	secretObj := corev1.Secret{}
 	err := client.Get(
@@ -470,13 +476,42 @@ func (p *Database) ReadVariable(variable string) (string, error) {
 
 var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
-// SetGlobalVariable runs SET GLOBAL name = value. value must already be a SQL
-// literal.
+var sqlNumberRegex = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+// SetGlobalVariable runs SET GLOBAL name = value. value is sent as a number or
+// ON/OFF when it is one, else as a quoted string.
 func (p *Database) SetGlobalVariable(name, value string) error {
 	if !variableNameRegex.MatchString(name) {
 		return errors.Wrapf(ErrInvalidVariableName, "%q", name)
 	}
-	_, err := p.db.Exec(fmt.Sprintf("SET GLOBAL %s = %s", name, value))
+	_, err := p.db.Exec(fmt.Sprintf("SET GLOBAL %s = %s", name, sqlLiteral(value)))
+	return setVariableError(err)
+}
+
+func sqlLiteral(value string) string {
+	if sqlNumberRegex.MatchString(value) || value == "ON" || value == "OFF" {
+		return value
+	}
+	// quotes are doubled rather than backslash-escaped so it holds under
+	// NO_BACKSLASH_ESCAPES too
+	escaped := strings.ReplaceAll(value, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `'`, `''`)
+	return "'" + escaped + "'"
+}
+
+func setVariableError(err error) error {
+	var mysqlErr *mysql.MySQLError
+	if !errors.As(err, &mysqlErr) {
+		return err
+	}
+	switch mysqlErr.Number {
+	case 1193:
+		return fmt.Errorf("%w: %w", ErrUnknownVariable, err)
+	case 1238:
+		return fmt.Errorf("%w: %w", ErrReadOnlyVariable, err)
+	case 1210:
+		return fmt.Errorf("%w: %w", ErrIncorrectArguments, err)
+	}
 	return err
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	stderrors "errors"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -26,12 +25,6 @@ const (
 	lastAppliedMySQLConfigAnnotation = "percona.com/last-applied-mysql-config"
 
 	liveConfigVersion = "1.21.0"
-)
-
-const (
-	errIncorrectArguments = 1210
-	errReadOnlyVariable   = 1238
-	errUnknownVariable    = 1193
 )
 
 type globalVariables interface {
@@ -280,24 +273,16 @@ func setPodGlobalVariables(
 		name := config.VariableName(option)
 		value := conf[option]
 
-		err := db.SetGlobalVariable(name, config.FormatValue(value))
-		if err == nil {
-			continue
-		}
-
-		var mysqlErr *mysql.MySQLError
-		if !errors.As(err, &mysqlErr) {
-			return false, errors.Wrapf(err, "set %s", name)
-		}
-
+		err := db.SetGlobalVariable(name, config.CanonicalValue(value))
 		switch {
-		case mysqlErr.Number == errUnknownVariable && config.IsLooseOption(option):
+		case err == nil:
+		case errors.Is(err, queries.ErrUnknownVariable) && config.IsLooseOption(option):
 			log.V(1).Info("skipping unknown loose option", "option", option, "pod", pod.Name)
-		case mysqlErr.Number == errUnknownVariable:
+		case errors.Is(err, queries.ErrUnknownVariable):
 			// a startup option without a system variable
 			restartNeeded = true
-		case mysqlErr.Number == errReadOnlyVariable,
-			mysqlErr.Number == errIncorrectArguments && name == config.ProviderOptionsVariable:
+		case errors.Is(err, queries.ErrReadOnlyVariable),
+			errors.Is(err, queries.ErrIncorrectArguments) && name == config.ProviderOptionsVariable:
 			current, getErr := db.GlobalVariable(name)
 			if getErr != nil || !config.ValueMatches(name, current, value) {
 				restartNeeded = true

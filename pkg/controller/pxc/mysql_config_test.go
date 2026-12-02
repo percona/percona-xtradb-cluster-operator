@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,6 +22,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/config"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/queries"
 )
 
 type fakeGlobalVariables struct {
@@ -63,10 +63,6 @@ func connectTo(db globalVariables, err error) globalVariablesConnector {
 	}
 }
 
-func mysqlErr(number uint16) error {
-	return &mysql.MySQLError{Number: number, Message: "test"}
-}
-
 func TestSetPodGlobalVariables(t *testing.T) {
 	errClose := errors.New("close failed")
 	errConnect := errors.New("connection refused")
@@ -94,20 +90,20 @@ func TestSetPodGlobalVariables(t *testing.T) {
 			db:      &fakeGlobalVariables{},
 			wantSet: map[string]string{
 				"max_connections":        "200",
-				"wsrep_provider_options": "'gcs.fc_limit=73;gcache.size=128M'",
+				"wsrep_provider_options": "gcs.fc_limit=73;gcache.size=128M",
 			},
 		},
 		"read-only option already holding the value": {
 			options: []string{"innodb_buffer_pool_chunk_size"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"innodb_buffer_pool_chunk_size": mysqlErr(errReadOnlyVariable)},
+				setErrs: map[string]error{"innodb_buffer_pool_chunk_size": queries.ErrReadOnlyVariable},
 				current: map[string]string{"innodb_buffer_pool_chunk_size": "134217728"},
 			},
 		},
 		"read-only option with another value": {
 			options: []string{"innodb_buffer_pool_chunk_size"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"innodb_buffer_pool_chunk_size": mysqlErr(errReadOnlyVariable)},
+				setErrs: map[string]error{"innodb_buffer_pool_chunk_size": queries.ErrReadOnlyVariable},
 				current: map[string]string{"innodb_buffer_pool_chunk_size": "1048576"},
 			},
 			wantRestart: true,
@@ -115,7 +111,7 @@ func TestSetPodGlobalVariables(t *testing.T) {
 		"read-only option that cannot be read back": {
 			options: []string{"innodb_buffer_pool_chunk_size"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"innodb_buffer_pool_chunk_size": mysqlErr(errReadOnlyVariable)},
+				setErrs: map[string]error{"innodb_buffer_pool_chunk_size": queries.ErrReadOnlyVariable},
 				getErr:  errDriver,
 			},
 			wantRestart: true,
@@ -123,14 +119,14 @@ func TestSetPodGlobalVariables(t *testing.T) {
 		"provider options rejected but held": {
 			options: []string{"wsrep_provider_options"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"wsrep_provider_options": mysqlErr(errIncorrectArguments)},
+				setErrs: map[string]error{"wsrep_provider_options": queries.ErrIncorrectArguments},
 				current: map[string]string{"wsrep_provider_options": "gcache.size = 134217728; gcs.fc_limit = 73; pc.weight = 10"},
 			},
 		},
 		"provider options rejected and not held": {
 			options: []string{"wsrep_provider_options"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"wsrep_provider_options": mysqlErr(errIncorrectArguments)},
+				setErrs: map[string]error{"wsrep_provider_options": queries.ErrIncorrectArguments},
 				current: map[string]string{"wsrep_provider_options": "gcache.size = 128M; gcs.fc_limit = 16"},
 			},
 			wantRestart: true,
@@ -138,20 +134,20 @@ func TestSetPodGlobalVariables(t *testing.T) {
 		"unknown loose option": {
 			options: []string{"loose_audit_log_policy"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"audit_log_policy": mysqlErr(errUnknownVariable)},
+				setErrs: map[string]error{"audit_log_policy": queries.ErrUnknownVariable},
 			},
 		},
 		"startup option without a variable": {
 			options: []string{"plugin_load_add"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"plugin_load_add": mysqlErr(errUnknownVariable)},
+				setErrs: map[string]error{"plugin_load_add": queries.ErrUnknownVariable},
 			},
 			wantRestart: true,
 		},
 		"incorrect arguments for another option": {
 			options: []string{"max_connections"},
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"max_connections": mysqlErr(errIncorrectArguments)},
+				setErrs: map[string]error{"max_connections": queries.ErrIncorrectArguments},
 			},
 			wantErrMsg: "set max_connections",
 		},
@@ -213,7 +209,7 @@ func TestSetGlobalVariablesAcrossPods(t *testing.T) {
 		"cluster1-pxc-1": {current: map[string]string{"innodb_purge_threads": "1"}},
 	}
 	for _, db := range dbs {
-		db.setErrs = map[string]error{"innodb_purge_threads": mysqlErr(errReadOnlyVariable)}
+		db.setErrs = map[string]error{"innodb_purge_threads": queries.ErrReadOnlyVariable}
 	}
 	connect := func(_ context.Context, pod corev1.Pod) (globalVariables, error) {
 		return dbs[pod.Name], nil
@@ -429,7 +425,7 @@ func TestSyncMySQLConfig(t *testing.T) {
 			},
 			podsReady: true,
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"max_connections": mysqlErr(errReadOnlyVariable)},
+				setErrs: map[string]error{"max_connections": queries.ErrReadOnlyVariable},
 				current: map[string]string{"max_connections": "100"},
 			},
 			wantApplied: desired,
@@ -498,7 +494,7 @@ func TestSyncMySQLConfig(t *testing.T) {
 			},
 			podsReady: true,
 			db: &fakeGlobalVariables{
-				setErrs: map[string]error{"max_connections": mysqlErr(1232)},
+				setErrs: map[string]error{"max_connections": errors.New("incorrect argument type")},
 			},
 			wantApplied: config.MySQLdConfig{"max_connections": "100"},
 			wantErrMsg:  "set global variables",

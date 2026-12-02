@@ -6,10 +6,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/autoconfig"
 )
 
 func quantity(s string) *resource.Quantity {
@@ -19,7 +19,7 @@ func quantity(s string) *resource.Quantity {
 
 func validRequest() AutoConfigRequest {
 	return AutoConfigRequest{
-		Version:  "8.4.7-7.1",
+		Version:  "8.4.7",
 		CPU:      quantity("2"),
 		Memory:   quantity("4Gi"),
 		LoadType: api.AutoConfigLoadTypeSomeWrites,
@@ -42,13 +42,6 @@ func TestAutoConfigParams(t *testing.T) {
 					assert.Contains(t, got, name)
 				}
 				assert.Contains(t, got["wsrep_provider_options"], "gcache.size=")
-			},
-		},
-		"skips calculated groups that are not mysqld options": {
-			check: func(t *testing.T, got MySQLdConfig) {
-				for _, name := range []string{"cpu", "memory", "timeoutSeconds"} {
-					assert.NotContains(t, got, name)
-				}
 			},
 		},
 		"leaves options the user configured": {
@@ -89,17 +82,9 @@ func TestAutoConfigParams(t *testing.T) {
 			modify:     func(req *AutoConfigRequest) { req.Memory = nil },
 			wantErrMsg: "memory is required for autoconfig",
 		},
-		"version below the supported range": {
-			modify:  func(req *AutoConfigRequest) { req.Version = "8.0.32-24.2" },
-			wantErr: ErrVersionUnsupported,
-		},
-		"version above the supported range": {
-			modify:  func(req *AutoConfigRequest) { req.Version = "12.0.0" },
-			wantErr: ErrVersionUnsupported,
-		},
-		"no version": {
-			modify:     func(req *AutoConfigRequest) { req.Version = "" },
-			wantErrMsg: `parse mysql version ""`,
+		"calculator error is returned": {
+			modify:  func(req *AutoConfigRequest) { req.Version = "8.0.32" },
+			wantErr: autoconfig.ErrVersionUnsupported,
 		},
 	}
 
@@ -201,43 +186,15 @@ func TestCheckPreallocatedFits(t *testing.T) {
 	}
 }
 
-func TestEffectiveResource(t *testing.T) {
-	res := corev1.ResourceRequirements{
-		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi"), corev1.ResourceCPU: resource.MustParse("500m")},
-	}
-
-	tests := map[string]struct {
-		name corev1.ResourceName
-		want string
-	}{
-		"limit wins over request": {name: corev1.ResourceMemory, want: "2Gi"},
-		"request without a limit": {name: corev1.ResourceCPU, want: "500m"},
-		"neither is set":          {name: corev1.ResourceStorage},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			got := EffectiveResource(res, tc.name)
-			if tc.want == "" {
-				assert.Nil(t, got)
-				return
-			}
-			require.NotNil(t, got)
-			assert.Equal(t, tc.want, got.String())
-		})
-	}
-}
-
-func TestCalculatorLoadType(t *testing.T) {
-	seen := make(map[int]api.AutoConfigLoadType)
+func TestLoadType(t *testing.T) {
+	seen := make(map[autoconfig.LoadType]api.AutoConfigLoadType)
 	for _, lt := range []api.AutoConfigLoadType{
 		api.AutoConfigLoadTypeMostlyReads, api.AutoConfigLoadTypeSomeWrites,
 		api.AutoConfigLoadTypeEqualReadsWrites, api.AutoConfigLoadTypeHeavyWrites,
 	} {
-		id := calculatorLoadType(lt)
-		assert.NotContains(t, seen, id, "%s maps to the same calculator load as %s", lt, seen[id])
-		seen[id] = lt
+		got := loadType(lt)
+		assert.NotContains(t, seen, got, "%s maps to the same load type as %s", lt, seen[got])
+		seen[got] = lt
 	}
-	assert.Equal(t, calculatorLoadType(api.AutoConfigLoadTypeSomeWrites), calculatorLoadType(""))
+	assert.Equal(t, autoconfig.LoadTypeSomeWrites, loadType(""))
 }

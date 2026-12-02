@@ -56,6 +56,8 @@ type ReplicationChannelSource struct {
 
 var ErrNotFound = errors.New("not found")
 
+var ErrInvalidVariableName = errors.New("invalid global variable name")
+
 func New(ctx context.Context, client client.Client, namespace, secretName, user, host string, port int32, timeout int32) (Database, error) {
 	secretObj := corev1.Secret{}
 	err := client.Get(
@@ -472,7 +474,7 @@ var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // literal.
 func (p *Database) SetGlobalVariable(name, value string) error {
 	if !variableNameRegex.MatchString(name) {
-		return errors.Errorf("invalid global variable name: %q", name)
+		return errors.Wrapf(ErrInvalidVariableName, "%q", name)
 	}
 	_, err := p.db.Exec(fmt.Sprintf("SET GLOBAL %s = %s", name, value))
 	return err
@@ -480,7 +482,7 @@ func (p *Database) SetGlobalVariable(name, value string) error {
 
 func (p *Database) GlobalVariable(name string) (string, error) {
 	if !variableNameRegex.MatchString(name) {
-		return "", errors.Errorf("invalid global variable name: %q", name)
+		return "", errors.Wrapf(ErrInvalidVariableName, "%q", name)
 	}
 	var value sql.NullString
 	if err := p.db.QueryRow(fmt.Sprintf("SELECT @@GLOBAL.%s", name)).Scan(&value); err != nil {

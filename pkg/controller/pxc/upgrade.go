@@ -161,9 +161,7 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		sts.Spec.Template.Annotations = annotations
 		sts.Spec.Template.Labels = labels
 
-		if applied, ok := currentSet.Annotations[lastAppliedMySQLConfigAnnotation]; ok {
-			sts.Annotations = util.MergeMaps(sts.Annotations, map[string]string{lastAppliedMySQLConfigAnnotation: applied})
-		}
+		keepAppliedMySQLConfig(currentSet, sts)
 
 		if err := k8s.SetControllerReference(cr, sts, r.scheme); err != nil {
 			return errors.Wrap(err, "set controller reference")

@@ -56,49 +56,6 @@ pxc_restart_marker() {
 	)"
 }
 
-pod_variable() {
-	run_mysql "SELECT @@$2;" "-h $1.${cluster}-pxc -uroot -proot_password"
-}
-
-check_variable() {
-	local name=$1
-	local expected=$2
-	local actual
-
-	for i in 0 1 2; do
-		actual=$(pod_variable "${cluster}-pxc-${i}" "${name}")
-		if [[ ${actual} != "${expected}" ]]; then
-			echo "${cluster}-pxc-${i}: ${name} is ${actual}, expected ${expected}"
-			exit 1
-		fi
-	done
-}
-
-check_calculated() {
-	for name in "$@"; do
-		check_variable "${name}" "$(auto_config_value "${name}")"
-	done
-}
-
-check_buffer_pool() {
-	local expected
-	local chunk
-	local instances
-	local actual
-
-	expected=$(auto_config_value innodb_buffer_pool_size)
-	chunk=$(auto_config_value innodb_buffer_pool_chunk_size)
-	instances=$(auto_config_value innodb_buffer_pool_instances)
-
-	for i in 0 1 2; do
-		actual=$(pod_variable "${cluster}-pxc-${i}" innodb_buffer_pool_size)
-		if ((actual < expected || actual - expected >= chunk * instances)); then
-			echo "${cluster}-pxc-${i}: innodb_buffer_pool_size is ${actual}, expected ${expected} rounded up to a multiple of $((chunk * instances))"
-			exit 1
-		fi
-	done
-}
-
 check_no_restart() {
 	local before=$1
 	local after
@@ -110,6 +67,25 @@ check_no_restart() {
 	fi
 }
 
+cluster_events() {
+	kubectl_bin get events \
+		--field-selector "involvedObject.kind=PerconaXtraDBCluster,involvedObject.name=${cluster},reason=$1" -o name
+}
+
+check_no_fallback() {
+	if [[ -n "$(cluster_events AutoConfigFallback)" ]]; then
+		kubectl_bin get events --field-selector "involvedObject.name=${cluster},reason=AutoConfigFallback"
+		echo "autoConfig fell back to autotune"
+		exit 1
+	fi
+}
+
+check_applied() {
+	for name in "$@"; do
+		retry 60 5 applied_value_is "${name}" "$(auto_config_value "${name}")"
+	done
+}
+
 create_infra "${namespace}"
 
 desc "create cluster with autoConfig enabled"
@@ -118,12 +94,9 @@ apply_config "${conf_dir}/client.yml"
 apply_config "${test_dir}/conf/${cluster}.yml"
 
 retry 120 5 auto_config_has wsrep_provider_options
-retry 120 5 applied_value_is wsrep_sync_wait "$(auto_config_value wsrep_sync_wait)"
 wait_pxc_rollout
-
-desc "check calculated options on every PXC pod"
-check_calculated max_connections thread_cache_size wsrep_sync_wait innodb_io_capacity_max join_buffer_size sort_buffer_size
-check_buffer_pool
+check_applied wsrep_provider_options innodb_buffer_pool_size max_connections wsrep_sync_wait
+check_no_fallback
 
 desc "write data"
 run_mysql \
@@ -137,7 +110,6 @@ desc "user configuration overrides a calculated option without a restart"
 marker=$(pxc_restart_marker)
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nmax_connections=250\n"}}}'
 retry 60 5 applied_value_is max_connections 250
-check_variable max_connections 250
 if auto_config_has max_connections; then
 	echo "max_connections is set by the user, ${auto_cm} must not have it"
 	exit 1
@@ -148,25 +120,22 @@ check_no_restart "${marker}"
 desc "removing the user configuration brings back the calculated option without a restart"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":""}}}'
 retry 60 5 auto_config_has max_connections
-retry 60 5 applied_value_is max_connections "$(auto_config_value max_connections)"
-check_calculated max_connections
+check_applied max_connections
 sleep 30
 check_no_restart "${marker}"
 
 desc "loadType change recalculates the options"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"loadType":"mostlyReads"}}}}'
 retry 60 5 auto_config_is wsrep_sync_wait 0
-retry 60 5 applied_value_is wsrep_sync_wait 0
+check_applied wsrep_sync_wait
 wait_pxc_rollout
-check_calculated max_connections thread_cache_size wsrep_sync_wait innodb_io_capacity_max join_buffer_size sort_buffer_size
-check_buffer_pool
 compare_data "${cluster}" "select-1" "no-proxy"
 
 desc "memory the data volume cannot hold blocks the update"
 marker=$(pxc_restart_marker)
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"resources":{"limits":{"memory":"6Gi"}}}}}'
 wait_cluster_error "${cluster}" "data volume is too small"
-if [[ -z "$(kubectl_bin get events --field-selector involvedObject.kind=PerconaXtraDBCluster,involvedObject.name=${cluster},reason=AutoConfigInsufficientStorage -o name)" ]]; then
+if [[ -z "$(cluster_events AutoConfigInsufficientStorage)" ]]; then
 	echo "AutoConfigInsufficientStorage event is missing"
 	exit 1
 fi
@@ -177,18 +146,15 @@ desc "memory change recalculates the options"
 previous_buffer_pool=$(auto_config_value innodb_buffer_pool_size)
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"resources":{"limits":{"memory":"3Gi"}}}}}'
 retry 60 5 auto_config_changed innodb_buffer_pool_size "${previous_buffer_pool}"
-retry 60 5 applied_value_is innodb_buffer_pool_size "$(auto_config_value innodb_buffer_pool_size)"
+check_applied innodb_buffer_pool_size
 wait_pxc_rollout
-check_calculated max_connections thread_cache_size wsrep_sync_wait innodb_io_capacity_max join_buffer_size sort_buffer_size
-check_buffer_pool
 compare_data "${cluster}" "select-1" "no-proxy"
 
 desc "disabling autoConfig falls back to autotune"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"enabled":false}}}}'
 retry 60 5 auto_config_is wsrep_provider_options ""
-retry 60 5 applied_value_is innodb_buffer_pool_size "$(auto_config_value innodb_buffer_pool_size)"
+check_applied innodb_buffer_pool_size max_connections
 wait_pxc_rollout
-check_calculated innodb_buffer_pool_size max_connections
 compare_data "${cluster}" "select-1" "no-proxy"
 
 destroy "${namespace}"

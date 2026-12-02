@@ -18,6 +18,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/queries"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/util"
 )
 
 const (
@@ -190,6 +191,14 @@ func (r *ReconcilePerconaXtraDBCluster) restoreStashedMySQLConfig(ctx context.Co
 	}
 
 	return k8s.DeannotateObject(ctx, r.client, cr, lastAppliedMySQLConfigAnnotation)
+}
+
+func keepAppliedMySQLConfig(current, desired *appsv1.StatefulSet) {
+	applied, ok := current.Annotations[lastAppliedMySQLConfigAnnotation]
+	if !ok {
+		return
+	}
+	desired.Annotations = util.MergeMaps(desired.Annotations, map[string]string{lastAppliedMySQLConfigAnnotation: applied})
 }
 
 func rolloutInProgress(sts *appsv1.StatefulSet) bool {

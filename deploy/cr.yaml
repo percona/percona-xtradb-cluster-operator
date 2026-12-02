@@ -70,9 +70,10 @@ spec:
     size: 3
     image: perconalab/percona-xtradb-cluster-operator:main-pxc8.4
     autoRecovery: true
-#    autoConfig:
-#      enabled: true
-#      loadType: someWrites
+    autoConfig:
+      enabled: true
+      loadType: someWrites
+      version: 8.4.0
 #    extraPVCs:
 #      - name: extra-data-volume
 #        claimName: kech-extra-storage

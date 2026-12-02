@@ -201,54 +201,32 @@ func TestCheckPreallocatedFits(t *testing.T) {
 	}
 }
 
-func TestAutoConfigVersion(t *testing.T) {
-	tests := map[string]struct {
-		cr   *api.PerconaXtraDBCluster
-		want string
-	}{
-		"image tag wins over the recorded version": {
-			cr: &api.PerconaXtraDBCluster{
-				Spec:   api.PerconaXtraDBClusterSpec{PXC: &api.PXCSpec{PodSpec: &api.PodSpec{Image: "percona/percona-xtradb-cluster:8.4.7-7.1"}}},
-				Status: api.PerconaXtraDBClusterStatus{PXC: api.AppStatus{ComponentStatus: api.ComponentStatus{Version: "8.4.6-6.1"}}},
-			},
-			want: "8.4.7",
-		},
-		"recorded version for a tag without one": {
-			cr: &api.PerconaXtraDBCluster{
-				Spec:   api.PerconaXtraDBClusterSpec{PXC: &api.PXCSpec{PodSpec: &api.PodSpec{Image: "perconalab/percona-xtradb-cluster-operator:main-pxc8.4"}}},
-				Status: api.PerconaXtraDBClusterStatus{PXC: api.AppStatus{ComponentStatus: api.ComponentStatus{Version: "8.4.7-7.1"}}},
-			},
-			want: "8.4.7-7.1",
-		},
-		"no version anywhere": {
-			cr: &api.PerconaXtraDBCluster{
-				Spec: api.PerconaXtraDBClusterSpec{PXC: &api.PXCSpec{PodSpec: &api.PodSpec{Image: "perconalab/percona-xtradb-cluster-operator:main-pxc8.4"}}},
-			},
-		},
-		"no pxc spec": {
-			cr: &api.PerconaXtraDBCluster{
-				Status: api.PerconaXtraDBClusterStatus{PXC: api.AppStatus{ComponentStatus: api.ComponentStatus{Version: "8.4.7-7.1"}}},
-			},
-			want: "8.4.7-7.1",
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, AutoConfigVersion(tc.cr))
-		})
-	}
-}
-
 func TestEffectiveResource(t *testing.T) {
 	res := corev1.ResourceRequirements{
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi"), corev1.ResourceCPU: resource.MustParse("500m")},
 	}
 
-	assert.Equal(t, "2Gi", EffectiveResource(res, corev1.ResourceMemory).String())
-	assert.Equal(t, "500m", EffectiveResource(res, corev1.ResourceCPU).String())
-	assert.Nil(t, EffectiveResource(res, corev1.ResourceStorage))
+	tests := map[string]struct {
+		name corev1.ResourceName
+		want string
+	}{
+		"limit wins over request": {name: corev1.ResourceMemory, want: "2Gi"},
+		"request without a limit": {name: corev1.ResourceCPU, want: "500m"},
+		"neither is set":          {name: corev1.ResourceStorage},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := EffectiveResource(res, tc.name)
+			if tc.want == "" {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, got.String())
+		})
+	}
 }
 
 func TestCalculatorLoadType(t *testing.T) {

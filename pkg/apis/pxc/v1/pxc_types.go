@@ -217,8 +217,9 @@ type InitContainerSpec struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || (has(self.resources) && ((has(self.resources.limits) && 'cpu' in self.resources.limits) || (has(self.resources.requests) && 'cpu' in self.resources.requests)) && ((has(self.resources.limits) && 'memory' in self.resources.limits) || (has(self.resources.requests) && 'memory' in self.resources.requests)))",message="pxc.resources must set cpu and memory (via limits or requests) when pxc.autoConfig.enabled is true"
-// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || sign(quantity(has(self.resources.limits) && 'cpu' in self.resources.limits ? self.resources.limits['cpu'] : self.resources.requests['cpu'])) == 1",message="pxc.resources cpu must be greater than 0 when pxc.autoConfig.enabled is true"
-// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || quantity(has(self.resources.limits) && 'memory' in self.resources.limits ? self.resources.limits['memory'] : self.resources.requests['memory']).compareTo(quantity('12Mi')) >= 0",message="pxc.resources memory must be at least 12Mi when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || sign(quantity(string(has(self.resources.limits) && 'cpu' in self.resources.limits ? self.resources.limits['cpu'] : self.resources.requests['cpu']))) == 1",message="pxc.resources cpu must be greater than 0 when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || quantity(string(has(self.resources.limits) && 'memory' in self.resources.limits ? self.resources.limits['memory'] : self.resources.requests['memory'])).compareTo(quantity('12Mi')) >= 0",message="pxc.resources memory must be at least 12Mi when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || (has(self.autoConfig.version) && size(self.autoConfig.version) > 0)",message="pxc.autoConfig.version is required when pxc.autoConfig.enabled is true"
 type PXCSpec struct {
 	AutoRecovery        *bool                `json:"autoRecovery,omitempty"`
 	AutoConfig          AutoConfigSpec       `json:"autoConfig,omitempty"`
@@ -246,6 +247,11 @@ type AutoConfigSpec struct {
 	Enabled *bool `json:"enabled,omitempty"`
 	// +kubebuilder:validation:Enum=mostlyReads;someWrites;equalReadsWrites;heavyWrites
 	LoadType AutoConfigLoadType `json:"loadType,omitempty"`
+	// Version is the MySQL version the configuration is calculated for. It does
+	// not change which server is deployed. It must be MAJOR.MINOR.PATCH and is
+	// required when autoConfig is enabled.
+	// +kubebuilder:validation:Pattern=`^\d+\.\d+\.\d+$`
+	Version string `json:"version,omitempty"`
 }
 
 func (s AutoConfigSpec) IsEnabled() bool {

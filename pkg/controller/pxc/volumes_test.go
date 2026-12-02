@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,6 +21,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/apis"
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/config"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
 )
 
@@ -512,4 +514,81 @@ func TestReconcilePersistentVolumesVolumeExternalAutoscaling(t *testing.T) {
 			)
 		})
 	}
+}
+
+func TestDataVolumeCapacity(t *testing.T) {
+	pvc := func(name, capacity string) client.Object {
+		cr := newMySQLConfigCR()
+		claim := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cr.Namespace, Labels: naming.LabelsPXC(cr)},
+		}
+		if capacity != "" {
+			claim.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(capacity)}
+		}
+		return claim
+	}
+	claimSpec := &pxcv1.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{
+		Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("6G")}},
+	}}
+
+	tests := map[string]struct {
+		volumeSpec *pxcv1.VolumeSpec
+		objs       []client.Object
+		want       int64
+	}{
+		"no volume spec": {},
+		"host path": {
+			volumeSpec: &pxcv1.VolumeSpec{HostPath: &corev1.HostPathVolumeSource{Path: "/data"}},
+		},
+		"empty dir without a limit": {
+			volumeSpec: &pxcv1.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		},
+		"empty dir with a limit": {
+			volumeSpec: &pxcv1.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(resource.MustParse("1G"))}},
+			want:       1_000_000_000,
+		},
+		"claims not bound yet": {
+			volumeSpec: claimSpec,
+			objs:       []client.Object{pvc("datadir-cluster1-pxc-0", "")},
+			want:       6_000_000_000,
+		},
+		"smallest datadir claim": {
+			volumeSpec: claimSpec,
+			objs: []client.Object{
+				pvc("datadir-cluster1-pxc-0", "10G"),
+				pvc("datadir-cluster1-pxc-1", "8G"),
+				pvc("extra-cluster1-pxc-0", "1G"),
+			},
+			want: 8_000_000_000,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			cr.Spec.PXC.VolumeSpec = tc.volumeSpec
+			r := newConfigReconciler(t, append([]client.Object{cr}, tc.objs...)...)
+
+			got, err := r.dataVolumeCapacity(t.Context(), cr)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDeleteStatefulSetForVolumeTemplateStashesRecord(t *testing.T) {
+	cr := newMySQLConfigCR()
+	sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
+	r := newConfigReconciler(t, cr, sts)
+
+	require.NoError(t, r.deleteStatefulSetForVolumeTemplate(t.Context(), cr, sts))
+
+	err := r.client.Get(t.Context(), client.ObjectKeyFromObject(sts), new(appsv1.StatefulSet))
+	require.True(t, k8serrors.IsNotFound(err), "statefulset must be deleted, got %v", err)
+
+	gotCR := new(pxcv1.PerconaXtraDBCluster)
+	require.NoError(t, r.client.Get(t.Context(), client.ObjectKeyFromObject(cr), gotCR))
+	assert.Equal(t, sts.Annotations[lastAppliedMySQLConfigAnnotation], gotCR.Annotations[lastAppliedMySQLConfigAnnotation])
+
+	require.NoError(t, r.deleteStatefulSetForVolumeTemplate(t.Context(), cr, sts), "already deleted")
 }

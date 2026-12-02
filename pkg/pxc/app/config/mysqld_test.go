@@ -32,6 +32,18 @@ func TestParseMySQLd(t *testing.T) {
 			parts: []string{"[mysqld]\nwsrep-provider-options=gcache.size=1G"},
 			want:  MySQLdConfig{"wsrep_provider_options": "gcache.size=1G"},
 		},
+		"semicolons are part of the value": {
+			parts: []string{"[mysqld]\nwsrep_provider_options=gcache.size=1G;gcs.fc_limit=72;\nskip_log_bin=x ;y"},
+			want:  MySQLdConfig{"wsrep_provider_options": "gcache.size=1G;gcs.fc_limit=72;", "skip_log_bin": "x ;y"},
+		},
+		"hash starts a comment": {
+			parts: []string{"[mysqld]\nmax_connections=100 # tuned\nsync_binlog=1#tuned"},
+			want:  MySQLdConfig{"max_connections": "100", "sync_binlog": "1"},
+		},
+		"quotes keep semicolons and hashes": {
+			parts: []string{"[mysqld]\nwsrep_provider_options=\"gcache.size=1G; # kept\" # dropped\ninit_connect='SET a=1;'"},
+			want:  MySQLdConfig{"wsrep_provider_options": "gcache.size=1G; # kept", "init_connect": "SET a=1;"},
+		},
 		"later part wins": {
 			parts: []string{"[mysqld]\nmax_connections=100\nsync_binlog=1", "[mysqld]\nmax_connections=200"},
 			want:  MySQLdConfig{"max_connections": "200", "sync_binlog": "1"},
@@ -158,11 +170,38 @@ func TestMySQLdConfigDiff(t *testing.T) {
 }
 
 func TestOptionNames(t *testing.T) {
-	assert.Equal(t, "wsrep_provider_options", NormalizeOptionName(" wsrep-provider-options "))
-	assert.True(t, IsLooseOption("loose_audit_log_file"))
-	assert.False(t, IsLooseOption("audit_log_file"))
-	assert.Equal(t, "audit_log_file", VariableName("loose_audit_log_file"))
-	assert.Equal(t, "audit_log_file", VariableName("audit_log_file"))
+	tests := map[string]struct {
+		option         string
+		wantNormalized string
+		wantLoose      bool
+		wantVariable   string
+	}{
+		"dashes and spaces": {
+			option:         " wsrep-provider-options ",
+			wantNormalized: "wsrep_provider_options",
+			wantVariable:   "wsrep_provider_options",
+		},
+		"loose prefix": {
+			option:         "loose_audit_log_file",
+			wantNormalized: "loose_audit_log_file",
+			wantLoose:      true,
+			wantVariable:   "audit_log_file",
+		},
+		"plain option": {
+			option:         "audit_log_file",
+			wantNormalized: "audit_log_file",
+			wantVariable:   "audit_log_file",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			normalized := NormalizeOptionName(tc.option)
+			assert.Equal(t, tc.wantNormalized, normalized)
+			assert.Equal(t, tc.wantLoose, IsLooseOption(normalized))
+			assert.Equal(t, tc.wantVariable, VariableName(normalized))
+		})
+	}
 }
 
 func TestFormatValue(t *testing.T) {

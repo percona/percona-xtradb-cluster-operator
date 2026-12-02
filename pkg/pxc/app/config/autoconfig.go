@@ -1,7 +1,6 @@
 package config
 
 import (
-	"regexp"
 	"strconv"
 
 	mysqlcalc "github.com/Tusamarco/mysqloperatorcalculator/v2/calculator"
@@ -19,8 +18,6 @@ var (
 )
 
 const maxPreallocatedPercent = 25
-
-var imageVersion = regexp.MustCompile(`\d+\.\d+\.\d+`)
 
 type AutoConfigRequest struct {
 	Version  string
@@ -95,18 +92,6 @@ func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
 	}
 
 	return params, nil
-}
-
-// AutoConfigVersion returns the server version to calculate for: the one in
-// the image tag, so an upgrade is tuned for its target, else the one the
-// operator recorded.
-func AutoConfigVersion(cr *api.PerconaXtraDBCluster) string {
-	if cr.Spec.PXC != nil {
-		if v := imageVersion.FindString(cr.Spec.PXC.Image); v != "" {
-			return v
-		}
-	}
-	return cr.Status.PXC.Version
 }
 
 // EffectiveResource returns the limit, else the request, else nil.

@@ -153,7 +153,7 @@ func (r *ReconcilePerconaXtraDBCluster) autoConfigParams(ctx context.Context, cr
 
 	memory := config.EffectiveResource(res, corev1.ResourceMemory)
 	calculated, err := config.AutoConfigParams(config.AutoConfigRequest{
-		Version:  config.AutoConfigVersion(cr),
+		Version:  cr.Spec.PXC.AutoConfig.Version,
 		CPU:      config.EffectiveResource(res, corev1.ResourceCPU),
 		Memory:   memory,
 		Storage:  storage,

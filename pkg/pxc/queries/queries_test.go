@@ -3,6 +3,7 @@ package queries
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,10 +17,11 @@ func TestGlobalVariableRejectsInvalidNames(t *testing.T) {
 		"leading digit": "1max",
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.ErrorContains(t, db.SetGlobalVariable(variable, "1"), "invalid global variable name")
+			require.ErrorIs(t, db.SetGlobalVariable(variable, "1"), ErrInvalidVariableName)
 
-			_, err := db.GlobalVariable(variable)
-			require.ErrorContains(t, err, "invalid global variable name")
+			value, err := db.GlobalVariable(variable)
+			require.ErrorIs(t, err, ErrInvalidVariableName)
+			assert.Empty(t, value)
 		})
 	}
 }

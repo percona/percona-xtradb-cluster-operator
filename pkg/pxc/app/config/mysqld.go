@@ -31,7 +31,11 @@ func ParseMySQLd(parts ...string) (MySQLdConfig, error) {
 			continue
 		}
 
-		f, err := ini.LoadSources(ini.LoadOptions{AllowBooleanKeys: true}, []byte(withMySQLdSection(part)))
+		f, err := ini.LoadSources(ini.LoadOptions{
+			AllowBooleanKeys:        true,
+			IgnoreInlineComment:     true,
+			PreserveSurroundedQuote: true,
+		}, []byte(withMySQLdSection(part)))
 		if err != nil {
 			return nil, errors.Wrap(err, "load configuration")
 		}
@@ -43,10 +47,25 @@ func ParseMySQLd(parts ...string) (MySQLdConfig, error) {
 			name := NormalizeOptionName(k.Name())
 			delete(result, "loose_"+VariableName(name))
 			delete(result, VariableName(name))
-			result[name] = k.Value()
+			result[name] = optionValue(k.Value())
 		}
 	}
 	return result, nil
+}
+
+// optionValue reads a value the way mysqld does: ';' belongs to the value,
+// '#' starts a comment, and quotes protect both.
+func optionValue(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw != "" && (raw[0] == '"' || raw[0] == '\'') {
+		if end := strings.IndexByte(raw[1:], raw[0]); end >= 0 {
+			return raw[1 : end+1]
+		}
+	}
+	if i := strings.IndexByte(raw, '#'); i >= 0 {
+		raw = raw[:i]
+	}
+	return strings.TrimSpace(raw)
 }
 
 func ParseMySQLdJSON(data string) (MySQLdConfig, error) {

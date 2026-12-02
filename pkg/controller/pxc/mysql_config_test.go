@@ -230,6 +230,43 @@ func TestSetGlobalVariablesAcrossPods(t *testing.T) {
 	require.ErrorContains(t, err, "pod cluster1-pxc-0")
 }
 
+func TestKeepAppliedMySQLConfig(t *testing.T) {
+	const record = `{"max_connections":"100"}`
+
+	tests := map[string]struct {
+		current map[string]string
+		desired map[string]string
+		want    map[string]string
+	}{
+		"record copied to a statefulset without annotations": {
+			current: map[string]string{lastAppliedMySQLConfigAnnotation: record},
+			want:    map[string]string{lastAppliedMySQLConfigAnnotation: record},
+		},
+		"record merged with the desired annotations": {
+			current: map[string]string{lastAppliedMySQLConfigAnnotation: record, "other": "current"},
+			desired: map[string]string{"other": "desired"},
+			want:    map[string]string{lastAppliedMySQLConfigAnnotation: record, "other": "desired"},
+		},
+		"no record leaves the desired annotations alone": {
+			current: map[string]string{"other": "current"},
+			desired: map[string]string{"other": "desired"},
+			want:    map[string]string{"other": "desired"},
+		},
+		"no current statefulset": {},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			current := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Annotations: tc.current}}
+			desired := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Annotations: tc.desired}}
+
+			keepAppliedMySQLConfig(current, desired)
+
+			assert.Equal(t, tc.want, desired.Annotations)
+		})
+	}
+}
+
 func TestRolloutInProgress(t *testing.T) {
 	tests := map[string]struct {
 		sts  appsv1.StatefulSet
@@ -430,6 +467,30 @@ func TestSyncMySQLConfig(t *testing.T) {
 			db:          &fakeGlobalVariables{},
 			wantApplied: config.MySQLdConfig{"max_connections": "100"},
 		},
+		"statefulset being deleted": {
+			cr: newMySQLConfigCR,
+			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+				sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
+				sts.DeletionTimestamp = new(metav1.Now())
+				sts.Finalizers = []string{"percona.com/test"}
+				return sts
+			},
+			podsReady: true,
+			db:        &fakeGlobalVariables{},
+		},
+		"changed option waits while pods are added or removed": {
+			cr: func() *api.PerconaXtraDBCluster {
+				cr := newMySQLConfigCR()
+				cr.Spec.PXC.Size = 5
+				return cr
+			},
+			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
+			},
+			podsReady:   true,
+			db:          &fakeGlobalVariables{},
+			wantApplied: config.MySQLdConfig{"max_connections": "100"},
+		},
 		"failed apply keeps the record": {
 			cr: newMySQLConfigCR,
 			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
@@ -526,23 +587,6 @@ func TestSyncMySQLConfigRestoresStash(t *testing.T) {
 	assert.NotContains(t, gotCR.Annotations, lastAppliedMySQLConfigAnnotation)
 }
 
-func TestDeleteStatefulSetForVolumeTemplateStashesRecord(t *testing.T) {
-	cr := newMySQLConfigCR()
-	sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-	r := newConfigReconciler(t, cr, sts)
-
-	require.NoError(t, r.deleteStatefulSetForVolumeTemplate(t.Context(), cr, sts))
-
-	err := r.client.Get(t.Context(), client.ObjectKeyFromObject(sts), new(appsv1.StatefulSet))
-	require.True(t, client.IgnoreNotFound(err) == nil && err != nil)
-
-	gotCR := new(api.PerconaXtraDBCluster)
-	require.NoError(t, r.client.Get(t.Context(), client.ObjectKeyFromObject(cr), gotCR))
-	assert.Equal(t, sts.Annotations[lastAppliedMySQLConfigAnnotation], gotCR.Annotations[lastAppliedMySQLConfigAnnotation])
-
-	require.NoError(t, r.deleteStatefulSetForVolumeTemplate(t.Context(), cr, sts), "already deleted")
-}
-
 func TestUserMySQLConfig(t *testing.T) {
 	cr := newMySQLConfigCR()
 	ownerRef := metav1.OwnerReference{
@@ -614,8 +658,7 @@ func TestAutoConfigParams(t *testing.T) {
 		}
 	}
 	enable := func(cr *api.PerconaXtraDBCluster) {
-		cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites}
-		cr.Status.PXC.Version = "8.4.7-7.1"
+		cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
 	}
 
 	tests := map[string]struct {
@@ -669,7 +712,7 @@ func TestAutoConfigParams(t *testing.T) {
 		},
 		"autoconfig falls back to autotune": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
-				cr.Status.PXC.Version = "8.0.32-24.2"
+				cr.Spec.PXC.AutoConfig.Version = "8.0.32"
 			}},
 			check: func(t *testing.T, got *autoConfigParams) {
 				require.NotNil(t, got)
@@ -677,6 +720,34 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.NotContains(t, got.content, "wsrep_provider_options")
 				assert.Contains(t, got.fallbackReason, "out of the autoconfig supported range")
 			},
+		},
+		"autoconfig without a version falls back to autotune": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.AutoConfig.Version = ""
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				require.NotNil(t, got)
+				assert.Contains(t, got.content, "innodb_buffer_pool_size")
+				assert.NotContains(t, got.content, "wsrep_provider_options")
+				assert.Contains(t, got.fallbackReason, "parse mysql version")
+			},
+		},
+		"autoconfig ignores the image and status versions": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Image = "percona/percona-xtradb-cluster:8.0.32-24.2"
+				cr.Status.PXC.Version = "8.0.32-24.2"
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				require.NotNil(t, got)
+				assert.Contains(t, got.content, "wsrep_provider_options=")
+				assert.Empty(t, got.fallbackReason)
+			},
+		},
+		"autoconfig without memory has nothing to fall back to": {
+			modify: []func(cr *api.PerconaXtraDBCluster){enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+			}},
+			wantErrMsg: "memory is required for autoconfig",
 		},
 		"autoconfig with a volume too small": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
@@ -729,66 +800,6 @@ func TestAutoConfigParams(t *testing.T) {
 	}
 }
 
-func TestDataVolumeCapacity(t *testing.T) {
-	pvc := func(name, capacity string) client.Object {
-		cr := newMySQLConfigCR()
-		claim := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cr.Namespace, Labels: naming.LabelsPXC(cr)},
-		}
-		if capacity != "" {
-			claim.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(capacity)}
-		}
-		return claim
-	}
-	claimSpec := &api.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{
-		Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("6G")}},
-	}}
-
-	tests := map[string]struct {
-		volumeSpec *api.VolumeSpec
-		objs       []client.Object
-		want       int64
-	}{
-		"no volume spec": {},
-		"host path": {
-			volumeSpec: &api.VolumeSpec{HostPath: &corev1.HostPathVolumeSource{Path: "/data"}},
-		},
-		"empty dir without a limit": {
-			volumeSpec: &api.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-		},
-		"empty dir with a limit": {
-			volumeSpec: &api.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(resource.MustParse("1G"))}},
-			want:       1_000_000_000,
-		},
-		"claims not bound yet": {
-			volumeSpec: claimSpec,
-			objs:       []client.Object{pvc("datadir-cluster1-pxc-0", "")},
-			want:       6_000_000_000,
-		},
-		"smallest datadir claim": {
-			volumeSpec: claimSpec,
-			objs: []client.Object{
-				pvc("datadir-cluster1-pxc-0", "10G"),
-				pvc("datadir-cluster1-pxc-1", "8G"),
-				pvc("extra-cluster1-pxc-0", "1G"),
-			},
-			want: 8_000_000_000,
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			cr := newMySQLConfigCR()
-			cr.Spec.PXC.VolumeSpec = tc.volumeSpec
-			r := newConfigReconciler(t, append([]client.Object{cr}, tc.objs...)...)
-
-			got, err := r.dataVolumeCapacity(t.Context(), cr)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
 func TestGetConfigHashExcludesLiveConfig(t *testing.T) {
 	userConfig := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster1-pxc", Namespace: "pxc"},
@@ -835,8 +846,7 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 	enabled := func(version string) func(cr *api.PerconaXtraDBCluster) {
 		return func(cr *api.PerconaXtraDBCluster) {
 			cr.Spec.PXC.Resources = resources
-			cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites}
-			cr.Status.PXC.Version = version
+			cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: version}
 		}
 	}
 
@@ -849,17 +859,17 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 		wantErr     error
 	}{
 		"calculated": {
-			modify:      enabled("8.4.7-7.1"),
+			modify:      enabled("8.4.7"),
 			wantContent: "wsrep_provider_options=",
 		},
 		"fallback is reported": {
-			modify:      enabled("8.0.32-24.2"),
+			modify:      enabled("8.0.32"),
 			wantContent: "innodb_buffer_pool_size",
 			wantEvent:   "AutoConfigFallback",
 		},
 		"insufficient storage is reported": {
 			modify: func(cr *api.PerconaXtraDBCluster) {
-				enabled("8.4.7-7.1")(cr)
+				enabled("8.4.7")(cr)
 				cr.Spec.PXC.VolumeSpec = &api.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(resource.MustParse("1Gi"))}}
 			},
 			wantEvent: "AutoConfigInsufficientStorage",

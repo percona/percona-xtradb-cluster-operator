@@ -9851,6 +9851,9 @@ spec:
                         - equalReadsWrites
                         - heavyWrites
                         type: string
+                      version:
+                        pattern: ^\d+\.\d+\.\d+$
+                        type: string
                     type: object
                   autoRecovery:
                     type: boolean
@@ -12541,15 +12544,19 @@ spec:
                     || (has(self.resources.requests) && ''memory'' in self.resources.requests)))'
                 - message: pxc.resources cpu must be greater than 0 when pxc.autoConfig.enabled
                     is true
-                  rule: '!(self.?autoConfig.?enabled.orValue(false)) || sign(quantity(has(self.resources.limits)
+                  rule: '!(self.?autoConfig.?enabled.orValue(false)) || sign(quantity(string(has(self.resources.limits)
                     && ''cpu'' in self.resources.limits ? self.resources.limits[''cpu'']
-                    : self.resources.requests[''cpu''])) == 1'
+                    : self.resources.requests[''cpu'']))) == 1'
                 - message: pxc.resources memory must be at least 12Mi when pxc.autoConfig.enabled
                     is true
-                  rule: '!(self.?autoConfig.?enabled.orValue(false)) || quantity(has(self.resources.limits)
+                  rule: '!(self.?autoConfig.?enabled.orValue(false)) || quantity(string(has(self.resources.limits)
                     && ''memory'' in self.resources.limits ? self.resources.limits[''memory'']
-                    : self.resources.requests[''memory'']).compareTo(quantity(''12Mi''))
+                    : self.resources.requests[''memory''])).compareTo(quantity(''12Mi''))
                     >= 0'
+                - message: pxc.autoConfig.version is required when pxc.autoConfig.enabled
+                    is true
+                  rule: '!(self.?autoConfig.?enabled.orValue(false)) || (has(self.autoConfig.version)
+                    && size(self.autoConfig.version) > 0)'
               secretsName:
                 type: string
               sslInternalSecretName:

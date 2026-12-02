@@ -165,6 +165,9 @@ type ReconcilePerconaXtraDBCluster struct {
 	serverVersion  *version.ServerVersion
 	lockers        lockStore
 	recorder       record.EventRecorder
+
+	// warning events already sent, so each fires once
+	warned sync.Map
 }
 
 type lockStore struct {
@@ -236,6 +239,7 @@ func NewCronRegistry() CronRegistry {
 // The Controller will requeue the Request to be processed again if the returned error is non-nil or
 // Result.Requeue is true, otherwise upon completion it will remove the work from the queue.
 func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
+	ctx = withAutoConfigCache(ctx)
 	log := logf.FromContext(ctx)
 
 	rr := reconcile.Result{
@@ -402,9 +406,7 @@ func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request r
 		return reconcile.Result{}, errors.Wrap(err, "pxc upgrade error")
 	}
 
-	if err := r.reconcileMySQLConfig(ctx, o); err != nil {
-		return reconcile.Result{}, errors.Wrap(err, "reconcile mysql config")
-	}
+	r.reconcileMySQLConfig(ctx, o)
 
 	saveOldSvcMeta := true
 	if o.CompareVersionWith("1.14.0") >= 0 {

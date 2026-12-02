@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/apis"
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -552,6 +553,13 @@ func TestDataVolumeCapacity(t *testing.T) {
 			objs:       []client.Object{pvc("datadir-cluster1-pxc-0", "")},
 			want:       6_000_000_000,
 		},
+		"resize in progress counts the requested size": {
+			volumeSpec: &pxcv1.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{
+				Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20G")}},
+			}},
+			objs: []client.Object{pvc("datadir-cluster1-pxc-0", "10G"), pvc("datadir-cluster1-pxc-1", "20G")},
+			want: 20_000_000_000,
+		},
 		"smallest datadir claim": {
 			volumeSpec: claimSpec,
 			objs: []client.Object{
@@ -591,4 +599,46 @@ func TestDeleteStatefulSetForVolumeTemplateStashesRecord(t *testing.T) {
 	assert.Equal(t, sts.Annotations[lastAppliedMySQLConfigAnnotation], gotCR.Annotations[lastAppliedMySQLConfigAnnotation])
 
 	require.NoError(t, r.deleteStatefulSetForVolumeTemplate(t.Context(), cr, sts), "already deleted")
+}
+
+func TestDeleteStatefulSetForVolumeTemplateClientErrors(t *testing.T) {
+	tests := map[string]struct {
+		funcs      interceptor.Funcs
+		wantErrMsg string
+	}{
+		"stash the record": {
+			funcs: interceptor.Funcs{
+				Patch:  failPatch[*pxcv1.PerconaXtraDBCluster](),
+				Update: failUpdate[*pxcv1.PerconaXtraDBCluster](),
+			},
+			wantErrMsg: "stash applied mysql config of statefulset/cluster1-pxc",
+		},
+		"delete the statefulset": {
+			funcs:      interceptor.Funcs{Delete: failDelete[*appsv1.StatefulSet]()},
+			wantErrMsg: "delete statefulset/cluster1-pxc",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
+			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, sts)
+
+			err := r.deleteStatefulSetForVolumeTemplate(t.Context(), cr, sts)
+			require.ErrorIs(t, err, errAPI)
+			assert.ErrorContains(t, err, tc.wantErrMsg)
+		})
+	}
+}
+
+func TestDataVolumeCapacityListError(t *testing.T) {
+	cr := newMySQLConfigCR()
+	cr.Spec.PXC.VolumeSpec = &pxcv1.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{}}
+	r := newConfigReconcilerWithFuncs(t, interceptor.Funcs{List: failList[*corev1.PersistentVolumeClaimList]()}, cr)
+
+	got, err := r.dataVolumeCapacity(t.Context(), cr)
+	require.ErrorIs(t, err, errAPI)
+	assert.ErrorContains(t, err, "list PVCs")
+	assert.Zero(t, got)
 }

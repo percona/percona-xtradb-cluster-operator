@@ -57,7 +57,6 @@ func GetInitImage(ctx context.Context, cr *api.PerconaXtraDBCluster, cli client.
 	return imageName, nil
 }
 
-// LimitOrRequest returns the limit, else the request, else nil.
 func LimitOrRequest(res corev1.ResourceRequirements, name corev1.ResourceName) *resource.Quantity {
 	if q, ok := res.Limits[name]; ok {
 		return &q

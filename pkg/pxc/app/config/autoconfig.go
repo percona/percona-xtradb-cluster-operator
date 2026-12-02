@@ -1,8 +1,10 @@
 package config
 
 import (
+	"maps"
 	"strconv"
 
+	v "github.com/hashicorp/go-version"
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -10,7 +12,10 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/autoconfig"
 )
 
-var ErrInsufficientStorage = errors.New("data volume is too small for the calculated configuration")
+var (
+	ErrInsufficientStorage = errors.New("data volume is too small for the calculated configuration")
+	ErrVersionMismatch     = errors.New("autoConfig.version does not match the running mysql version")
+)
 
 const maxPreallocatedPercent = 25
 
@@ -23,7 +28,6 @@ type AutoConfigRequest struct {
 	User     MySQLdConfig
 }
 
-// AutoConfigParams calculates the mysqld options for a PXC node.
 func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
 	if req.CPU == nil || req.CPU.Sign() <= 0 {
 		return nil, errors.New("cpu is required for autoconfig")
@@ -51,7 +55,11 @@ func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
 		params[name] = value
 	}
 
-	if err := checkPreallocatedFits(req.Storage, params); err != nil {
+	effective := maps.Clone(params)
+	for name, value := range req.User {
+		effective[VariableName(name)] = value
+	}
+	if err := checkPreallocatedFits(req.Storage, effective); err != nil {
 		return nil, err
 	}
 
@@ -123,4 +131,23 @@ func intOption(params map[string]string, name string) (int64, error) {
 		return 0, errors.Wrapf(err, "parse %s value %q", name, value)
 	}
 	return n, nil
+}
+
+func CheckVersionMatches(configured, running string) error {
+	if running == "" {
+		return nil
+	}
+	want, err := v.NewVersion(configured)
+	if err != nil {
+		return errors.Wrapf(err, "parse autoConfig.version %q", configured)
+	}
+	have, err := v.NewVersion(running)
+	if err != nil {
+		return errors.Wrapf(err, "parse running mysql version %q", running)
+	}
+	w, h := want.Segments(), have.Segments()
+	if w[0] != h[0] || w[1] != h[1] {
+		return errors.Wrapf(ErrVersionMismatch, "autoConfig.version is %s, the cluster runs %s", configured, running)
+	}
+	return nil
 }

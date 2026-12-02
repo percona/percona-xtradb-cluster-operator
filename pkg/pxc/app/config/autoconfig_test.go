@@ -66,6 +66,20 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.Contains(t, got, "innodb_redo_log_capacity")
 			},
 		},
+		"user gcache counts against the volume": {
+			modify: func(req *AutoConfigRequest) {
+				req.Storage = 100 << 30
+				req.User = MySQLdConfig{"wsrep_provider_options": "gcache.size=" + strconv.Itoa(30<<30)}
+			},
+			wantErr: ErrInsufficientStorage,
+		},
+		"user redo log counts against the volume": {
+			modify: func(req *AutoConfigRequest) {
+				req.Storage = 100 << 30
+				req.User = MySQLdConfig{"loose_innodb_redo_log_capacity": strconv.Itoa(30 << 30)}
+			},
+			wantErr: ErrInsufficientStorage,
+		},
 		"volume too small": {
 			modify:  func(req *AutoConfigRequest) { req.Storage = 1 << 30 },
 			wantErr: ErrInsufficientStorage,
@@ -158,6 +172,11 @@ func TestCheckPreallocatedFits(t *testing.T) {
 			storage:    4 << 30,
 			params:     MySQLdConfig{"innodb_redo_log_capacity": "1G"},
 			wantErrMsg: `parse innodb_redo_log_capacity value "1G"`,
+		},
+		"malformed log file size": {
+			storage:    4 << 30,
+			params:     MySQLdConfig{"innodb_log_file_size": "big"},
+			wantErrMsg: `parse innodb_log_file_size value "big"`,
 		},
 		"malformed log files": {
 			storage:    4 << 30,

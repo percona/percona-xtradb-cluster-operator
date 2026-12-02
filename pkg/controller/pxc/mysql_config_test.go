@@ -2,7 +2,9 @@ package pxc
 
 import (
 	"context"
+	"crypto/md5"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +18,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/apis"
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -149,7 +152,14 @@ func TestSetPodGlobalVariables(t *testing.T) {
 			db: &fakeGlobalVariables{
 				setErrs: map[string]error{"max_connections": queries.ErrIncorrectArguments},
 			},
-			wantErrMsg: "set max_connections",
+			wantRestart: true,
+		},
+		"value rejected at runtime": {
+			options: []string{"max_connections"},
+			db: &fakeGlobalVariables{
+				setErrs: map[string]error{"max_connections": queries.ErrValueRejected},
+			},
+			wantRestart: true,
 		},
 		"non mysql error": {
 			options: []string{"max_connections"},
@@ -224,6 +234,259 @@ func TestSetGlobalVariablesAcrossPods(t *testing.T) {
 	}
 	_, err = setGlobalVariables(t.Context(), pods, failing, conf, []string{"innodb_purge_threads"})
 	require.ErrorContains(t, err, "pod cluster1-pxc-0")
+}
+
+func TestPodsRunCurrentConfig(t *testing.T) {
+	emptyHash := fmt.Sprintf("%x", md5.Sum(nil))
+
+	tests := map[string]struct {
+		annotations map[string]string
+		autoConfig  bool
+		funcs       interceptor.Funcs
+		want        bool
+		wantErr     error
+	}{
+		"created on a live config version": {want: true},
+		"started with the current configuration": {
+			annotations: map[string]string{configHashAnnotation: emptyHash},
+			want:        true,
+		},
+		"started with the current configuration and logcollector": {
+			annotations: map[string]string{configHashAnnotation: emptyHash + "logcollector"},
+			want:        true,
+		},
+		"configuration changed since the pods started": {
+			annotations: map[string]string{configHashAnnotation: "stale"},
+		},
+		"autoconfig enabled": {
+			annotations: map[string]string{configHashAnnotation: emptyHash},
+			autoConfig:  true,
+		},
+		"custom configuration unreadable": {
+			annotations: map[string]string{configHashAnnotation: emptyHash},
+			funcs:       interceptor.Funcs{Get: failGet[*corev1.Secret]()},
+			wantErr:     errAPI,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			if tc.autoConfig {
+				cr.Spec.PXC.AutoConfig.Enabled = new(true)
+			}
+			sts := newMySQLConfigSts(cr, nil)
+			sts.Spec.Template.Annotations = tc.annotations
+			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, sts)
+
+			got, err := r.podsRunCurrentConfig(t.Context(), cr, sts)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestReconcileMySQLConfigReportsFailures(t *testing.T) {
+	tests := map[string]struct {
+		modify    func(cr *api.PerconaXtraDBCluster)
+		funcs     interceptor.Funcs
+		wantEvent string
+	}{
+		"sync failure is an event once": {
+			modify:    func(cr *api.PerconaXtraDBCluster) {},
+			funcs:     interceptor.Funcs{Get: failGet[*corev1.Secret]()},
+			wantEvent: naming.EventMySQLConfigSyncFailed,
+		},
+		"held configuration is not reported again": {
+			modify: func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), Version: "8.4.7"}
+				cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
+				cr.Status.PXC.Version = "8.0.46-37.1"
+			},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			tc.modify(cr)
+			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, newMySQLConfigSts(cr, nil))
+			recorder := record.NewFakeRecorder(10)
+			r.recorder = recorder
+
+			r.reconcileMySQLConfig(t.Context(), cr)
+			r.reconcileMySQLConfig(t.Context(), cr)
+
+			if tc.wantEvent == "" {
+				assert.Empty(t, recorder.Events)
+				return
+			}
+			require.Len(t, recorder.Events, 1)
+			assert.Contains(t, <-recorder.Events, tc.wantEvent)
+		})
+	}
+}
+
+func TestWarnOnce(t *testing.T) {
+	type step struct {
+		report  []string
+		resolve string
+	}
+	tests := map[string]struct {
+		steps      []step
+		wantEvents int
+	}{
+		"first problem is reported": {
+			steps:      []step{{report: []string{"Reason", "message"}}},
+			wantEvents: 1,
+		},
+		"same problem is not reported again": {
+			steps:      []step{{report: []string{"Reason", "message"}}, {report: []string{"Reason", "message"}}},
+			wantEvents: 1,
+		},
+		"changed message is reported": {
+			steps:      []step{{report: []string{"Reason", "old"}}, {report: []string{"Reason", "new"}}},
+			wantEvents: 2,
+		},
+		"problem that returns after it was resolved is reported again": {
+			steps:      []step{{report: []string{"Reason", "message"}}, {resolve: "Reason"}, {report: []string{"Reason", "message"}}},
+			wantEvents: 2,
+		},
+		"resolving another reason keeps the problem": {
+			steps:      []step{{report: []string{"Reason", "message"}}, {resolve: "Other"}, {report: []string{"Reason", "message"}}},
+			wantEvents: 1,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			r := newConfigReconciler(t, cr)
+			recorder := record.NewFakeRecorder(10)
+			r.recorder = recorder
+
+			for _, s := range tc.steps {
+				if s.report != nil {
+					r.warnOnce(t.Context(), cr, s.report[0], s.report[1])
+				}
+				if s.resolve != "" {
+					r.clearWarnings(t.Context(), cr, s.resolve)
+				}
+			}
+			assert.Len(t, recorder.Events, tc.wantEvents)
+		})
+	}
+}
+
+func TestMySQLConfigEventsOncePerChange(t *testing.T) {
+	cr := newMySQLConfigCR()
+	cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
+	cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
+	cr.Status.PXC.Version = "8.0.46-37.1"
+	r := newConfigReconciler(t, cr, newMySQLConfigSts(cr, nil))
+	recorder := record.NewFakeRecorder(10)
+	r.recorder = recorder
+
+	for range 3 {
+		_, err := r.reconcileAutotuneConfigMap(t.Context(), cr)
+		require.NoError(t, err)
+		r.reconcileMySQLConfig(t.Context(), cr)
+	}
+	require.Len(t, recorder.Events, 1)
+	assert.Contains(t, <-recorder.Events, naming.EventAutoConfigVersionMismatch)
+
+	cr.Status.PXC.Version = "8.4.11-12.1"
+	_, err := r.reconcileAutotuneConfigMap(t.Context(), cr)
+	require.NoError(t, err)
+	cr.Status.PXC.Version = "8.0.46-37.1"
+	_, err = r.reconcileAutotuneConfigMap(t.Context(), cr)
+	require.NoError(t, err)
+	require.Len(t, recorder.Events, 1, "a mismatch that comes back is reported again")
+}
+
+func TestSyncMySQLConfigChangeEvents(t *testing.T) {
+	tests := map[string]struct {
+		applied   config.MySQLdConfig
+		db        *fakeGlobalVariables
+		wantEvent string
+	}{
+		"applied live": {
+			applied:   config.MySQLdConfig{"max_connections": "100"},
+			db:        &fakeGlobalVariables{},
+			wantEvent: naming.EventMySQLConfigApplied,
+		},
+		"restart for a read-only option": {
+			applied: config.MySQLdConfig{"max_connections": "100"},
+			db: &fakeGlobalVariables{
+				setErrs: map[string]error{"max_connections": queries.ErrReadOnlyVariable},
+				current: map[string]string{"max_connections": "100"},
+			},
+			wantEvent: naming.EventMySQLConfigRestart,
+		},
+		"restart for a removed option": {
+			applied:   config.MySQLdConfig{"max_connections": "200", "sync_binlog": "1"},
+			db:        &fakeGlobalVariables{},
+			wantEvent: naming.EventMySQLConfigRestart,
+		},
+		"nothing changed": {
+			applied: config.MySQLdConfig{"max_connections": "200"},
+			db:      &fakeGlobalVariables{},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			r := newConfigReconciler(t, append([]client.Object{cr, newMySQLConfigSts(cr, tc.applied)}, newReadyPXCPods(cr, true)...)...)
+			recorder := record.NewFakeRecorder(10)
+			r.recorder = recorder
+
+			require.NoError(t, r.syncMySQLConfig(t.Context(), cr, connectTo(tc.db, nil)))
+			require.NoError(t, r.syncMySQLConfig(t.Context(), cr, connectTo(tc.db, nil)))
+
+			if tc.wantEvent == "" {
+				assert.Empty(t, recorder.Events)
+				return
+			}
+			require.Len(t, recorder.Events, 1, "the second sync has nothing to change")
+			assert.Contains(t, <-recorder.Events, tc.wantEvent)
+		})
+	}
+}
+
+func TestAutoConfigParamsCachedPerReconcile(t *testing.T) {
+	cr := newMySQLConfigCR()
+	cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
+	cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
+	cr.Spec.PXC.VolumeSpec = &api.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{
+		Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("100Gi")}},
+	}}
+
+	lists := 0
+	r := newConfigReconcilerWithFuncs(t, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.PersistentVolumeClaimList); ok {
+				lists++
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}, cr)
+
+	ctx := withAutoConfigCache(t.Context())
+	first, err := r.autoConfigParams(ctx, cr)
+	require.NoError(t, err)
+	second, err := r.autoConfigParams(ctx, cr)
+	require.NoError(t, err)
+	assert.Same(t, first, second)
+	assert.Equal(t, 1, lists)
+
+	_, err = r.autoConfigParams(t.Context(), cr)
+	require.NoError(t, err)
+	assert.Equal(t, 2, lists, "without the cache every call calculates")
 }
 
 func TestKeepAppliedMySQLConfig(t *testing.T) {
@@ -345,13 +608,194 @@ func newReadyPXCPods(cr *api.PerconaXtraDBCluster, ready bool) []client.Object {
 
 func newConfigReconciler(t *testing.T, objs ...client.Object) *ReconcilePerconaXtraDBCluster {
 	t.Helper()
+	return newConfigReconcilerWithFuncs(t, interceptor.Funcs{}, objs...)
+}
+
+func newConfigReconcilerWithFuncs(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *ReconcilePerconaXtraDBCluster {
+	t.Helper()
 
 	s := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(s))
 	require.NoError(t, apis.AddToScheme(s))
 
-	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
 	return &ReconcilePerconaXtraDBCluster{client: cl, apiReader: cl, scheme: s, recorder: new(record.FakeRecorder)}
+}
+
+var errAPI = errors.New("api server unavailable")
+
+func failGet[T client.Object]() func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(T); ok {
+			return errAPI
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}
+}
+
+func failList[T client.ObjectList]() func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+	return func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(T); ok {
+			return errAPI
+		}
+		return c.List(ctx, list, opts...)
+	}
+}
+
+func failPatch[T client.Object]() func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+	return func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		if _, ok := obj.(T); ok {
+			return errAPI
+		}
+		return c.Patch(ctx, obj, patch, opts...)
+	}
+}
+
+func failUpdate[T client.Object]() func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+	return func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		if _, ok := obj.(T); ok {
+			return errAPI
+		}
+		return c.Update(ctx, obj, opts...)
+	}
+}
+
+func failDelete[T client.Object]() func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+	return func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(T); ok {
+			return errAPI
+		}
+		return c.Delete(ctx, obj, opts...)
+	}
+}
+
+func TestSyncMySQLConfigClientErrors(t *testing.T) {
+	stashed, err := config.MySQLdConfig{"max_connections": "100"}.JSON()
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		cr         func() *api.PerconaXtraDBCluster
+		sts        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet
+		funcs      interceptor.Funcs
+		wantErrMsg string
+	}{
+		"get statefulset": {
+			cr:         newMySQLConfigCR,
+			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			funcs:      interceptor.Funcs{Get: failGet[*appsv1.StatefulSet]()},
+			wantErrMsg: "get statefulset",
+		},
+		"get custom configuration": {
+			cr:         newMySQLConfigCR,
+			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			funcs:      interceptor.Funcs{Get: failGet[*corev1.Secret]()},
+			wantErrMsg: "get mysql config",
+		},
+		"restore the stashed record": {
+			cr: func() *api.PerconaXtraDBCluster {
+				cr := newMySQLConfigCR()
+				cr.Annotations = map[string]string{lastAppliedMySQLConfigAnnotation: stashed}
+				return cr
+			},
+			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			funcs:      interceptor.Funcs{Patch: failPatch[*appsv1.StatefulSet]()},
+			wantErrMsg: "restore stashed mysql config",
+		},
+		"record the first configuration": {
+			cr:         newMySQLConfigCR,
+			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			funcs:      interceptor.Funcs{Patch: failPatch[*appsv1.StatefulSet]()},
+			wantErrMsg: "patch statefulset/cluster1-pxc",
+		},
+		"list pods": {
+			cr: newMySQLConfigCR,
+			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
+			},
+			funcs:      interceptor.Funcs{List: failList[*corev1.PodList]()},
+			wantErrMsg: "get ready pods",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := tc.cr()
+			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, tc.sts(cr))
+
+			err := r.syncMySQLConfig(t.Context(), cr, connectTo(&fakeGlobalVariables{}, nil))
+			require.ErrorIs(t, err, errAPI)
+			assert.ErrorContains(t, err, tc.wantErrMsg)
+		})
+	}
+}
+
+func TestAutoConfigParamsClientErrors(t *testing.T) {
+	enabled := func(cr *api.PerconaXtraDBCluster) {
+		cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
+		cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
+	}
+
+	tests := map[string]struct {
+		modify     func(cr *api.PerconaXtraDBCluster)
+		objs       []client.Object
+		funcs      interceptor.Funcs
+		wantErr    error
+		wantErrMsg string
+	}{
+		"get custom configuration": {
+			modify:     enabled,
+			funcs:      interceptor.Funcs{Get: failGet[*corev1.Secret]()},
+			wantErr:    errAPI,
+			wantErrMsg: "get user configuration",
+		},
+		"list data volume claims": {
+			modify: func(cr *api.PerconaXtraDBCluster) {
+				enabled(cr)
+				cr.Spec.PXC.VolumeSpec = &api.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{}}
+			},
+			funcs:      interceptor.Funcs{List: failList[*corev1.PersistentVolumeClaimList]()},
+			wantErr:    errAPI,
+			wantErrMsg: "get data volume capacity",
+		},
+		"fallback autotune cannot read the cr configuration": {
+			modify: func(cr *api.PerconaXtraDBCluster) {
+				enabled(cr)
+				cr.Spec.PXC.AutoConfig.Version = "8.0.32"
+				cr.Spec.PXC.Configuration = "[mysqld"
+			},
+			objs: []client.Object{&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster1-pxc", Namespace: "pxc"},
+				Data:       map[string][]byte{"my.cnf": []byte("[mysqld]\nmax_connections=10")},
+			}},
+			wantErrMsg: "autotune",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			tc.modify(cr)
+			r := newConfigReconcilerWithFuncs(t, tc.funcs, append([]client.Object{cr}, tc.objs...)...)
+
+			got, err := r.autoConfigParams(t.Context(), cr)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+			require.ErrorContains(t, err, tc.wantErrMsg)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestGetConfigHashComponentConfigError(t *testing.T) {
+	cr := newMySQLConfigCR()
+	cr.Spec.CRVersion = "1.20.0"
+	r := newConfigReconcilerWithFuncs(t, interceptor.Funcs{Get: failGet[*corev1.Secret]()}, cr)
+
+	got, err := r.getConfigHash(t.Context(), cr, statefulset.NewNode(cr))
+	require.ErrorIs(t, err, errAPI)
+	assert.ErrorContains(t, err, "failed to get component config hash")
+	assert.Empty(t, got)
 }
 
 func TestSyncMySQLConfig(t *testing.T) {
@@ -404,6 +848,37 @@ func TestSyncMySQLConfig(t *testing.T) {
 			cr: newMySQLConfigCR,
 			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
 				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "200", "sync_binlog": "1"})
+			},
+			wantApplied: desired,
+			wantRestart: true,
+		},
+		"first pass on an upgraded cluster that runs the configuration": {
+			cr: newMySQLConfigCR,
+			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+				sts := newMySQLConfigSts(cr, nil)
+				sts.Spec.Template.Annotations = map[string]string{configHashAnnotation: fmt.Sprintf("%x", md5.Sum(nil))}
+				return sts
+			},
+			wantApplied: desired,
+		},
+		"first pass on an upgraded cluster with a changed configuration": {
+			cr: newMySQLConfigCR,
+			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+				sts := newMySQLConfigSts(cr, nil)
+				sts.Spec.Template.Annotations = map[string]string{configHashAnnotation: "stale"}
+				return sts
+			},
+			podsReady:   true,
+			db:          &fakeGlobalVariables{},
+			wantApplied: desired,
+			wantSet:     map[string]string{"max_connections": "200"},
+		},
+		"restart again after returning to an earlier configuration": {
+			cr: newMySQLConfigCR,
+			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+				sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "200", "sort_buffer_size": "262144"})
+				sts.Spec.Template.Annotations = map[string]string{mysqlConfigRestartAnnotation: "2026-12-01T00:00:00Z"}
+				return sts
 			},
 			wantApplied: desired,
 			wantRestart: true,
@@ -548,13 +1023,9 @@ func TestSyncMySQLConfig(t *testing.T) {
 				assert.Equal(t, tc.wantApplied, applied)
 			}
 
-			hash, restarted := sts.Spec.Template.Annotations[mysqlConfigHashAnnotation]
-			assert.Equal(t, tc.wantRestart, restarted)
-			if tc.wantRestart {
-				want, err := desired.Hash()
-				require.NoError(t, err)
-				assert.Equal(t, want, hash)
-			}
+			before := tc.sts(cr).Spec.Template.Annotations[mysqlConfigRestartAnnotation]
+			after := sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation]
+			assert.Equal(t, tc.wantRestart, after != before, "restart annotation %q -> %q", before, after)
 
 			if tc.db != nil {
 				assert.Equal(t, tc.wantSet, tc.db.set)
@@ -728,10 +1199,16 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.Contains(t, got.fallbackReason, "parse mysql version")
 			},
 		},
-		"autoconfig ignores the image and status versions": {
+		"autoconfig version not matching the running server": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Status.PXC.Version = "8.0.46-37.1"
+			}},
+			wantErr: config.ErrVersionMismatch,
+		},
+		"autoconfig ignores the image version": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
 				cr.Spec.PXC.Image = "percona/percona-xtradb-cluster:8.0.32-24.2"
-				cr.Status.PXC.Version = "8.0.32-24.2"
+				cr.Status.PXC.Version = "8.4.11-12.1"
 			}},
 			check: func(t *testing.T, got *autoConfigParams) {
 				require.NotNil(t, got)
@@ -796,6 +1273,79 @@ func TestAutoConfigParams(t *testing.T) {
 	}
 }
 
+func TestConfigHashAnnotationKey(t *testing.T) {
+	tests := map[string]struct {
+		crVersion string
+		sfs       func(cr *api.PerconaXtraDBCluster) api.StatefulApp
+		want      string
+	}{
+		"pxc on a live config version": {
+			crVersion: liveConfigVersion,
+			sfs:       statefulset.NewNode,
+			want:      logCollectorConfigHashAnnotation,
+		},
+		"pxc on an older version": {
+			crVersion: "1.20.0",
+			sfs:       statefulset.NewNode,
+			want:      configHashAnnotation,
+		},
+		"haproxy on a live config version": {
+			crVersion: liveConfigVersion,
+			sfs:       statefulset.NewHAProxy,
+			want:      configHashAnnotation,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			cr.Spec.CRVersion = tc.crVersion
+			assert.Equal(t, tc.want, configHashAnnotationKey(cr, tc.sfs(cr)))
+		})
+	}
+}
+
+func TestSetHashAnnotations(t *testing.T) {
+	tests := map[string]struct {
+		current map[string]string
+		hashes  map[string]string
+		want    map[string]string
+	}{
+		"crVersion bump keeps the old configuration hash": {
+			current: map[string]string{configHashAnnotation: "old"},
+			hashes:  map[string]string{logCollectorConfigHashAnnotation: "", sslHashAnnotation: "ssl"},
+			want:    map[string]string{configHashAnnotation: "old", sslHashAnnotation: "ssl"},
+		},
+		"logcollector config added": {
+			current: map[string]string{configHashAnnotation: "old"},
+			hashes:  map[string]string{logCollectorConfigHashAnnotation: "lc"},
+			want:    map[string]string{configHashAnnotation: "old", logCollectorConfigHashAnnotation: "lc"},
+		},
+		"logcollector config removed": {
+			current: map[string]string{logCollectorConfigHashAnnotation: "lc"},
+			hashes:  map[string]string{logCollectorConfigHashAnnotation: ""},
+			want:    map[string]string{logCollectorConfigHashAnnotation: ""},
+		},
+		"empty configuration hash is still written": {
+			current: map[string]string{configHashAnnotation: "old"},
+			hashes:  map[string]string{configHashAnnotation: ""},
+			want:    map[string]string{configHashAnnotation: ""},
+		},
+		"other empty hashes are skipped": {
+			current: map[string]string{},
+			hashes:  map[string]string{sslHashAnnotation: "", vaultConfigHashAnnotation: "vault"},
+			want:    map[string]string{vaultConfigHashAnnotation: "vault"},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			setHashAnnotations(tc.current, tc.hashes)
+			assert.Equal(t, tc.want, tc.current)
+		})
+	}
+}
+
 func TestGetConfigHashExcludesLiveConfig(t *testing.T) {
 	userConfig := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster1-pxc", Namespace: "pxc"},
@@ -835,6 +1385,99 @@ func TestGetConfigHashExcludesLiveConfig(t *testing.T) {
 	}
 }
 
+func TestGetConfigHashTracksLogCollectorOnLiveConfig(t *testing.T) {
+	configMap := func(name, data string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "pxc"},
+			Data:       map[string]string{"conf": data},
+		}
+	}
+	withLogCollector := func(cr *api.PerconaXtraDBCluster) {
+		cr.Spec.LogCollector = &api.LogCollectorSpec{
+			Configuration: "[OUTPUT]",
+			LogRotate: &api.LogRotateSpec{
+				Configuration: "rotate 7",
+				ExtraConfig:   corev1.LocalObjectReference{Name: "extra-logrotate"},
+			},
+		}
+	}
+	objects := func() map[string]*corev1.ConfigMap {
+		return map[string]*corev1.ConfigMap{
+			"cluster1-pxc":          configMap("cluster1-pxc", "[mysqld]\nmax_connections=200"),
+			"cluster1-logcollector": configMap("cluster1-logcollector", "[OUTPUT]"),
+			"cluster1-logrotate":    configMap("cluster1-logrotate", "rotate 7"),
+			"extra-logrotate":       configMap("extra-logrotate", "compress"),
+		}
+	}
+
+	tests := map[string]struct {
+		change      func(cms map[string]*corev1.ConfigMap)
+		wantChanged bool
+	}{
+		"pxc configuration changed": {
+			change: func(cms map[string]*corev1.ConfigMap) {
+				cms["cluster1-pxc"].Data["conf"] = "[mysqld]\nmax_connections=300"
+			},
+		},
+		"logcollector configuration changed": {
+			change: func(cms map[string]*corev1.ConfigMap) {
+				cms["cluster1-logcollector"].Data["conf"] = "[INPUT]"
+			},
+			wantChanged: true,
+		},
+		"logrotate configuration changed": {
+			change: func(cms map[string]*corev1.ConfigMap) {
+				cms["cluster1-logrotate"].Data["conf"] = "rotate 14"
+			},
+			wantChanged: true,
+		},
+		"logrotate extra configuration changed": {
+			change: func(cms map[string]*corev1.ConfigMap) {
+				cms["extra-logrotate"].Data["conf"] = "nocompress"
+			},
+			wantChanged: true,
+		},
+	}
+
+	hash := func(t *testing.T, cms map[string]*corev1.ConfigMap) string {
+		t.Helper()
+		cr := newMySQLConfigCR()
+		withLogCollector(cr)
+		objs := []client.Object{cr}
+		for _, cm := range cms {
+			objs = append(objs, cm)
+		}
+		r := newConfigReconciler(t, objs...)
+
+		got, err := r.getConfigHash(t.Context(), cr, statefulset.NewNode(cr))
+		require.NoError(t, err)
+		return got
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cms := objects()
+			before := hash(t, cms)
+			require.NotEmpty(t, before)
+
+			tc.change(cms)
+			after := hash(t, cms)
+
+			assert.Equal(t, tc.wantChanged, before != after)
+		})
+	}
+}
+
+func TestGetConfigHashMissingLogCollectorConfigMap(t *testing.T) {
+	cr := newMySQLConfigCR()
+	cr.Spec.LogCollector = &api.LogCollectorSpec{Configuration: "[OUTPUT]"}
+	r := newConfigReconciler(t, cr)
+
+	got, err := r.getConfigHash(t.Context(), cr, statefulset.NewNode(cr))
+	require.ErrorContains(t, err, "failed to get logcollector config hash")
+	assert.Empty(t, got)
+}
+
 func TestReconcileAutotuneConfigMap(t *testing.T) {
 	resources := corev1.ResourceRequirements{Limits: corev1.ResourceList{
 		corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi"),
@@ -852,7 +1495,6 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 		wantContent string
 		wantDeleted bool
 		wantEvent   string
-		wantErr     error
 	}{
 		"calculated": {
 			modify:      enabled("8.4.7"),
@@ -861,15 +1503,25 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 		"fallback is reported": {
 			modify:      enabled("8.0.32"),
 			wantContent: "innodb_buffer_pool_size",
-			wantEvent:   "AutoConfigFallback",
+			wantEvent:   naming.EventAutoConfigFallback,
 		},
-		"insufficient storage is reported": {
+		"insufficient storage keeps the configmap": {
 			modify: func(cr *api.PerconaXtraDBCluster) {
 				enabled("8.4.7")(cr)
 				cr.Spec.PXC.VolumeSpec = &api.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(resource.MustParse("1Gi"))}}
 			},
-			wantEvent: "AutoConfigInsufficientStorage",
-			wantErr:   config.ErrInsufficientStorage,
+			existing:    true,
+			wantContent: "max_connections=1",
+			wantEvent:   naming.EventAutoConfigInsufficientStorage,
+		},
+		"version mismatch keeps the configmap": {
+			modify: func(cr *api.PerconaXtraDBCluster) {
+				enabled("8.4.7")(cr)
+				cr.Status.PXC.Version = "8.0.46-37.1"
+			},
+			existing:    true,
+			wantContent: "max_connections=1",
+			wantEvent:   naming.EventAutoConfigVersionMismatch,
 		},
 		"nothing to tune deletes the owned configmap": {
 			modify:      func(cr *api.PerconaXtraDBCluster) {},
@@ -899,11 +1551,7 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 			r.recorder = recorder
 
 			_, err := r.reconcileAutotuneConfigMap(t.Context(), cr)
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-			} else {
-				require.NoError(t, err)
-			}
+			require.NoError(t, err)
 
 			if tc.wantEvent != "" {
 				require.Len(t, recorder.Events, 1)

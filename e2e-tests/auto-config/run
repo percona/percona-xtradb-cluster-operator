@@ -131,16 +131,27 @@ check_applied wsrep_sync_wait
 wait_pxc_rollout
 compare_data "${cluster}" "select-1" "no-proxy"
 
-desc "memory the data volume cannot hold blocks the update"
+wait_event() {
+	[[ -n "$(cluster_events "$1")" ]]
+}
+
+desc "autoConfig.version that does not match the server keeps the applied options"
+held_buffer_pool=$(auto_config_value innodb_buffer_pool_size)
 marker=$(pxc_restart_marker)
-kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"resources":{"limits":{"memory":"6Gi"}}}}}'
-wait_cluster_error "${cluster}" "data volume is too small"
-if [[ -z "$(cluster_events AutoConfigInsufficientStorage)" ]]; then
-	echo "AutoConfigInsufficientStorage event is missing"
-	exit 1
-fi
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"version":"8.0.46"}}}}'
+retry 60 5 wait_event AutoConfigVersionMismatch
 sleep 30
 check_no_restart "${marker}"
+auto_config_is innodb_buffer_pool_size "${held_buffer_pool}"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"version":"'"${MYSQL_AUTOCONFIG_VERSION}"'"}}}}'
+
+desc "memory the data volume cannot hold keeps the applied options"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"resources":{"limits":{"memory":"6Gi"}}}}}'
+retry 60 5 wait_event AutoConfigInsufficientStorage
+wait_pxc_rollout
+auto_config_is innodb_buffer_pool_size "${held_buffer_pool}"
+applied_value_is innodb_buffer_pool_size "${held_buffer_pool}"
+compare_data "${cluster}" "select-1" "no-proxy"
 
 desc "memory change recalculates the options"
 previous_buffer_pool=$(auto_config_value innodb_buffer_pool_size)

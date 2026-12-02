@@ -44,6 +44,13 @@ func TestParseMySQLd(t *testing.T) {
 			parts: []string{"[mysqld]\nwsrep_provider_options=\"gcache.size=1G; # kept\" # dropped\ninit_connect='SET a=1;'"},
 			want:  MySQLdConfig{"wsrep_provider_options": "gcache.size=1G; # kept", "init_connect": "SET a=1;"},
 		},
+		"other option groups": {
+			parts: []string{"[mysqld]\nmax_connections=100\n[sst]\nxbstream-opts=--decompress\n[server]\nsync_binlog=1\n[client]\nuser=root"},
+			want: MySQLdConfig{
+				"max_connections": "100",
+				OtherGroupsKey:    `{"server/sync_binlog":"1","sst/xbstream_opts":"--decompress"}`,
+			},
+		},
 		"later part wins": {
 			parts: []string{"[mysqld]\nmax_connections=100\nsync_binlog=1", "[mysqld]\nmax_connections=200"},
 			want:  MySQLdConfig{"max_connections": "200", "sync_binlog": "1"},
@@ -98,18 +105,6 @@ func TestMySQLdConfigJSON(t *testing.T) {
 	require.ErrorContains(t, err, "unmarshal configuration")
 }
 
-func TestMySQLdConfigHash(t *testing.T) {
-	a, err := MySQLdConfig{"a": "1", "b": "2"}.Hash()
-	require.NoError(t, err)
-	b, err := MySQLdConfig{"b": "2", "a": "1"}.Hash()
-	require.NoError(t, err)
-	c, err := MySQLdConfig{"a": "1", "b": "3"}.Hash()
-	require.NoError(t, err)
-
-	assert.Equal(t, a, b)
-	assert.NotEqual(t, a, c)
-}
-
 func TestMySQLdConfigString(t *testing.T) {
 	assert.Equal(t, "\na=1\nb=2", MySQLdConfig{"b": "2", "a": "1"}.String())
 	assert.Empty(t, MySQLdConfig{}.String())
@@ -157,6 +152,43 @@ func TestMySQLdConfigDiff(t *testing.T) {
 			current:     MySQLdConfig{"b": "1", "a": "1"},
 			prev:        MySQLdConfig{},
 			wantChanged: []string{"a", "b"},
+		},
+		"other option groups added": {
+			current:     MySQLdConfig{"a": "1", OtherGroupsKey: `{"sst/a":"1"}`},
+			prev:        MySQLdConfig{"a": "1"},
+			wantRemoved: []string{OtherGroupsKey},
+		},
+		"other option groups changed": {
+			current:     MySQLdConfig{OtherGroupsKey: `{"sst/a":"2"}`},
+			prev:        MySQLdConfig{OtherGroupsKey: `{"sst/a":"1"}`},
+			wantRemoved: []string{OtherGroupsKey},
+		},
+		"other option groups dropped": {
+			current:     MySQLdConfig{},
+			prev:        MySQLdConfig{OtherGroupsKey: `{"sst/a":"1"}`},
+			wantRemoved: []string{OtherGroupsKey},
+		},
+		"provider option changed in place": {
+			current:     MySQLdConfig{"wsrep_provider_options": "gcs.fc_limit=72;gcache.size=1G;"},
+			prev:        MySQLdConfig{"wsrep_provider_options": "gcs.fc_limit=100;gcache.size=1G;"},
+			wantChanged: []string{"wsrep_provider_options"},
+		},
+		"provider option added": {
+			current:     MySQLdConfig{"wsrep_provider_options": "gcs.fc_limit=72;pc.weight=10"},
+			prev:        MySQLdConfig{"wsrep_provider_options": "gcs.fc_limit=72"},
+			wantChanged: []string{"wsrep_provider_options"},
+		},
+		"provider options dropped": {
+			current:     MySQLdConfig{"wsrep_provider_options": "pc.weight=10"},
+			prev:        MySQLdConfig{"wsrep_provider_options": "gcs.fc_limit=72; gcache.size=1G;pc.weight=10"},
+			wantChanged: []string{"wsrep_provider_options"},
+			wantRemoved: []string{"wsrep_provider_options/gcache.size", "wsrep_provider_options/gcs.fc_limit"},
+		},
+		"loose provider options dropped": {
+			current:     MySQLdConfig{"loose_wsrep_provider_options": "pc.weight=10"},
+			prev:        MySQLdConfig{"loose_wsrep_provider_options": "gcs.fc_limit=72;pc.weight=10"},
+			wantChanged: []string{"loose_wsrep_provider_options"},
+			wantRemoved: []string{"loose_wsrep_provider_options/gcs.fc_limit"},
 		},
 	}
 

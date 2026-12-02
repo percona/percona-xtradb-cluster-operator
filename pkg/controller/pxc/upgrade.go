@@ -37,6 +37,8 @@ const (
 	sslInternalHashAnnotation = "percona.com/ssl-internal-hash"
 	vaultConfigHashAnnotation = "percona.com/vault-config-hash"
 	envVarsHashAnnotation     = "percona.com/env-secret-config-hash"
+
+	logCollectorConfigHashAnnotation = "percona.com/logcollector-config-hash"
 )
 
 func (r *ReconcilePerconaXtraDBCluster) updatePod(
@@ -97,11 +99,11 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 	}
 
 	hashAnnotations := map[string]string{
-		configHashAnnotation:      configHash,
-		sslHashAnnotation:         sslHash,
-		sslInternalHashAnnotation: sslInternalHash,
-		vaultConfigHashAnnotation: vaultConfigHash,
-		envVarsHashAnnotation:     envVarsHash,
+		configHashAnnotationKey(cr, sfs): configHash,
+		sslHashAnnotation:                sslHash,
+		sslInternalHashAnnotation:        sslInternalHash,
+		vaultConfigHashAnnotation:        vaultConfigHash,
+		envVarsHashAnnotation:            envVarsHash,
 	}
 
 	secrets := new(corev1.Secret)
@@ -126,7 +128,12 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		return k8serrors.IsAlreadyExists(err) || k8serrors.IsConflict(err)
 	}, func() error {
 		currentSet := sfs.StatefulSet()
-		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(currentSet), currentSet); client.IgnoreNotFound(err) != nil {
+		var reader client.Reader = r.client
+		if isPXC(sfs) {
+			// the cache can miss the record syncMySQLConfig patched
+			reader = r.apiReader
+		}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(currentSet), currentSet); client.IgnoreNotFound(err) != nil {
 			return errors.Wrap(err, "get statefulset")
 		}
 		if !currentSet.DeletionTimestamp.IsZero() {
@@ -152,11 +159,7 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		annotations = util.MergeMaps(annotations, sts.Spec.Template.Annotations, newAnnotations)
 		labels = util.MergeMaps(labels, sts.Spec.Template.Labels)
 
-		for k, v := range hashAnnotations {
-			if v != "" || k == "percona.com/configuration-hash" {
-				annotations[k] = v
-			}
-		}
+		setHashAnnotations(annotations, hashAnnotations)
 
 		sts.Spec.Template.Annotations = annotations
 		sts.Spec.Template.Labels = labels
@@ -564,6 +567,22 @@ func (r *ReconcilePerconaXtraDBCluster) waitPodRestart(ctx context.Context, cr *
 
 			return false, nil
 		})
+}
+
+func configHashAnnotationKey(cr *api.PerconaXtraDBCluster, sfs api.StatefulApp) string {
+	if isPXC(sfs) && cr.CompareVersionWith(liveConfigVersion) >= 0 {
+		return logCollectorConfigHashAnnotation
+	}
+	return configHashAnnotation
+}
+
+func setHashAnnotations(annotations, hashes map[string]string) {
+	for k, v := range hashes {
+		_, present := annotations[k]
+		if v != "" || k == configHashAnnotation || (k == logCollectorConfigHashAnnotation && present) {
+			annotations[k] = v
+		}
+	}
 }
 
 func isPXC(sfs api.StatefulApp) bool {

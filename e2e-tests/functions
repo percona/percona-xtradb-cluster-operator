@@ -612,7 +612,8 @@ compare_kubectl() {
 			del(.. | select(has("percona.com/last-config-hash"))."percona.com/last-config-hash") |
 			del(.. | select(has("percona.com/configuration-hash"))."percona.com/configuration-hash") |
 			del(.. | select(has("percona.com/last-applied-mysql-config"))."percona.com/last-applied-mysql-config") |
-			del(.. | select(has("percona.com/mysql-config-hash"))."percona.com/mysql-config-hash") |
+			del(.. | select(has("percona.com/mysql-config-restarted-at"))."percona.com/mysql-config-restarted-at") |
+			del(.. | select(has("percona.com/logcollector-config-hash"))."percona.com/logcollector-config-hash") |
 			del(.. | select(has("percona.com/env-secret-config-hash"))."percona.com/env-secret-config-hash") |
 			del(.. | select(has("percona.com/ssl-hash"))."percona.com/ssl-hash") |
 			del(.. | select(has("percona.com/ssl-internal-hash"))."percona.com/ssl-internal-hash") |

@@ -1,8 +1,6 @@
 package config
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"regexp"
@@ -15,16 +13,18 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-const ProviderOptionsVariable = "wsrep_provider_options"
+const (
+	ProviderOptionsVariable = "wsrep_provider_options"
+	OtherGroupsKey          = "[other-groups]"
+)
 
 var loosePrefix = regexp.MustCompile(`^loose_`)
 
 type MySQLdConfig map[string]string
 
-// ParseMySQLd merges the [mysqld] options of parts. A later part wins, also
-// over the loose_ alias of the same option.
 func ParseMySQLd(parts ...string) (MySQLdConfig, error) {
 	result := make(MySQLdConfig)
+	other := make(map[string]string)
 	for _, part := range parts {
 		if strings.TrimSpace(part) == "" {
 			continue
@@ -48,12 +48,36 @@ func ParseMySQLd(parts ...string) (MySQLdConfig, error) {
 			delete(result, VariableName(name))
 			result[name] = optionValue(k.Value())
 		}
+
+		for _, section := range f.Sections() {
+			if section.Name() == "mysqld" || !serverGroup(section.Name()) {
+				continue
+			}
+			for _, k := range section.Keys() {
+				other[section.Name()+"/"+NormalizeOptionName(k.Name())] = optionValue(k.Value())
+			}
+		}
+	}
+
+	if len(other) > 0 {
+		data, err := json.Marshal(other)
+		if err != nil {
+			return nil, errors.Wrap(err, "marshal other option groups")
+		}
+		result[OtherGroupsKey] = string(data)
 	}
 	return result, nil
 }
 
-// optionValue reads a value the way mysqld does: ';' belongs to the value,
-// '#' starts a comment, and quotes protect both.
+func serverGroup(name string) bool {
+	switch name {
+	case "server", "sst", "galera":
+		return true
+	}
+	return strings.HasPrefix(name, "mysqld") || strings.HasPrefix(name, "xtrabackup")
+}
+
+// as mysqld: ';' is part of the value, '#' starts a comment outside quotes
 func optionValue(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw != "" && (raw[0] == '"' || raw[0] == '\'') {
@@ -83,16 +107,6 @@ func (c MySQLdConfig) JSON() (string, error) {
 	return string(data), nil
 }
 
-func (c MySQLdConfig) Hash() (string, error) {
-	data, err := c.JSON()
-	if err != nil {
-		return "", err
-	}
-	sum := md5.Sum([]byte(data))
-	return hex.EncodeToString(sum[:]), nil
-}
-
-// HasVariable reports whether the option is set, with or without loose_.
 func (c MySQLdConfig) HasVariable(name string) bool {
 	name = VariableName(NormalizeOptionName(name))
 	_, ok := c[name]
@@ -100,22 +114,41 @@ func (c MySQLdConfig) HasVariable(name string) bool {
 	return ok || looseOK
 }
 
-// Diff returns the options of c that are new or changed since prev and the
-// options of prev that c no longer has.
 func (c MySQLdConfig) Diff(prev MySQLdConfig) (changed, removed []string) {
 	for name, value := range c {
 		if old, ok := prev[name]; !ok || old != value {
+			if name == OtherGroupsKey {
+				removed = append(removed, name)
+				continue
+			}
 			changed = append(changed, name)
 		}
 	}
-	for name := range prev {
-		if _, ok := c[name]; !ok {
+	for name, old := range prev {
+		value, ok := c[name]
+		if !ok {
 			removed = append(removed, name)
+			continue
+		}
+		// a SET leaves dropped provider options at their old value
+		if VariableName(name) == ProviderOptionsVariable {
+			removed = append(removed, droppedProviderOptions(name, old, value)...)
 		}
 	}
 	slices.Sort(changed)
 	slices.Sort(removed)
 	return changed, removed
+}
+
+func droppedProviderOptions(name, prev, current string) []string {
+	keep := parseProviderOptions(current)
+	var dropped []string
+	for opt := range parseProviderOptions(prev) {
+		if _, ok := keep[opt]; !ok {
+			dropped = append(dropped, name+"/"+opt)
+		}
+	}
+	return dropped
 }
 
 func (c MySQLdConfig) String() string {
@@ -137,7 +170,6 @@ func IsLooseOption(name string) bool {
 	return loosePrefix.MatchString(name)
 }
 
-// VariableName is the system variable an option sets.
 func VariableName(name string) string {
 	return loosePrefix.ReplaceAllString(name, "")
 }
@@ -156,8 +188,6 @@ func withMySQLdSection(part string) string {
 	return "[mysqld]\n" + part
 }
 
-// CanonicalValue renders an option value the way mysqld reports it: byte
-// suffixes expanded and booleans as ON/OFF.
 func CanonicalValue(value string) string {
 	value = strings.TrimSpace(value)
 
@@ -179,8 +209,6 @@ func CanonicalValue(value string) string {
 	return value
 }
 
-// ValueMatches reports whether current, as mysqld reports it, is what the
-// configured option value asks for.
 func ValueMatches(name, current, configured string) bool {
 	if VariableName(NormalizeOptionName(name)) == ProviderOptionsVariable {
 		return providerOptionsMatch(current, configured)
@@ -232,8 +260,7 @@ func canonicalBool(value string) (string, bool) {
 }
 
 func expandByteSuffix(value string) (string, bool) {
-	// Quantity parses a bare "Gi" as zero, so require a leading digit rather
-	// than turning a mangled value into a silent 0.
+	// Quantity parses a bare "Gi" as zero
 	if value == "" || value[0] < '0' || value[0] > '9' {
 		return "", false
 	}

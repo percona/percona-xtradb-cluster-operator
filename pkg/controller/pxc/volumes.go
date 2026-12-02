@@ -68,12 +68,8 @@ func (r *ReconcilePerconaXtraDBCluster) dataVolumeCapacity(ctx context.Context, 
 			smallest = size
 		}
 	}
-	if smallest > 0 {
-		return smallest, nil
-	}
-
 	requested := vs.PersistentVolumeClaim.Resources.Requests[corev1.ResourceStorage]
-	return requested.Value(), nil
+	return max(smallest, requested.Value()), nil
 }
 
 func (r *ReconcilePerconaXtraDBCluster) reconcilePersistentVolumes(ctx context.Context, cr *pxcv1.PerconaXtraDBCluster) (bool, error) {

@@ -26,8 +26,6 @@ type Request struct {
 	LoadType    LoadType
 }
 
-// Calculate returns the mysqld options the calculator recommends for a PXC
-// node, keyed by the option names it uses.
 func Calculate(req Request) (map[string]string, error) {
 	ver, err := parseVersion(req.Version)
 	if err != nil {

@@ -62,6 +62,7 @@ var (
 	ErrUnknownVariable    = errors.New("unknown system variable")
 	ErrReadOnlyVariable   = errors.New("read-only system variable")
 	ErrIncorrectArguments = errors.New("incorrect arguments to SET")
+	ErrValueRejected      = errors.New("server rejected the value")
 )
 
 func New(ctx context.Context, client client.Client, namespace, secretName, user, host string, port int32, timeout int32) (Database, error) {
@@ -478,8 +479,6 @@ var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 var sqlNumberRegex = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 
-// SetGlobalVariable runs SET GLOBAL name = value. value is sent as a number or
-// ON/OFF when it is one, else as a quoted string.
 func (p *Database) SetGlobalVariable(name, value string) error {
 	if !variableNameRegex.MatchString(name) {
 		return errors.Wrapf(ErrInvalidVariableName, "%q", name)
@@ -492,8 +491,7 @@ func sqlLiteral(value string) string {
 	if sqlNumberRegex.MatchString(value) || value == "ON" || value == "OFF" {
 		return value
 	}
-	// quotes are doubled rather than backslash-escaped so it holds under
-	// NO_BACKSLASH_ESCAPES too
+	// doubled quotes also hold under NO_BACKSLASH_ESCAPES
 	escaped := strings.ReplaceAll(value, `\`, `\\`)
 	escaped = strings.ReplaceAll(escaped, `'`, `''`)
 	return "'" + escaped + "'"
@@ -512,7 +510,7 @@ func setVariableError(err error) error {
 	case 1210:
 		return fmt.Errorf("%w: %w", ErrIncorrectArguments, err)
 	}
-	return err
+	return fmt.Errorf("%w: %w", ErrValueRejected, err)
 }
 
 func (p *Database) GlobalVariable(name string) (string, error) {

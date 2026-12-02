@@ -3,6 +3,8 @@ package pxc
 import (
 	"context"
 	stderrors "errors"
+	"strings"
+	"time"
 
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
@@ -13,6 +15,7 @@ import (
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/config"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/queries"
@@ -21,7 +24,7 @@ import (
 )
 
 const (
-	mysqlConfigHashAnnotation        = "percona.com/mysql-config-hash"
+	mysqlConfigRestartAnnotation     = "percona.com/mysql-config-restarted-at"
 	lastAppliedMySQLConfigAnnotation = "percona.com/last-applied-mysql-config"
 
 	liveConfigVersion = "1.21.0"
@@ -35,8 +38,33 @@ type globalVariables interface {
 
 type globalVariablesConnector func(ctx context.Context, pod corev1.Pod) (globalVariables, error)
 
-func (r *ReconcilePerconaXtraDBCluster) reconcileMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) error {
-	return r.syncMySQLConfig(ctx, cr, r.connectGlobalVariables(cr))
+func (r *ReconcilePerconaXtraDBCluster) reconcileMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) {
+	err := r.syncMySQLConfig(ctx, cr, r.connectGlobalVariables(cr))
+	switch {
+	case err == nil:
+		r.clearWarnings(ctx, cr, naming.EventMySQLConfigSyncFailed)
+	case errors.Is(err, config.ErrInsufficientStorage), errors.Is(err, config.ErrVersionMismatch):
+	default:
+		r.warnOnce(ctx, cr, naming.EventMySQLConfigSyncFailed, err.Error())
+	}
+}
+
+func (r *ReconcilePerconaXtraDBCluster) warnOnce(ctx context.Context, cr *api.PerconaXtraDBCluster, reason, message string) {
+	key := string(cr.UID) + "/" + reason
+	if prev, ok := r.warned.Load(key); ok && prev == message {
+		return
+	}
+	r.warned.Store(key, message)
+	logf.FromContext(ctx).Info("mysqld options are not applied", "reason", reason, "message", message)
+	r.recorder.Event(cr, corev1.EventTypeWarning, reason, message)
+}
+
+func (r *ReconcilePerconaXtraDBCluster) clearWarnings(ctx context.Context, cr *api.PerconaXtraDBCluster, reasons ...string) {
+	for _, reason := range reasons {
+		if _, ok := r.warned.LoadAndDelete(string(cr.UID) + "/" + reason); ok {
+			logf.FromContext(ctx).Info("mysqld options problem resolved", "reason", reason)
+		}
+	}
 }
 
 func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, connect globalVariablesConnector) error {
@@ -63,14 +91,20 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 		return errors.Wrap(err, "restore stashed mysql config")
 	}
 
-	recorded, ok := sts.Annotations[lastAppliedMySQLConfigAnnotation]
-	if !ok {
-		// pods read the configuration as they start
-		return r.patchMySQLConfigAnnotations(ctx, sts, desired, false)
-	}
-	applied, err := config.ParseMySQLdJSON(recorded)
-	if err != nil {
-		return errors.Wrap(err, "parse last applied mysql config")
+	applied := make(config.MySQLdConfig)
+	if recorded, ok := sts.Annotations[lastAppliedMySQLConfigAnnotation]; ok {
+		applied, err = config.ParseMySQLdJSON(recorded)
+		if err != nil {
+			return errors.Wrap(err, "parse last applied mysql config")
+		}
+	} else {
+		current, err := r.podsRunCurrentConfig(ctx, cr, sts)
+		if err != nil {
+			return errors.Wrap(err, "check the configuration pods started with")
+		}
+		if current {
+			return r.patchMySQLConfigAnnotations(ctx, sts, desired, false)
+		}
 	}
 
 	changed, removed := desired.Diff(applied)
@@ -80,11 +114,11 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 
 	if len(removed) > 0 {
 		log.Info("mysqld options removed, restarting PXC pods", "options", removed)
+		r.recorder.Eventf(cr, corev1.EventTypeNormal, naming.EventMySQLConfigRestart, "restarting PXC pods, options removed: %s", strings.Join(removed, ", "))
 		return r.patchMySQLConfigAnnotations(ctx, sts, desired, true)
 	}
 
 	if rolloutInProgress(sts) {
-		log.V(1).Info("PXC pods are being replaced, deferring mysqld options", "options", changed)
 		return nil
 	}
 
@@ -93,7 +127,6 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 		return errors.Wrap(err, "get ready pods")
 	}
 	if pods == nil {
-		log.V(1).Info("not all PXC pods are ready, deferring mysqld options", "options", changed)
 		return nil
 	}
 
@@ -103,11 +136,28 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 	}
 	if restartNeeded {
 		log.Info("mysqld options need a restart, restarting PXC pods", "options", changed)
+		r.recorder.Eventf(cr, corev1.EventTypeNormal, naming.EventMySQLConfigRestart, "restarting PXC pods for options: %s", strings.Join(changed, ", "))
 	} else {
 		log.Info("mysqld options applied without restart", "options", changed)
+		r.recorder.Eventf(cr, corev1.EventTypeNormal, naming.EventMySQLConfigApplied, "applied without restart: %s", strings.Join(changed, ", "))
 	}
 
 	return r.patchMySQLConfigAnnotations(ctx, sts, desired, restartNeeded)
+}
+
+func (r *ReconcilePerconaXtraDBCluster) podsRunCurrentConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, sts *appsv1.StatefulSet) (bool, error) {
+	started, ok := sts.Spec.Template.Annotations[configHashAnnotation]
+	if !ok {
+		return true, nil
+	}
+	if cr.Spec.PXC.AutoConfig.IsEnabled() {
+		return false, nil
+	}
+	hash, err := r.getComponentConfigHash(ctx, cr, statefulset.NewNode(cr))
+	if err != nil {
+		return false, errors.Wrap(err, "get custom config hash")
+	}
+	return strings.HasPrefix(started, hash), nil
 }
 
 func (r *ReconcilePerconaXtraDBCluster) desiredMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) (config.MySQLdConfig, error) {
@@ -145,14 +195,10 @@ func (r *ReconcilePerconaXtraDBCluster) patchMySQLConfigAnnotations(
 	sts.Annotations[lastAppliedMySQLConfigAnnotation] = data
 
 	if restart {
-		hash, err := conf.Hash()
-		if err != nil {
-			return err
-		}
 		if sts.Spec.Template.Annotations == nil {
 			sts.Spec.Template.Annotations = make(map[string]string)
 		}
-		sts.Spec.Template.Annotations[mysqlConfigHashAnnotation] = hash
+		sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
 	return errors.Wrapf(r.client.Patch(ctx, sts, patch), "patch statefulset/%s", sts.Name)
@@ -173,13 +219,8 @@ func (r *ReconcilePerconaXtraDBCluster) restoreStashedMySQLConfig(ctx context.Co
 	}
 
 	if _, onSts := sts.Annotations[lastAppliedMySQLConfigAnnotation]; !onSts {
-		patch := client.MergeFrom(sts.DeepCopy())
-		if sts.Annotations == nil {
-			sts.Annotations = make(map[string]string)
-		}
-		sts.Annotations[lastAppliedMySQLConfigAnnotation] = stashed
-		if err := r.client.Patch(ctx, sts, patch); err != nil {
-			return errors.Wrapf(err, "patch statefulset/%s", sts.Name)
+		if err := k8s.AnnotateObject(ctx, r.client, sts, map[string]string{lastAppliedMySQLConfigAnnotation: stashed}); err != nil {
+			return errors.Wrapf(err, "annotate statefulset/%s", sts.Name)
 		}
 	}
 
@@ -226,7 +267,7 @@ func (r *ReconcilePerconaXtraDBCluster) readyPXCPods(ctx context.Context, cr *ap
 func (r *ReconcilePerconaXtraDBCluster) connectGlobalVariables(cr *api.PerconaXtraDBCluster) globalVariablesConnector {
 	return func(ctx context.Context, pod corev1.Pod) (globalVariables, error) {
 		db, err := queries.New(ctx, r.client, cr.Namespace, internalSecretsPrefix+cr.Name, users.Operator,
-			pod.Name+"."+cr.Name+"-pxc."+cr.Namespace, 33062, cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+			pxc.PodFQDN(pod.Name, statefulset.NewNode(cr).StatefulSet()), 33062, cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
 		if err != nil {
 			return nil, err
 		}
@@ -287,6 +328,9 @@ func setPodGlobalVariables(
 			if getErr != nil || !config.ValueMatches(name, current, value) {
 				restartNeeded = true
 			}
+		case errors.Is(err, queries.ErrIncorrectArguments), errors.Is(err, queries.ErrValueRejected):
+			log.Info("mysqld rejected the option at runtime, it applies on restart", "option", option, "pod", pod.Name, "error", err.Error())
+			restartNeeded = true
 		default:
 			return false, errors.Wrapf(err, "set %s", name)
 		}

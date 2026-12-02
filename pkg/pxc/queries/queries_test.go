@@ -64,7 +64,7 @@ func TestSetVariableError(t *testing.T) {
 		"unknown variable":    {err: &mysql.MySQLError{Number: 1193}, wantErr: ErrUnknownVariable},
 		"read-only variable":  {err: &mysql.MySQLError{Number: 1238}, wantErr: ErrReadOnlyVariable},
 		"incorrect arguments": {err: &mysql.MySQLError{Number: 1210}, wantErr: ErrIncorrectArguments},
-		"other mysql error":   {err: &mysql.MySQLError{Number: 1232}},
+		"other mysql error":   {err: &mysql.MySQLError{Number: 1232}, wantErr: ErrValueRejected},
 		"not a mysql error":   {err: errDriver},
 		"no error":            {},
 	}
@@ -77,7 +77,7 @@ func TestSetVariableError(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, got, tc.err)
-			for _, sentinel := range []error{ErrUnknownVariable, ErrReadOnlyVariable, ErrIncorrectArguments} {
+			for _, sentinel := range []error{ErrUnknownVariable, ErrReadOnlyVariable, ErrIncorrectArguments, ErrValueRejected} {
 				assert.Equal(t, sentinel == tc.wantErr, errors.Is(got, sentinel), "sentinel %v", sentinel)
 			}
 		})

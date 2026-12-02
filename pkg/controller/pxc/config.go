@@ -85,12 +85,17 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAutotuneConfigMap(ctx context.C
 	autotuneCm := config.AutoTuneConfigMapName(cr.Name, naming.ComponentPXC)
 
 	params, err := r.autoConfigParams(ctx, cr)
-	if errors.Is(err, config.ErrInsufficientStorage) {
-		r.recorder.Event(cr, corev1.EventTypeWarning, "AutoConfigInsufficientStorage", err.Error())
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, config.ErrInsufficientStorage):
+		r.warnOnce(ctx, cr, naming.EventAutoConfigInsufficientStorage, err.Error())
+		return controllerutil.OperationResultNone, nil
+	case errors.Is(err, config.ErrVersionMismatch):
+		r.warnOnce(ctx, cr, naming.EventAutoConfigVersionMismatch, err.Error())
+		return controllerutil.OperationResultNone, nil
+	case err != nil:
 		return controllerutil.OperationResultNone, errors.Wrap(err, "calculate auto config")
 	}
+	r.clearWarnings(ctx, cr, naming.EventAutoConfigInsufficientStorage, naming.EventAutoConfigVersionMismatch)
 
 	if params == nil {
 		err := deleteConfigMapIfExists(ctx, r.client, cr, autotuneCm)
@@ -110,7 +115,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAutotuneConfigMap(ctx context.C
 	}
 
 	if res != controllerutil.OperationResultNone && params.fallbackReason != "" {
-		r.recorder.Event(cr, corev1.EventTypeWarning, "AutoConfigFallback",
+		r.recorder.Event(cr, corev1.EventTypeWarning, naming.EventAutoConfigFallback,
 			fmt.Sprintf("falling back to autotune: %s", params.fallbackReason))
 	}
 
@@ -122,7 +127,31 @@ type autoConfigParams struct {
 	fallbackReason string
 }
 
+type autoConfigCacheKey struct{}
+
+type autoConfigCache struct {
+	done   bool
+	params *autoConfigParams
+	err    error
+}
+
+func withAutoConfigCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, autoConfigCacheKey{}, new(autoConfigCache))
+}
+
 func (r *ReconcilePerconaXtraDBCluster) autoConfigParams(ctx context.Context, cr *api.PerconaXtraDBCluster) (*autoConfigParams, error) {
+	c, ok := ctx.Value(autoConfigCacheKey{}).(*autoConfigCache)
+	if !ok {
+		return r.calculateAutoConfigParams(ctx, cr)
+	}
+	if !c.done {
+		c.params, c.err = r.calculateAutoConfigParams(ctx, cr)
+		c.done = true
+	}
+	return c.params, c.err
+}
+
+func (r *ReconcilePerconaXtraDBCluster) calculateAutoConfigParams(ctx context.Context, cr *api.PerconaXtraDBCluster) (*autoConfigParams, error) {
 	res := cr.Spec.PXC.Resources
 
 	if !cr.Spec.PXC.AutoConfig.IsEnabled() || cr.CompareVersionWith(liveConfigVersion) < 0 {
@@ -135,6 +164,10 @@ func (r *ReconcilePerconaXtraDBCluster) autoConfigParams(ctx context.Context, cr
 			return nil, errors.Wrap(err, "autotune")
 		}
 		return &autoConfigParams{content: content}, nil
+	}
+
+	if err := config.CheckVersionMatches(cr.Spec.PXC.AutoConfig.Version, cr.Status.PXC.Version); err != nil {
+		return nil, err
 	}
 
 	userConf, err := r.userMySQLConfig(ctx, cr)
@@ -193,8 +226,7 @@ func (r *ReconcilePerconaXtraDBCluster) userMySQLConfig(ctx context.Context, cr 
 		return cnfFiles(data), nil
 	}
 
-	// rendered from the cr: the cache can still hold the ConfigMap revision
-	// from before this reconcile wrote it
+	// the cached ConfigMap can predate this reconcile's write
 	if cr.Spec.PXC.Configuration != "" {
 		return []string{cr.Spec.PXC.Configuration}, nil
 	}

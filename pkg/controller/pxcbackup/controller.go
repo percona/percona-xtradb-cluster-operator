@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,7 +14,6 @@ import (
 	"github.com/pkg/errors"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1233,7 +1233,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) writeStatus(
 	cr *api.PerconaXtraDBClusterBackup,
 	observed *api.PXCBackupStatus,
 ) error {
-	if equality.Semantic.DeepEqual(*observed, cr.Status) {
+	if reflect.DeepEqual(*observed, cr.Status) {
 		return nil
 	}
 

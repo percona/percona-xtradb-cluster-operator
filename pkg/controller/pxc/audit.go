@@ -76,28 +76,6 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		r.setAuditError(ctx, cr, "audit log is not supported on a replica cluster")
 		return nil
 	}
-	if cr.Spec.LogCollector == nil || !cr.Spec.LogCollector.Enabled {
-		flagOn, err := r.auditFlag(ctx, cr)
-		if err != nil {
-			return err
-		}
-		if flagOn {
-			ready, err := r.readyAuditPods(ctx, cr)
-			if err != nil {
-				return err
-			}
-			_, done, err := r.removeAuditRules(ctx, cr, ready)
-			if err != nil {
-				r.setAuditError(ctx, cr, err.Error())
-				return err
-			}
-			if !done {
-				return nil
-			}
-		}
-		r.setAuditError(ctx, cr, "log collector is required: set spec.logcollector.enabled to true")
-		return nil
-	}
 	cmp, err := cr.CompareMySQLVersion("8.0.0")
 	if err != nil {
 		setAuditState(cr, api.AuditLogStateEnabling, "waiting for the PXC version")
@@ -431,12 +409,6 @@ func (r *ReconcilePerconaXtraDBCluster) removeAuditRules(ctx context.Context, cr
 			return nil, false, err
 		}
 	}
-	if cr.Status.AuditLog != nil {
-		cr.Status.AuditLog.Rules = nil
-		cr.Status.AuditLog.Pods = nil
-		cr.Status.AuditLog.RulesHash = ""
-		cr.Status.AuditLog.Ready = 0
-	}
 	return foreign, true, nil
 }
 
@@ -468,6 +440,9 @@ func (r *ReconcilePerconaXtraDBCluster) writeAuditStatus(ctx context.Context, cr
 		if cmp, err := cr.CompareMySQLVersion("8.4.0"); err == nil && cmp >= 0 {
 			messages = append(messages, "sessions opened before the change are not recorded until they reconnect")
 		}
+	}
+	if cr.Spec.LogCollector == nil || !cr.Spec.LogCollector.Enabled {
+		messages = append(messages, "log collector is disabled: audit records are not collected and are only in the audit files on each pod")
 	}
 
 	message := strings.Join(messages, "; ")

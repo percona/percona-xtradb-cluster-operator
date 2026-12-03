@@ -381,18 +381,6 @@ func TestReconcileAuditLog_Guards(t *testing.T) {
 		connects    int
 	}{
 		{
-			name:    "log collector off",
-			mutate:  func(cr *api.PerconaXtraDBCluster) { cr.Spec.LogCollector.Enabled = false },
-			state:   api.AuditLogStateError,
-			message: "log collector is required: set spec.logcollector.enabled to true",
-		},
-		{
-			name:    "log collector nil",
-			mutate:  func(cr *api.PerconaXtraDBCluster) { cr.Spec.LogCollector = nil },
-			state:   api.AuditLogStateError,
-			message: "log collector is required: set spec.logcollector.enabled to true",
-		},
-		{
 			name: "replica cluster",
 			mutate: func(cr *api.PerconaXtraDBCluster) {
 				cr.Spec.PXC.ReplicationChannels = []api.ReplicationChannel{{Name: "ch1", IsSource: false}}
@@ -572,73 +560,71 @@ func TestReconcileAuditLog_DisableRemovesAndClearsFlag(t *testing.T) {
 	assert.Empty(t, cr.Status.AuditLog.Rules)
 }
 
-func TestReconcileAuditLog_LogCollectorSwitchedOffRunsRemoval(t *testing.T) {
-	cr := auditCR()
-	fa, wanted := enabledFakeAudit(t, cr)
-	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now())
-	cr.Spec.LogCollector.Enabled = false
-	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
-
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
-
-	assert.Empty(t, fa.rules)
-	value, _ := flagValue(t, r.client, cr)
-	assert.Equal(t, "false", value)
-	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
-	assert.Equal(t, "log collector is required: set spec.logcollector.enabled to true", cr.Status.AuditLog.Message)
-	assert.Empty(t, cr.Status.AuditLog.Rules)
-}
-
-func TestReconcileAuditLog_LogCollectorSwitchedOffRemovesRulesMissingFromTheStatus(t *testing.T) {
+func TestReconcileAuditLog_EnablesWithAndWithoutTheLogCollector(t *testing.T) {
+	const notCollected = "log collector is disabled: audit records are not collected and are only in the audit files on each pod"
 	tests := []struct {
-		name   string
-		status *api.AuditLogStatus
+		name    string
+		mutate  func(cr *api.PerconaXtraDBCluster)
+		message string
 	}{
 		{
-			name: "no status was written",
+			name:   "log collector on",
+			mutate: func(*api.PerconaXtraDBCluster) {},
 		},
 		{
-			name:   "the first enable stopped after the rules were written",
-			status: &api.AuditLogStatus{State: api.AuditLogStateEnabling, Message: "read audit rules: connection lost", Size: 3},
+			name:    "log collector off",
+			mutate:  func(cr *api.PerconaXtraDBCluster) { cr.Spec.LogCollector.Enabled = false },
+			message: notCollected,
+		},
+		{
+			name:    "log collector nil",
+			mutate:  func(cr *api.PerconaXtraDBCluster) { cr.Spec.LogCollector = nil },
+			message: notCollected,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cr := auditCR()
-			fa, _ := enabledFakeAudit(t, cr)
-			cr.Status.AuditLog = tt.status
-			cr.Spec.LogCollector.Enabled = false
-			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+			tt.mutate(cr)
+			fa := newFakeAuditCluster()
+			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
 			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
 
-			assert.Empty(t, fa.rules)
-			assert.NotContains(t, fa.filters, audit.DefaultFilterName)
+			st := cr.Status.AuditLog
+			require.NotNil(t, st)
+			assert.Equal(t, api.AuditLogStateEnabled, st.State)
+			assert.EqualValues(t, 3, st.Ready)
+			assert.Equal(t, tt.message, st.Message)
+			assert.Equal(t, map[string]string{"%": audit.DefaultFilterName}, fa.rules)
+			assert.Equal(t, 3, fa.count(":rotate"))
 			value, _ := flagValue(t, r.client, cr)
-			assert.Equal(t, "false", value)
-			require.NotNil(t, cr.Status.AuditLog)
-			assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
-			assert.Equal(t, "log collector is required: set spec.logcollector.enabled to true", cr.Status.AuditLog.Message)
-
-			connects := fa.connects
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
-			assert.Equal(t, connects, fa.connects)
+			assert.Equal(t, "true", value)
 		})
 	}
 }
 
-func TestReconcileAuditLog_FailedRemovalWithTheLogCollectorOffIsInTheStatus(t *testing.T) {
+func TestReconcileAuditLog_LogCollectorSwitchedOffKeepsTheRules(t *testing.T) {
 	cr := auditCR()
 	fa, wanted := enabledFakeAudit(t, cr)
-	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now())
+	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 	cr.Spec.LogCollector.Enabled = false
-	fa.unreachable[cr.Name+"-pxc-2"] = true
-	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+	pods := auditPods(cr, 3)
+	for _, p := range pods {
+		p.(*corev1.Pod).Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(auditPodStart.Add(time.Hour))
+	}
+	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, pods...)...)
 
-	require.Error(t, r.reconcileAuditLog(context.Background(), cr))
-	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
-	assert.Contains(t, cr.Status.AuditLog.Message, cr.Name+"-pxc-2")
-	assert.EqualValues(t, 0, cr.Status.AuditLog.Ready)
+	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+
+	assert.Equal(t, map[string]string{"%": audit.DefaultFilterName}, fa.rules)
+	assert.Contains(t, fa.filters, audit.DefaultFilterName)
+	assert.Empty(t, fa.log)
+	value, _ := flagValue(t, r.client, cr)
+	assert.Equal(t, "true", value)
+	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
+	assert.EqualValues(t, 3, cr.Status.AuditLog.Ready)
+	assert.Equal(t, "log collector is disabled: audit records are not collected and are only in the audit files on each pod", cr.Status.AuditLog.Message)
 }
 
 func TestReconcileAuditLog_WaitsWhileARestoreRuns(t *testing.T) {
@@ -1539,10 +1525,9 @@ func TestReconcileAuditLog_ReplicaClusterIsNotWritten(t *testing.T) {
 		assert.Empty(t, fa.log)
 	})
 
-	t.Run("field on, log collector off, rules in the status", func(t *testing.T) {
+	t.Run("field on, rules in the status", func(t *testing.T) {
 		cr := auditCR()
 		cr.Spec.PXC.ReplicationChannels = []api.ReplicationChannel{{Name: "from_source"}}
-		cr.Spec.LogCollector.Enabled = false
 		fa, wanted := enabledFakeAudit(t, cr)
 		cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 		r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)

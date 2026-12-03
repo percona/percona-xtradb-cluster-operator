@@ -224,23 +224,24 @@ dup_ids=$(cat "$tmp_dir/logs-reenable-$victim-old.json" "$tmp_dir/logs-reenable-
 	| grep -o '<RECORD_ID>[^<]*</RECORD_ID>' | sort | uniq -d | wc -l | tr -d ' ')
 expect_eq "$dup_ids" "0" "$victim: audit record ids shipped twice"
 
-desc 'audit without the log collector is refused'
+desc 'audit without the log collector'
 kubectl_bin apply -f "$conf_dir/client.yml"
 apply_config "$test_dir/conf/audit-log-no-collector.yml"
 wait_for_running "audit-log-nolc-pxc" 1
-wait_audit_state audit-log-nolc error
+wait_audit_state audit-log-nolc enabled 1
 kubectl_bin get pxc audit-log-nolc -o jsonpath='{.status.auditLog}' >"$tmp_dir/status-nolc.json"
-grep -q 'log collector is required' "$tmp_dir/status-nolc.json" || {
-	echo "error message does not name the log collector: $(cat "$tmp_dir/status-nolc.json")"
+grep -q 'log collector is disabled' "$tmp_dir/status-nolc.json" || {
+	echo "status message does not name the log collector: $(cat "$tmp_dir/status-nolc.json")"
 	exit 1
 }
-wait_pod audit-log-nolc-pxc-0
-nolc_rows=""
-for _ in $(seq 1 12); do
-	nolc_rows=$(audit_operator_rows audit-log-nolc-pxc-0) && [[ -n $nolc_rows ]] && break
-	sleep 5
-done
-expect_eq "$nolc_rows" "0" "operator rows without the log collector"
+nolc_marker="audit_nolc_$RANDOM"
+audit_sql audit-log-nolc-pxc-0 "CREATE DATABASE IF NOT EXISTS auditdb"
+audit_sql audit-log-nolc-pxc-0 "CREATE TABLE auditdb.$nolc_marker (id int primary key)"
+sleep 10
+[[ $(audit_on_disk audit-log-nolc-pxc-0 "$nolc_marker") -gt 0 ]] || {
+	echo "audit-log-nolc-pxc-0: $nolc_marker is not recorded on disk"
+	exit 1
+}
 
 echo "evidence: $tmp_dir"
 destroy "$namespace"

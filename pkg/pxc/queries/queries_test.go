@@ -28,28 +28,31 @@ func TestGlobalVariableRejectsInvalidNames(t *testing.T) {
 	}
 }
 
-func TestSQLLiteral(t *testing.T) {
+func TestSetGlobalQuery(t *testing.T) {
 	tests := map[string]struct {
-		value string
-		want  string
+		value     string
+		wantQuery string
+		wantArgs  []any
 	}{
-		"integer":         {value: "134217728", want: "134217728"},
-		"negative float":  {value: "-0.5", want: "-0.5"},
-		"on":              {value: "ON", want: "ON"},
-		"off":             {value: "OFF", want: "OFF"},
-		"string":          {value: "O_DIRECT", want: "'O_DIRECT'"},
-		"lower case on":   {value: "on", want: "'on'"},
-		"not a number":    {value: "NaN", want: "'NaN'"},
-		"exponent":        {value: "1e5", want: "'1e5'"},
-		"quote escaped":   {value: "it's", want: "'it''s'"},
-		"backslash":       {value: `a\b`, want: `'a\\b'`},
-		"injection":       {value: "1; DROP DATABASE mysql", want: "'1; DROP DATABASE mysql'"},
-		"provider string": {value: "gcache.size=1G;gcs.fc_limit=16", want: "'gcache.size=1G;gcs.fc_limit=16'"},
+		"integer":         {value: "134217728", wantQuery: "SET GLOBAL v = 134217728"},
+		"negative float":  {value: "-0.5", wantQuery: "SET GLOBAL v = -0.5"},
+		"on":              {value: "ON", wantQuery: "SET GLOBAL v = ON"},
+		"off":             {value: "OFF", wantQuery: "SET GLOBAL v = OFF"},
+		"string":          {value: "O_DIRECT", wantQuery: "SET GLOBAL v = ?", wantArgs: []any{"O_DIRECT"}},
+		"lower case on":   {value: "on", wantQuery: "SET GLOBAL v = ?", wantArgs: []any{"on"}},
+		"not a number":    {value: "NaN", wantQuery: "SET GLOBAL v = ?", wantArgs: []any{"NaN"}},
+		"exponent":        {value: "1e5", wantQuery: "SET GLOBAL v = ?", wantArgs: []any{"1e5"}},
+		"quote":           {value: "it's", wantQuery: "SET GLOBAL v = ?", wantArgs: []any{"it's"}},
+		"backslash":       {value: `a\b`, wantQuery: "SET GLOBAL v = ?", wantArgs: []any{`a\b`}},
+		"injection":       {value: "1; DROP DATABASE mysql", wantQuery: "SET GLOBAL v = ?", wantArgs: []any{"1; DROP DATABASE mysql"}},
+		"provider string": {value: "gcache.size=1G;gcs.fc_limit=16", wantQuery: "SET GLOBAL v = ?", wantArgs: []any{"gcache.size=1G;gcs.fc_limit=16"}},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, sqlLiteral(tc.value))
+			query, args := setGlobalQuery("v", tc.value)
+			assert.Equal(t, tc.wantQuery, query)
+			assert.Equal(t, tc.wantArgs, args)
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	k8sretry "k8s.io/client-go/util/retry"
@@ -166,17 +167,21 @@ func (r *ReconcilePerconaXtraDBCluster) calculateAutoConfigParams(ctx context.Co
 		return &autoConfigParams{content: content}, nil
 	}
 
-	if err := config.CheckVersionMatches(cr.Spec.PXC.AutoConfig.Version, cr.Status.PXC.Version); err != nil {
-		return nil, err
-	}
-
 	userConf, err := r.userMySQLConfig(ctx, cr)
 	if err != nil {
 		return nil, errors.Wrap(err, "get user configuration")
 	}
-	user, err := config.ParseMySQLd(userConf...)
-	if err != nil {
-		return nil, errors.Wrap(err, "parse user configuration")
+
+	memory := k8s.LimitOrRequest(res, corev1.ResourceMemory)
+	if strings.TrimSpace(strings.Join(userConf, "")) != "" {
+		if memory == nil {
+			return nil, nil
+		}
+		return autotuneFallback(cr, memory, "a user configuration is set")
+	}
+
+	if err := config.CheckVersionMatches(cr.Spec.PXC.AutoConfig.Version, cr.Status.PXC.Version); err != nil {
+		return nil, err
 	}
 
 	storage, err := r.dataVolumeCapacity(ctx, cr)
@@ -184,14 +189,12 @@ func (r *ReconcilePerconaXtraDBCluster) calculateAutoConfigParams(ctx context.Co
 		return nil, errors.Wrap(err, "get data volume capacity")
 	}
 
-	memory := k8s.LimitOrRequest(res, corev1.ResourceMemory)
 	calculated, err := config.AutoConfigParams(config.AutoConfigRequest{
 		Version:  cr.Spec.PXC.AutoConfig.Version,
 		CPU:      k8s.LimitOrRequest(res, corev1.ResourceCPU),
 		Memory:   memory,
 		Storage:  storage,
 		LoadType: cr.Spec.PXC.AutoConfig.LoadType,
-		User:     user,
 	})
 	if errors.Is(err, config.ErrInsufficientStorage) {
 		return nil, err
@@ -200,14 +203,18 @@ func (r *ReconcilePerconaXtraDBCluster) calculateAutoConfigParams(ctx context.Co
 		if memory == nil {
 			return nil, err
 		}
-		content, tuneErr := config.AutoTuneParams(cr, memory)
-		if tuneErr != nil {
-			return nil, errors.Wrap(tuneErr, "autotune")
-		}
-		return &autoConfigParams{content: content, fallbackReason: err.Error()}, nil
+		return autotuneFallback(cr, memory, err.Error())
 	}
 
 	return &autoConfigParams{content: calculated.String()}, nil
+}
+
+func autotuneFallback(cr *api.PerconaXtraDBCluster, memory *resource.Quantity, reason string) (*autoConfigParams, error) {
+	content, err := config.AutoTuneParams(cr, memory)
+	if err != nil {
+		return nil, errors.Wrap(err, "autotune")
+	}
+	return &autoConfigParams{content: content, fallbackReason: reason}, nil
 }
 
 func (r *ReconcilePerconaXtraDBCluster) userMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) ([]string, error) {

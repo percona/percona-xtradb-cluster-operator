@@ -29,17 +29,6 @@ func validatePVCName(pvc corev1.PersistentVolumeClaim, sts *appsv1.StatefulSet) 
 	return strings.HasPrefix(pvc.Name, "datadir-"+sts.Name)
 }
 
-func (r *ReconcilePerconaXtraDBCluster) deleteStatefulSetForVolumeTemplate(ctx context.Context, cr *pxcv1.PerconaXtraDBCluster, sts *appsv1.StatefulSet) error {
-	if err := r.stashAppliedMySQLConfig(ctx, cr, sts); err != nil {
-		return errors.Wrapf(err, "stash applied mysql config of statefulset/%s", sts.Name)
-	}
-
-	if err := r.client.Delete(ctx, sts, client.PropagationPolicy("Orphan")); client.IgnoreNotFound(err) != nil {
-		return errors.Wrapf(err, "delete statefulset/%s", sts.Name)
-	}
-	return nil
-}
-
 func (r *ReconcilePerconaXtraDBCluster) dataVolumeCapacity(ctx context.Context, cr *pxcv1.PerconaXtraDBCluster) (int64, error) {
 	vs := cr.Spec.PXC.VolumeSpec
 	if vs == nil || vs.PersistentVolumeClaim == nil {
@@ -68,8 +57,11 @@ func (r *ReconcilePerconaXtraDBCluster) dataVolumeCapacity(ctx context.Context, 
 			smallest = size
 		}
 	}
+	if smallest > 0 {
+		return smallest, nil
+	}
 	requested := vs.PersistentVolumeClaim.Resources.Requests[corev1.ResourceStorage]
-	return max(smallest, requested.Value()), nil
+	return requested.Value(), nil
 }
 
 func (r *ReconcilePerconaXtraDBCluster) reconcilePersistentVolumes(ctx context.Context, cr *pxcv1.PerconaXtraDBCluster) (bool, error) {
@@ -270,8 +262,10 @@ func (r *ReconcilePerconaXtraDBCluster) reconcilePersistentVolumes(ctx context.C
 			}
 
 			log.Info("PVC resize completed")
-			if err := r.deleteStatefulSetForVolumeTemplate(ctx, cr, sts); err != nil {
-				return false, err
+			if err := r.client.Delete(ctx, sts, client.PropagationPolicy("Orphan")); err != nil {
+				if !k8serrors.IsNotFound(err) {
+					return false, errors.Wrapf(err, "delete statefulset/%s", sts.Name)
+				}
 			}
 
 			return true, nil
@@ -287,8 +281,10 @@ func (r *ReconcilePerconaXtraDBCluster) reconcilePersistentVolumes(ctx context.C
 			}
 
 			log.Info("Deleting statefulset to reconcile volume claim template", "configured", configured.String(), "requested", requested.String(), "actual", actual.String())
-			if err := r.deleteStatefulSetForVolumeTemplate(ctx, cr, sts); err != nil {
-				return false, err
+			if err := r.client.Delete(ctx, sts, client.PropagationPolicy("Orphan")); err != nil {
+				if !k8serrors.IsNotFound(err) {
+					return false, errors.Wrapf(err, "delete statefulset/%s", sts.Name)
+				}
 			}
 			return true, nil
 		}
@@ -304,8 +300,10 @@ func (r *ReconcilePerconaXtraDBCluster) reconcilePersistentVolumes(ctx context.C
 	if requested.Cmp(actual) == 0 {
 		if configured.Cmp(requested) != 0 {
 			log.Info("Deleting statefulset to reconcile volume claim template", "configured", configured.String(), "requested", requested.String())
-			if err := r.deleteStatefulSetForVolumeTemplate(ctx, cr, sts); err != nil {
-				return false, err
+			if err := r.client.Delete(ctx, sts, client.PropagationPolicy("Orphan")); err != nil {
+				if !k8serrors.IsNotFound(err) {
+					return false, errors.Wrapf(err, "delete statefulset/%s", sts.Name)
+				}
 			}
 			return true, nil
 		}

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"maps"
 	"strconv"
 
 	v "github.com/hashicorp/go-version"
@@ -25,7 +24,6 @@ type AutoConfigRequest struct {
 	Memory   *resource.Quantity
 	Storage  int64
 	LoadType api.AutoConfigLoadType
-	User     MySQLdConfig
 }
 
 func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
@@ -46,20 +44,12 @@ func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
 		return nil, err
 	}
 
-	params := make(MySQLdConfig)
+	params := make(MySQLdConfig, len(calculated))
 	for name, value := range calculated {
-		name = NormalizeOptionName(name)
-		if req.User.HasVariable(name) {
-			continue
-		}
-		params[name] = value
+		params[NormalizeOptionName(name)] = value
 	}
 
-	effective := maps.Clone(params)
-	for name, value := range req.User {
-		effective[VariableName(name)] = value
-	}
-	if err := checkPreallocatedFits(req.Storage, effective); err != nil {
+	if err := checkPreallocatedFits(req.Storage, params); err != nil {
 		return nil, err
 	}
 

@@ -39,22 +39,22 @@ func ParseMySQLd(parts ...string) (MySQLdConfig, error) {
 			return nil, errors.Wrap(err, "load configuration")
 		}
 
-		for _, k := range f.Section("mysqld").Keys() {
-			if strings.HasPrefix(k.Name(), "!") {
-				continue
-			}
-			name := NormalizeOptionName(k.Name())
-			delete(result, "loose_"+VariableName(name))
-			delete(result, VariableName(name))
-			result[name] = optionValue(k.Value())
-		}
-
 		for _, section := range f.Sections() {
-			if section.Name() == "mysqld" || !serverGroup(section.Name()) {
-				continue
-			}
-			for _, k := range section.Keys() {
-				other[section.Name()+"/"+NormalizeOptionName(k.Name())] = optionValue(k.Value())
+			switch {
+			case section.Name() == "mysqld" || section.Name() == "server":
+				for _, k := range section.Keys() {
+					if strings.HasPrefix(k.Name(), "!") {
+						continue
+					}
+					name := NormalizeOptionName(k.Name())
+					delete(result, "loose_"+VariableName(name))
+					delete(result, VariableName(name))
+					result[name] = optionValue(k.Value())
+				}
+			case serverGroup(section.Name()):
+				for _, k := range section.Keys() {
+					other[section.Name()+"/"+NormalizeOptionName(k.Name())] = optionValue(k.Value())
+				}
 			}
 		}
 	}
@@ -71,7 +71,7 @@ func ParseMySQLd(parts ...string) (MySQLdConfig, error) {
 
 func serverGroup(name string) bool {
 	switch name {
-	case "server", "sst", "galera":
+	case "sst", "galera":
 		return true
 	}
 	return strings.HasPrefix(name, "mysqld") || strings.HasPrefix(name, "xtrabackup")
@@ -79,16 +79,53 @@ func serverGroup(name string) bool {
 
 // as mysqld: ';' is part of the value, '#' starts a comment outside quotes
 func optionValue(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw != "" && (raw[0] == '"' || raw[0] == '\'') {
-		if end := strings.IndexByte(raw[1:], raw[0]); end >= 0 {
-			return raw[1 : end+1]
+	raw = strings.TrimSpace(stripComment(raw))
+	if len(raw) > 1 && (raw[0] == '"' || raw[0] == '\'') && raw[len(raw)-1] == raw[0] {
+		raw = raw[1 : len(raw)-1]
+	}
+	return unescapeOption(raw)
+}
+
+func stripComment(raw string) string {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case (c == '"' || c == '\'') && !escaped:
+			if quote == 0 {
+				quote = c
+			} else if quote == c {
+				quote = 0
+			}
+		case c == '#' && quote == 0:
+			return raw[:i]
 		}
+		escaped = quote != 0 && c == '\\' && !escaped
 	}
-	if i := strings.IndexByte(raw, '#'); i >= 0 {
-		raw = raw[:i]
+	return raw
+}
+
+var optionEscapes = map[byte]byte{'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 's': ' ', '"': '"', '\'': '\'', '\\': '\\'}
+
+func unescapeOption(value string) string {
+	if !strings.Contains(value, `\`) {
+		return value
 	}
-	return strings.TrimSpace(raw)
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i < len(value)-1 {
+			i++
+			if c, ok := optionEscapes[value[i]]; ok {
+				b.WriteByte(c)
+				continue
+			}
+			b.WriteByte('\\')
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
 }
 
 func ParseMySQLdJSON(data string) (MySQLdConfig, error) {
@@ -105,13 +142,6 @@ func (c MySQLdConfig) JSON() (string, error) {
 		return "", errors.Wrap(err, "marshal configuration")
 	}
 	return string(data), nil
-}
-
-func (c MySQLdConfig) HasVariable(name string) bool {
-	name = VariableName(NormalizeOptionName(name))
-	_, ok := c[name]
-	_, looseOK := c["loose_"+name]
-	return ok || looseOK
 }
 
 func (c MySQLdConfig) Diff(prev MySQLdConfig) (changed, removed []string) {

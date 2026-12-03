@@ -130,7 +130,7 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		currentSet := sfs.StatefulSet()
 		var reader client.Reader = r.client
 		if isPXC(sfs) {
-			// the cache can miss the record syncMySQLConfig patched
+			// the cache can miss the restart syncMySQLConfig patched
 			reader = r.apiReader
 		}
 		if err := reader.Get(ctx, client.ObjectKeyFromObject(currentSet), currentSet); client.IgnoreNotFound(err) != nil {
@@ -163,8 +163,6 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 
 		sts.Spec.Template.Annotations = annotations
 		sts.Spec.Template.Labels = labels
-
-		keepAppliedMySQLConfig(currentSet, sts)
 
 		if err := k8s.SetControllerReference(cr, sts, r.scheme); err != nil {
 			return errors.Wrap(err, "set controller reference")

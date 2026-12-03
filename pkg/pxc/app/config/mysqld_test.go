@@ -45,11 +45,32 @@ func TestParseMySQLd(t *testing.T) {
 			want:  MySQLdConfig{"wsrep_provider_options": "gcache.size=1G; # kept", "init_connect": "SET a=1;"},
 		},
 		"other option groups": {
-			parts: []string{"[mysqld]\nmax_connections=100\n[sst]\nxbstream-opts=--decompress\n[server]\nsync_binlog=1\n[client]\nuser=root"},
+			parts: []string{"[mysqld]\nmax_connections=100\n[sst]\nxbstream-opts=--decompress\n[mysqld-8.4]\nsync_binlog=1\n[client]\nuser=root"},
 			want: MySQLdConfig{
 				"max_connections": "100",
-				OtherGroupsKey:    `{"server/sync_binlog":"1","sst/xbstream_opts":"--decompress"}`,
+				OtherGroupsKey:    `{"mysqld-8.4/sync_binlog":"1","sst/xbstream_opts":"--decompress"}`,
 			},
+		},
+		"server group is read as mysqld": {
+			parts: []string{"[mysqld]\nmax_connections=100\n[server]\ninnodb_buffer_pool_size=128M"},
+			want:  MySQLdConfig{"max_connections": "100", "innodb_buffer_pool_size": "128M"},
+		},
+		"later server group wins over mysqld": {
+			parts: []string{"[mysqld]\nmax_connections=100", "[server]\nmax-connections=200"},
+			want:  MySQLdConfig{"max_connections": "200"},
+		},
+		// expected values are what my_print_defaults prints for the same lines
+		"escaped quotes inside quotes": {
+			parts: []string{`init_connect="SET @msg=\"hello\""`},
+			want:  MySQLdConfig{"init_connect": `SET @msg="hello"`},
+		},
+		"escape sequences": {
+			parts: []string{"sql_a=a\\\\b\nsql_b=\"x\\by\"\nsql_c=a\\sb\nsql_d=a\\qb"},
+			want:  MySQLdConfig{"sql_a": `a\b`, "sql_b": "x\by", "sql_c": "a b", "sql_d": `a\qb`},
+		},
+		"escaped quote keeps the hash quoted": {
+			parts: []string{`init_connect='it\'s # kept' # dropped`},
+			want:  MySQLdConfig{"init_connect": "it's # kept"},
 		},
 		"later part wins": {
 			parts: []string{"[mysqld]\nmax_connections=100\nsync_binlog=1", "[mysqld]\nmax_connections=200"},
@@ -108,27 +129,6 @@ func TestMySQLdConfigJSON(t *testing.T) {
 func TestMySQLdConfigString(t *testing.T) {
 	assert.Equal(t, "\na=1\nb=2", MySQLdConfig{"b": "2", "a": "1"}.String())
 	assert.Empty(t, MySQLdConfig{}.String())
-}
-
-func TestMySQLdConfigHasVariable(t *testing.T) {
-	conf := MySQLdConfig{"max_connections": "100", "loose_sync_binlog": "1"}
-
-	tests := map[string]struct {
-		name string
-		want bool
-	}{
-		"plain":                   {name: "max_connections", want: true},
-		"hyphenated":              {name: "max-connections", want: true},
-		"loose spelling of plain": {name: "loose_max_connections", want: true},
-		"plain spelling of loose": {name: "sync_binlog", want: true},
-		"missing":                 {name: "thread_cache_size"},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, conf.HasVariable(tc.name))
-		})
-	}
 }
 
 func TestMySQLdConfigDiff(t *testing.T) {

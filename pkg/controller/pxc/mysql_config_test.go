@@ -275,7 +275,7 @@ func TestPodsRunCurrentConfig(t *testing.T) {
 			if tc.autoConfig {
 				cr.Spec.PXC.AutoConfig.Enabled = new(true)
 			}
-			sts := newMySQLConfigSts(cr, nil)
+			sts := newMySQLConfigSts(cr)
 			sts.Spec.Template.Annotations = tc.annotations
 			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, sts)
 
@@ -303,6 +303,7 @@ func TestReconcileMySQLConfigReportsFailures(t *testing.T) {
 		},
 		"held configuration is not reported again": {
 			modify: func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Configuration = ""
 				cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), Version: "8.4.7"}
 				cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
 				cr.Status.PXC.Version = "8.0.46-37.1"
@@ -314,7 +315,7 @@ func TestReconcileMySQLConfigReportsFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cr := newMySQLConfigCR()
 			tc.modify(cr)
-			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, newMySQLConfigSts(cr, nil))
+			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, newMySQLConfigSts(cr))
 			recorder := record.NewFakeRecorder(10)
 			r.recorder = recorder
 
@@ -384,10 +385,11 @@ func TestWarnOnce(t *testing.T) {
 
 func TestMySQLConfigEventsOncePerChange(t *testing.T) {
 	cr := newMySQLConfigCR()
+	cr.Spec.PXC.Configuration = ""
 	cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
 	cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
 	cr.Status.PXC.Version = "8.0.46-37.1"
-	r := newConfigReconciler(t, cr, newMySQLConfigSts(cr, nil))
+	r := newConfigReconciler(t, cr, newMySQLConfigSts(cr))
 	recorder := record.NewFakeRecorder(10)
 	r.recorder = recorder
 
@@ -441,7 +443,7 @@ func TestSyncMySQLConfigChangeEvents(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			cr := newMySQLConfigCR()
-			r := newConfigReconciler(t, append([]client.Object{cr, newMySQLConfigSts(cr, tc.applied)}, newReadyPXCPods(cr, true)...)...)
+			r := newConfigReconciler(t, append([]client.Object{cr, newMySQLConfigSts(cr), appliedRecordOf(t, cr, tc.applied)}, newReadyPXCPods(cr, true)...)...)
 			recorder := record.NewFakeRecorder(10)
 			r.recorder = recorder
 
@@ -460,6 +462,7 @@ func TestSyncMySQLConfigChangeEvents(t *testing.T) {
 
 func TestAutoConfigParamsCachedPerReconcile(t *testing.T) {
 	cr := newMySQLConfigCR()
+	cr.Spec.PXC.Configuration = ""
 	cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
 	cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
 	cr.Spec.PXC.VolumeSpec = &api.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{
@@ -487,43 +490,6 @@ func TestAutoConfigParamsCachedPerReconcile(t *testing.T) {
 	_, err = r.autoConfigParams(t.Context(), cr)
 	require.NoError(t, err)
 	assert.Equal(t, 2, lists, "without the cache every call calculates")
-}
-
-func TestKeepAppliedMySQLConfig(t *testing.T) {
-	const record = `{"max_connections":"100"}`
-
-	tests := map[string]struct {
-		current map[string]string
-		desired map[string]string
-		want    map[string]string
-	}{
-		"record copied to a statefulset without annotations": {
-			current: map[string]string{lastAppliedMySQLConfigAnnotation: record},
-			want:    map[string]string{lastAppliedMySQLConfigAnnotation: record},
-		},
-		"record merged with the desired annotations": {
-			current: map[string]string{lastAppliedMySQLConfigAnnotation: record, "other": "current"},
-			desired: map[string]string{"other": "desired"},
-			want:    map[string]string{lastAppliedMySQLConfigAnnotation: record, "other": "desired"},
-		},
-		"no record leaves the desired annotations alone": {
-			current: map[string]string{"other": "current"},
-			desired: map[string]string{"other": "desired"},
-			want:    map[string]string{"other": "desired"},
-		},
-		"no current statefulset": {},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			current := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Annotations: tc.current}}
-			desired := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Annotations: tc.desired}}
-
-			keepAppliedMySQLConfig(current, desired)
-
-			assert.Equal(t, tc.want, desired.Annotations)
-		})
-	}
 }
 
 func TestRolloutInProgress(t *testing.T) {
@@ -575,18 +541,35 @@ func newMySQLConfigCR() *api.PerconaXtraDBCluster {
 	return cr
 }
 
-func newMySQLConfigSts(cr *api.PerconaXtraDBCluster, applied config.MySQLdConfig) *appsv1.StatefulSet {
+func newMySQLConfigSts(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
 	sts := statefulset.NewNode(cr).StatefulSet()
 	sts.Spec.Replicas = new(cr.Spec.PXC.Size)
 	sts.Status.UpdatedReplicas = cr.Spec.PXC.Size
-	if applied != nil {
-		data, err := applied.JSON()
-		if err != nil {
-			panic(err)
-		}
-		sts.Annotations = map[string]string{lastAppliedMySQLConfigAnnotation: data}
-	}
 	return sts
+}
+
+func newAppliedRecord(cr *api.PerconaXtraDBCluster, data string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: appliedMySQLConfigSecretName(cr), Namespace: cr.Namespace},
+		Data:       map[string][]byte{appliedMySQLConfigKey: []byte(data)},
+	}
+}
+
+func appliedRecordOf(t *testing.T, cr *api.PerconaXtraDBCluster, applied config.MySQLdConfig) *corev1.Secret {
+	t.Helper()
+	data, err := applied.JSON()
+	require.NoError(t, err)
+	return newAppliedRecord(cr, data)
+}
+
+func readAppliedRecord(t *testing.T, r *ReconcilePerconaXtraDBCluster, cr *api.PerconaXtraDBCluster) config.MySQLdConfig {
+	t.Helper()
+	applied, ok, err := r.appliedMySQLConfig(t.Context(), cr)
+	require.NoError(t, err)
+	if !ok {
+		return nil
+	}
+	return applied
 }
 
 func newReadyPXCPods(cr *api.PerconaXtraDBCluster, ready bool) []client.Object {
@@ -660,58 +643,55 @@ func failUpdate[T client.Object]() func(context.Context, client.WithWatch, clien
 	}
 }
 
-func failDelete[T client.Object]() func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
-	return func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-		if _, ok := obj.(T); ok {
+func TestSyncMySQLConfigClientErrors(t *testing.T) {
+	isRecord := func(name string) bool { return name == "cluster1-pxc-applied-config" }
+	failRecordGet := func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if isRecord(key.Name) {
 			return errAPI
 		}
-		return c.Delete(ctx, obj, opts...)
+		return c.Get(ctx, key, obj, opts...)
 	}
-}
-
-func TestSyncMySQLConfigClientErrors(t *testing.T) {
-	stashed, err := config.MySQLdConfig{"max_connections": "100"}.JSON()
-	require.NoError(t, err)
+	failRecordCreate := func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if isRecord(obj.GetName()) {
+			return errAPI
+		}
+		return c.Create(ctx, obj, opts...)
+	}
+	recorded := config.MySQLdConfig{"max_connections": "100"}
 
 	tests := map[string]struct {
-		cr         func() *api.PerconaXtraDBCluster
-		sts        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet
+		applied    config.MySQLdConfig
 		funcs      interceptor.Funcs
 		wantErrMsg string
 	}{
 		"get statefulset": {
-			cr:         newMySQLConfigCR,
-			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
 			funcs:      interceptor.Funcs{Get: failGet[*appsv1.StatefulSet]()},
 			wantErrMsg: "get statefulset",
 		},
 		"get custom configuration": {
-			cr:         newMySQLConfigCR,
-			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
 			funcs:      interceptor.Funcs{Get: failGet[*corev1.Secret]()},
 			wantErrMsg: "get mysql config",
 		},
-		"restore the stashed record": {
-			cr: func() *api.PerconaXtraDBCluster {
-				cr := newMySQLConfigCR()
-				cr.Annotations = map[string]string{lastAppliedMySQLConfigAnnotation: stashed}
-				return cr
-			},
-			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
-			funcs:      interceptor.Funcs{Patch: failPatch[*appsv1.StatefulSet]()},
-			wantErrMsg: "restore stashed mysql config",
+		"get the record": {
+			funcs:      interceptor.Funcs{Get: failRecordGet},
+			wantErrMsg: "get applied mysql config: get secret/cluster1-pxc-applied-config",
 		},
 		"record the first configuration": {
-			cr:         newMySQLConfigCR,
-			sts:        func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			funcs:      interceptor.Funcs{Create: failRecordCreate},
+			wantErrMsg: "write secret/cluster1-pxc-applied-config",
+		},
+		"update the record": {
+			applied:    recorded,
+			funcs:      interceptor.Funcs{Update: failUpdate[*corev1.Secret]()},
+			wantErrMsg: "write secret/cluster1-pxc-applied-config",
+		},
+		"restart for a removed option": {
+			applied:    config.MySQLdConfig{"max_connections": "200", "sync_binlog": "1"},
 			funcs:      interceptor.Funcs{Patch: failPatch[*appsv1.StatefulSet]()},
 			wantErrMsg: "patch statefulset/cluster1-pxc",
 		},
 		"list pods": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-			},
+			applied:    recorded,
 			funcs:      interceptor.Funcs{List: failList[*corev1.PodList]()},
 			wantErrMsg: "get ready pods",
 		},
@@ -719,8 +699,12 @@ func TestSyncMySQLConfigClientErrors(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			cr := tc.cr()
-			r := newConfigReconcilerWithFuncs(t, tc.funcs, cr, tc.sts(cr))
+			cr := newMySQLConfigCR()
+			objs := append([]client.Object{cr, newMySQLConfigSts(cr)}, newReadyPXCPods(cr, true)...)
+			if tc.applied != nil {
+				objs = append(objs, appliedRecordOf(t, cr, tc.applied))
+			}
+			r := newConfigReconcilerWithFuncs(t, tc.funcs, objs...)
 
 			err := r.syncMySQLConfig(t.Context(), cr, connectTo(&fakeGlobalVariables{}, nil))
 			require.ErrorIs(t, err, errAPI)
@@ -729,8 +713,32 @@ func TestSyncMySQLConfigClientErrors(t *testing.T) {
 	}
 }
 
+func TestSyncMySQLConfigMalformedRecord(t *testing.T) {
+	cr := newMySQLConfigCR()
+	r := newConfigReconciler(t, cr, newMySQLConfigSts(cr), newAppliedRecord(cr, "{"))
+
+	err := r.syncMySQLConfig(t.Context(), cr, connectTo(&fakeGlobalVariables{}, nil))
+	require.ErrorContains(t, err, "parse secret/cluster1-pxc-applied-config")
+}
+
+func TestWriteAppliedMySQLConfig(t *testing.T) {
+	cr := newMySQLConfigCR()
+	cr.UID = "cr-uid"
+	r := newConfigReconciler(t, cr)
+
+	require.NoError(t, r.writeAppliedMySQLConfig(t.Context(), cr, config.MySQLdConfig{"max_connections": "100"}))
+	require.NoError(t, r.writeAppliedMySQLConfig(t.Context(), cr, config.MySQLdConfig{"max_connections": "200"}))
+
+	secret := new(corev1.Secret)
+	require.NoError(t, r.client.Get(t.Context(), client.ObjectKey{Namespace: cr.Namespace, Name: appliedMySQLConfigSecretName(cr)}, secret))
+	assert.True(t, metav1.IsControlledBy(secret, cr))
+	assert.Equal(t, naming.LabelsCluster(cr), secret.Labels)
+	assert.Equal(t, config.MySQLdConfig{"max_connections": "200"}, readAppliedRecord(t, r, cr))
+}
+
 func TestAutoConfigParamsClientErrors(t *testing.T) {
 	enabled := func(cr *api.PerconaXtraDBCluster) {
+		cr.Spec.PXC.Configuration = ""
 		cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
 		cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}
 	}
@@ -800,10 +808,12 @@ func TestGetConfigHashComponentConfigError(t *testing.T) {
 
 func TestSyncMySQLConfig(t *testing.T) {
 	desired := config.MySQLdConfig{"max_connections": "200"}
+	stale := config.MySQLdConfig{"max_connections": "100"}
 
 	tests := map[string]struct {
 		cr          func() *api.PerconaXtraDBCluster
 		sts         func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet
+		applied     config.MySQLdConfig
 		podsReady   bool
 		db          *fakeGlobalVariables
 		wantApplied config.MySQLdConfig
@@ -817,7 +827,7 @@ func TestSyncMySQLConfig(t *testing.T) {
 				cr.Spec.CRVersion = "1.20.0"
 				return cr
 			},
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			sts: newMySQLConfigSts,
 		},
 		"paused": {
 			cr: func() *api.PerconaXtraDBCluster {
@@ -825,79 +835,97 @@ func TestSyncMySQLConfig(t *testing.T) {
 				cr.Spec.Pause = true
 				return cr
 			},
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			sts: newMySQLConfigSts,
+		},
+		"pvc resize in progress": {
+			cr: func() *api.PerconaXtraDBCluster {
+				cr := newMySQLConfigCR()
+				cr.Annotations = map[string]string{api.AnnotationPVCResizeInProgress: "2026-12-01T00:00:00Z"}
+				return cr
+			},
+			sts:         newMySQLConfigSts,
+			applied:     stale,
+			podsReady:   true,
+			db:          &fakeGlobalVariables{},
+			wantApplied: stale,
 		},
 		"no statefulset yet": {
 			cr: newMySQLConfigCR,
 		},
 		"first pass records the configuration pods start with": {
 			cr:          newMySQLConfigCR,
-			sts:         func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet { return newMySQLConfigSts(cr, nil) },
+			sts:         newMySQLConfigSts,
 			wantApplied: desired,
 		},
 		"nothing changed": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, desired)
-			},
+			cr:          newMySQLConfigCR,
+			sts:         newMySQLConfigSts,
+			applied:     desired,
 			podsReady:   true,
 			db:          &fakeGlobalVariables{},
 			wantApplied: desired,
 		},
 		"removed option restarts": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "200", "sync_binlog": "1"})
-			},
+			cr:          newMySQLConfigCR,
+			sts:         newMySQLConfigSts,
+			applied:     config.MySQLdConfig{"max_connections": "200", "sync_binlog": "1"},
 			wantApplied: desired,
 			wantRestart: true,
 		},
 		"first pass on an upgraded cluster that runs the configuration": {
 			cr: newMySQLConfigCR,
 			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				sts := newMySQLConfigSts(cr, nil)
+				sts := newMySQLConfigSts(cr)
 				sts.Spec.Template.Annotations = map[string]string{configHashAnnotation: fmt.Sprintf("%x", md5.Sum(nil))}
 				return sts
 			},
 			wantApplied: desired,
 		},
-		"first pass on an upgraded cluster with a changed configuration": {
+		"first pass on an upgraded cluster with a changed configuration restarts": {
 			cr: newMySQLConfigCR,
 			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				sts := newMySQLConfigSts(cr, nil)
+				sts := newMySQLConfigSts(cr)
 				sts.Spec.Template.Annotations = map[string]string{configHashAnnotation: "stale"}
 				return sts
 			},
 			podsReady:   true,
 			db:          &fakeGlobalVariables{},
 			wantApplied: desired,
-			wantSet:     map[string]string{"max_connections": "200"},
+			wantRestart: true,
 		},
 		"restart again after returning to an earlier configuration": {
 			cr: newMySQLConfigCR,
 			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "200", "sort_buffer_size": "262144"})
+				sts := newMySQLConfigSts(cr)
 				sts.Spec.Template.Annotations = map[string]string{mysqlConfigRestartAnnotation: "2026-12-01T00:00:00Z"}
 				return sts
 			},
+			applied:     config.MySQLdConfig{"max_connections": "200", "sort_buffer_size": "262144"},
 			wantApplied: desired,
 			wantRestart: true,
 		},
 		"changed option is applied live": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-			},
+			cr:          newMySQLConfigCR,
+			sts:         newMySQLConfigSts,
+			applied:     stale,
+			podsReady:   true,
+			db:          &fakeGlobalVariables{},
+			wantApplied: desired,
+			wantSet:     map[string]string{"max_connections": "200"},
+		},
+		"pending option is set again": {
+			cr:          newMySQLConfigCR,
+			sts:         newMySQLConfigSts,
+			applied:     config.MySQLdConfig{"max_connections": pendingMySQLConfigValue},
 			podsReady:   true,
 			db:          &fakeGlobalVariables{},
 			wantApplied: desired,
 			wantSet:     map[string]string{"max_connections": "200"},
 		},
 		"changed option that needs a restart": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-			},
+			cr:        newMySQLConfigCR,
+			sts:       newMySQLConfigSts,
+			applied:   stale,
 			podsReady: true,
 			db: &fakeGlobalVariables{
 				setErrs: map[string]error{"max_connections": queries.ErrReadOnlyVariable},
@@ -909,21 +937,21 @@ func TestSyncMySQLConfig(t *testing.T) {
 		"changed option waits for the rollout": {
 			cr: newMySQLConfigCR,
 			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
+				sts := newMySQLConfigSts(cr)
 				sts.Status.UpdatedReplicas = 1
 				return sts
 			},
+			applied:     stale,
 			podsReady:   true,
 			db:          &fakeGlobalVariables{},
-			wantApplied: config.MySQLdConfig{"max_connections": "100"},
+			wantApplied: stale,
 		},
 		"changed option waits for ready pods": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-			},
+			cr:          newMySQLConfigCR,
+			sts:         newMySQLConfigSts,
+			applied:     stale,
 			db:          &fakeGlobalVariables{},
-			wantApplied: config.MySQLdConfig{"max_connections": "100"},
+			wantApplied: stale,
 		},
 		"changed option waits for a ready cluster": {
 			cr: func() *api.PerconaXtraDBCluster {
@@ -931,23 +959,24 @@ func TestSyncMySQLConfig(t *testing.T) {
 				cr.Status.PXC.Status = api.AppStateInit
 				return cr
 			},
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-			},
+			sts:         newMySQLConfigSts,
+			applied:     stale,
 			podsReady:   true,
 			db:          &fakeGlobalVariables{},
-			wantApplied: config.MySQLdConfig{"max_connections": "100"},
+			wantApplied: stale,
 		},
 		"statefulset being deleted": {
 			cr: newMySQLConfigCR,
 			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				sts := newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
+				sts := newMySQLConfigSts(cr)
 				sts.DeletionTimestamp = new(metav1.Now())
 				sts.Finalizers = []string{"percona.com/test"}
 				return sts
 			},
-			podsReady: true,
-			db:        &fakeGlobalVariables{},
+			applied:     stale,
+			podsReady:   true,
+			db:          &fakeGlobalVariables{},
+			wantApplied: stale,
 		},
 		"changed option waits while pods are added or removed": {
 			cr: func() *api.PerconaXtraDBCluster {
@@ -955,33 +984,22 @@ func TestSyncMySQLConfig(t *testing.T) {
 				cr.Spec.PXC.Size = 5
 				return cr
 			},
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-			},
+			sts:         newMySQLConfigSts,
+			applied:     stale,
 			podsReady:   true,
 			db:          &fakeGlobalVariables{},
-			wantApplied: config.MySQLdConfig{"max_connections": "100"},
+			wantApplied: stale,
 		},
-		"failed apply keeps the record": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				return newMySQLConfigSts(cr, config.MySQLdConfig{"max_connections": "100"})
-			},
+		"failed apply marks the options pending": {
+			cr:        newMySQLConfigCR,
+			sts:       newMySQLConfigSts,
+			applied:   stale,
 			podsReady: true,
 			db: &fakeGlobalVariables{
 				setErrs: map[string]error{"max_connections": errors.New("incorrect argument type")},
 			},
-			wantApplied: config.MySQLdConfig{"max_connections": "100"},
+			wantApplied: config.MySQLdConfig{"max_connections": pendingMySQLConfigValue},
 			wantErrMsg:  "set global variables",
-		},
-		"malformed record": {
-			cr: newMySQLConfigCR,
-			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
-				sts := newMySQLConfigSts(cr, nil)
-				sts.Annotations = map[string]string{lastAppliedMySQLConfigAnnotation: "{"}
-				return sts
-			},
-			wantErrMsg: "parse last applied mysql config",
 		},
 	}
 
@@ -991,6 +1009,9 @@ func TestSyncMySQLConfig(t *testing.T) {
 			objs := []client.Object{cr}
 			if tc.sts != nil {
 				objs = append(objs, tc.sts(cr))
+			}
+			if tc.applied != nil {
+				objs = append(objs, appliedRecordOf(t, cr, tc.applied))
 			}
 			objs = append(objs, newReadyPXCPods(cr, tc.podsReady)...)
 			r := newConfigReconciler(t, objs...)
@@ -1007,22 +1028,14 @@ func TestSyncMySQLConfig(t *testing.T) {
 				require.NoError(t, err)
 			}
 
+			assert.Equal(t, tc.wantApplied, readAppliedRecord(t, r, cr))
+
 			if tc.sts == nil {
 				return
 			}
 
 			sts := new(appsv1.StatefulSet)
 			require.NoError(t, r.client.Get(t.Context(), client.ObjectKeyFromObject(tc.sts(cr)), sts))
-
-			recorded := sts.Annotations[lastAppliedMySQLConfigAnnotation]
-			if tc.wantApplied == nil {
-				assert.Equal(t, tc.sts(cr).Annotations[lastAppliedMySQLConfigAnnotation], recorded)
-			} else {
-				applied, err := config.ParseMySQLdJSON(recorded)
-				require.NoError(t, err)
-				assert.Equal(t, tc.wantApplied, applied)
-			}
-
 			before := tc.sts(cr).Spec.Template.Annotations[mysqlConfigRestartAnnotation]
 			after := sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation]
 			assert.Equal(t, tc.wantRestart, after != before, "restart annotation %q -> %q", before, after)
@@ -1032,26 +1045,6 @@ func TestSyncMySQLConfig(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSyncMySQLConfigRestoresStash(t *testing.T) {
-	applied := config.MySQLdConfig{"max_connections": "100"}
-	data, err := applied.JSON()
-	require.NoError(t, err)
-
-	cr := newMySQLConfigCR()
-	cr.Annotations = map[string]string{lastAppliedMySQLConfigAnnotation: data}
-	sts := newMySQLConfigSts(cr, nil)
-	r := newConfigReconciler(t, append([]client.Object{cr, sts}, newReadyPXCPods(cr, true)...)...)
-
-	db := &fakeGlobalVariables{}
-	require.NoError(t, r.syncMySQLConfig(t.Context(), cr, connectTo(db, nil)))
-
-	assert.Equal(t, map[string]string{"max_connections": "200"}, db.set)
-
-	gotCR := new(api.PerconaXtraDBCluster)
-	require.NoError(t, r.client.Get(t.Context(), client.ObjectKeyFromObject(cr), gotCR))
-	assert.NotContains(t, gotCR.Annotations, lastAppliedMySQLConfigAnnotation)
 }
 
 func TestUserMySQLConfig(t *testing.T) {
@@ -1125,6 +1118,7 @@ func TestAutoConfigParams(t *testing.T) {
 		}
 	}
 	enable := func(cr *api.PerconaXtraDBCluster) {
+		cr.Spec.PXC.Configuration = ""
 		cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: "8.4.7"}
 	}
 
@@ -1161,11 +1155,10 @@ func TestAutoConfigParams(t *testing.T) {
 			check: func(t *testing.T, got *autoConfigParams) {
 				require.NotNil(t, got)
 				assert.Contains(t, got.content, "wsrep_provider_options=")
-				assert.NotContains(t, got.content, "max_connections=", "set in pxc.configuration")
 				assert.Empty(t, got.fallbackReason)
 			},
 		},
-		"autoconfig leaves options of the user secret": {
+		"user secret skips the calculation": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable},
 			objs: []client.Object{&corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: "cluster1-pxc", Namespace: "pxc"},
@@ -1173,8 +1166,41 @@ func TestAutoConfigParams(t *testing.T) {
 			}},
 			check: func(t *testing.T, got *autoConfigParams) {
 				require.NotNil(t, got)
+				assert.Contains(t, got.content, "innodb_buffer_pool_size")
 				assert.NotContains(t, got.content, "wsrep_provider_options=")
-				assert.Contains(t, got.content, "max_connections=", "pxc.configuration is not mounted")
+				assert.Equal(t, "a user configuration is set", got.fallbackReason)
+			},
+		},
+		"user configuration in the cr skips the calculation": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Configuration = "[mysqld]\nmax_connections=250"
+				cr.Status.PXC.Version = "8.0.46-37.1"
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				require.NotNil(t, got)
+				assert.NotContains(t, got.content, "wsrep_provider_options=")
+				assert.Equal(t, "a user configuration is set", got.fallbackReason, "a version mismatch does not matter")
+			},
+		},
+		"secret without cnf files is not a user configuration": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable},
+			objs: []client.Object{&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster1-pxc", Namespace: "pxc"},
+				Data:       map[string][]byte{"README": []byte("x")},
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				require.NotNil(t, got)
+				assert.Contains(t, got.content, "wsrep_provider_options=")
+				assert.Empty(t, got.fallbackReason)
+			},
+		},
+		"user configuration without memory has nothing to tune": {
+			modify: []func(cr *api.PerconaXtraDBCluster){enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Configuration = "[mysqld]\nmax_connections=250"
+				cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				assert.Nil(t, got)
 			},
 		},
 		"autoconfig falls back to autotune": {
@@ -1240,11 +1266,11 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.Empty(t, got.fallbackReason)
 			},
 		},
-		"autoconfig with malformed user configuration": {
+		"malformed user configuration fails the autotune fallback": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
 				cr.Spec.PXC.Configuration = "[mysqld"
 			}},
-			wantErrMsg: "parse user configuration",
+			wantErrMsg: "autotune",
 		},
 	}
 
@@ -1485,6 +1511,7 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 	enabled := func(version string) func(cr *api.PerconaXtraDBCluster) {
 		return func(cr *api.PerconaXtraDBCluster) {
 			cr.Spec.PXC.Resources = resources
+			cr.Spec.PXC.Configuration = ""
 			cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeSomeWrites, Version: version}
 		}
 	}

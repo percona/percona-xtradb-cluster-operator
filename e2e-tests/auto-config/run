@@ -30,7 +30,7 @@ auto_config_changed() {
 
 applied_value_is() {
 	local applied
-	applied=$(kubectl_bin get sts "${cluster}-pxc" -o jsonpath='{.metadata.annotations.percona\.com/last-applied-mysql-config}')
+	applied=$(kubectl_bin get secret "${cluster}-pxc-applied-config" -o jsonpath='{.data.applied\.json}' | base64 -d)
 	[[ -n ${applied} && "$(echo "${applied}" | jq -r --arg o "$1" '.[$o] // empty')" == "$2" ]]
 }
 
@@ -72,6 +72,10 @@ cluster_events() {
 		--field-selector "involvedObject.kind=PerconaXtraDBCluster,involvedObject.name=${cluster},reason=$1" -o name
 }
 
+wait_event() {
+	[[ -n "$(cluster_events "$1")" ]]
+}
+
 check_no_fallback() {
 	if [[ -n "$(cluster_events AutoConfigFallback)" ]]; then
 		kubectl_bin get events --field-selector "involvedObject.name=${cluster},reason=AutoConfigFallback"
@@ -106,23 +110,20 @@ write_data "${cluster}" 100500 "no-proxy"
 sleep 10
 compare_data "${cluster}" "select-1" "no-proxy"
 
-desc "user configuration overrides a calculated option without a restart"
-marker=$(pxc_restart_marker)
+desc "user configuration skips the calculation"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nmax_connections=250\n"}}}'
+retry 60 5 wait_event AutoConfigFallback
+retry 60 5 auto_config_is wsrep_provider_options ""
 retry 60 5 applied_value_is max_connections 250
-if auto_config_has max_connections; then
-	echo "max_connections is set by the user, ${auto_cm} must not have it"
-	exit 1
-fi
-sleep 30
-check_no_restart "${marker}"
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
 
-desc "removing the user configuration brings back the calculated option without a restart"
+desc "removing the user configuration brings back the calculation"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":""}}}'
-retry 60 5 auto_config_has max_connections
-check_applied max_connections
-sleep 30
-check_no_restart "${marker}"
+retry 60 5 auto_config_has wsrep_provider_options
+check_applied wsrep_provider_options max_connections
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
 
 desc "loadType change recalculates the options"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"loadType":"mostlyReads"}}}}'
@@ -130,10 +131,6 @@ retry 60 5 auto_config_is wsrep_sync_wait 0
 check_applied wsrep_sync_wait
 wait_pxc_rollout
 compare_data "${cluster}" "select-1" "no-proxy"
-
-wait_event() {
-	[[ -n "$(cluster_events "$1")" ]]
-}
 
 desc "autoConfig.version that does not match the server keeps the applied options"
 held_buffer_pool=$(auto_config_value innodb_buffer_pool_size)

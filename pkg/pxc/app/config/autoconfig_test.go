@@ -44,16 +44,6 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.Contains(t, got["wsrep_provider_options"], "gcache.size=")
 			},
 		},
-		"leaves options the user configured": {
-			modify: func(req *AutoConfigRequest) {
-				req.User = MySQLdConfig{"max_connections": "10", "loose_wsrep_provider_options": "pc.weight=10"}
-			},
-			check: func(t *testing.T, got MySQLdConfig) {
-				assert.NotContains(t, got, "max_connections")
-				assert.NotContains(t, got, "wsrep_provider_options")
-				assert.Contains(t, got, "innodb_buffer_pool_size")
-			},
-		},
 		"load type changes the result": {
 			modify: func(req *AutoConfigRequest) { req.LoadType = api.AutoConfigLoadTypeMostlyReads },
 			check: func(t *testing.T, got MySQLdConfig) {
@@ -65,20 +55,6 @@ func TestAutoConfigParams(t *testing.T) {
 			check: func(t *testing.T, got MySQLdConfig) {
 				assert.Contains(t, got, "innodb_redo_log_capacity")
 			},
-		},
-		"user gcache counts against the volume": {
-			modify: func(req *AutoConfigRequest) {
-				req.Storage = 100 << 30
-				req.User = MySQLdConfig{"wsrep_provider_options": "gcache.size=" + strconv.Itoa(30<<30)}
-			},
-			wantErr: ErrInsufficientStorage,
-		},
-		"user redo log counts against the volume": {
-			modify: func(req *AutoConfigRequest) {
-				req.Storage = 100 << 30
-				req.User = MySQLdConfig{"loose_innodb_redo_log_capacity": strconv.Itoa(30 << 30)}
-			},
-			wantErr: ErrInsufficientStorage,
 		},
 		"volume too small": {
 			modify:  func(req *AutoConfigRequest) { req.Storage = 1 << 30 },

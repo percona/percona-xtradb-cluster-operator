@@ -483,18 +483,17 @@ func (p *Database) SetGlobalVariable(name, value string) error {
 	if !variableNameRegex.MatchString(name) {
 		return errors.Wrapf(ErrInvalidVariableName, "%q", name)
 	}
-	_, err := p.db.Exec(fmt.Sprintf("SET GLOBAL %s = %s", name, sqlLiteral(value)))
+	query, args := setGlobalQuery(name, value)
+	_, err := p.db.Exec(query, args...)
 	return setVariableError(err)
 }
 
-func sqlLiteral(value string) string {
+// strings are bound so the driver escapes them for the server's sql_mode
+func setGlobalQuery(name, value string) (string, []any) {
 	if sqlNumberRegex.MatchString(value) || value == "ON" || value == "OFF" {
-		return value
+		return fmt.Sprintf("SET GLOBAL %s = %s", name, value), nil
 	}
-	// doubled quotes also hold under NO_BACKSLASH_ESCAPES
-	escaped := strings.ReplaceAll(value, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `'`, `''`)
-	return "'" + escaped + "'"
+	return fmt.Sprintf("SET GLOBAL %s = ?", name), []any{value}
 }
 
 func setVariableError(err error) error {

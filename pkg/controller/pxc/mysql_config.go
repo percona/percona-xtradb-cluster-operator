@@ -3,12 +3,16 @@ package pxc
 import (
 	"context"
 	stderrors "errors"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -20,12 +24,14 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/queries"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
-	"github.com/percona/percona-xtradb-cluster-operator/pkg/util"
 )
 
 const (
-	mysqlConfigRestartAnnotation     = "percona.com/mysql-config-restarted-at"
-	lastAppliedMySQLConfigAnnotation = "percona.com/last-applied-mysql-config"
+	mysqlConfigRestartAnnotation = "percona.com/mysql-config-restarted-at"
+	appliedMySQLConfigKey        = "applied.json"
+
+	// never equal to a desired value, so the option is set again
+	pendingMySQLConfigValue = "\x00pending"
 
 	liveConfigVersion = "1.21.0"
 )
@@ -68,14 +74,14 @@ func (r *ReconcilePerconaXtraDBCluster) clearWarnings(ctx context.Context, cr *a
 }
 
 func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, connect globalVariablesConnector) error {
-	if cr.CompareVersionWith(liveConfigVersion) < 0 || cr.Spec.Pause {
+	if cr.CompareVersionWith(liveConfigVersion) < 0 || cr.Spec.Pause || cr.PVCResizeInProgress() {
 		return nil
 	}
 
 	log := logf.FromContext(ctx)
 
 	sts := statefulset.NewNode(cr).StatefulSet()
-	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(sts), sts); err != nil {
+	if err := r.client.Get(ctx, client.ObjectKeyFromObject(sts), sts); err != nil {
 		return errors.Wrap(client.IgnoreNotFound(err), "get statefulset")
 	}
 	if !sts.DeletionTimestamp.IsZero() {
@@ -87,24 +93,20 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 		return errors.Wrap(err, "get mysql config")
 	}
 
-	if err := r.restoreStashedMySQLConfig(ctx, cr, sts); err != nil {
-		return errors.Wrap(err, "restore stashed mysql config")
+	applied, recorded, err := r.appliedMySQLConfig(ctx, cr)
+	if err != nil {
+		return errors.Wrap(err, "get applied mysql config")
 	}
-
-	applied := make(config.MySQLdConfig)
-	if recorded, ok := sts.Annotations[lastAppliedMySQLConfigAnnotation]; ok {
-		applied, err = config.ParseMySQLdJSON(recorded)
-		if err != nil {
-			return errors.Wrap(err, "parse last applied mysql config")
-		}
-	} else {
+	if !recorded {
 		current, err := r.podsRunCurrentConfig(ctx, cr, sts)
 		if err != nil {
 			return errors.Wrap(err, "check the configuration pods started with")
 		}
-		if current {
-			return r.patchMySQLConfigAnnotations(ctx, sts, desired, false)
+		if !current {
+			log.Info("mysqld configuration changed before the upgrade, restarting PXC pods")
+			r.recorder.Event(cr, corev1.EventTypeNormal, naming.EventMySQLConfigRestart, "restarting PXC pods, the configuration changed before the upgrade")
 		}
+		return r.recordMySQLConfig(ctx, cr, sts, desired, !current)
 	}
 
 	changed, removed := desired.Diff(applied)
@@ -115,7 +117,7 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 	if len(removed) > 0 {
 		log.Info("mysqld options removed, restarting PXC pods", "options", removed)
 		r.recorder.Eventf(cr, corev1.EventTypeNormal, naming.EventMySQLConfigRestart, "restarting PXC pods, options removed: %s", strings.Join(removed, ", "))
-		return r.patchMySQLConfigAnnotations(ctx, sts, desired, true)
+		return r.recordMySQLConfig(ctx, cr, sts, desired, true)
 	}
 
 	if rolloutInProgress(sts) {
@@ -132,7 +134,11 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 
 	restartNeeded, err := setGlobalVariables(ctx, pods, connect, desired, changed)
 	if err != nil {
-		return errors.Wrap(err, "set global variables")
+		pending := maps.Clone(applied)
+		for _, option := range changed {
+			pending[option] = pendingMySQLConfigValue
+		}
+		return errors.Wrap(stderrors.Join(err, r.writeAppliedMySQLConfig(ctx, cr, pending)), "set global variables")
 	}
 	if restartNeeded {
 		log.Info("mysqld options need a restart, restarting PXC pods", "options", changed)
@@ -142,7 +148,7 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 		r.recorder.Eventf(cr, corev1.EventTypeNormal, naming.EventMySQLConfigApplied, "applied without restart: %s", strings.Join(changed, ", "))
 	}
 
-	return r.patchMySQLConfigAnnotations(ctx, sts, desired, restartNeeded)
+	return r.recordMySQLConfig(ctx, cr, sts, desired, restartNeeded)
 }
 
 func (r *ReconcilePerconaXtraDBCluster) podsRunCurrentConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, sts *appsv1.StatefulSet) (bool, error) {
@@ -177,62 +183,72 @@ func (r *ReconcilePerconaXtraDBCluster) desiredMySQLConfig(ctx context.Context, 
 	return config.ParseMySQLd(parts...)
 }
 
-func (r *ReconcilePerconaXtraDBCluster) patchMySQLConfigAnnotations(
+func appliedMySQLConfigSecretName(cr *api.PerconaXtraDBCluster) string {
+	return cr.Name + "-pxc-applied-config"
+}
+
+func (r *ReconcilePerconaXtraDBCluster) appliedMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) (config.MySQLdConfig, bool, error) {
+	secret := new(corev1.Secret)
+	nn := types.NamespacedName{Namespace: cr.Namespace, Name: appliedMySQLConfigSecretName(cr)}
+	// a record the cache missed would restart PXC again for the same change
+	if err := r.apiReader.Get(ctx, nn, secret); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, errors.Wrapf(err, "get secret/%s", nn.Name)
+	}
+
+	applied, err := config.ParseMySQLdJSON(string(secret.Data[appliedMySQLConfigKey]))
+	if err != nil {
+		return nil, false, errors.Wrapf(err, "parse secret/%s", nn.Name)
+	}
+	return applied, true, nil
+}
+
+func (r *ReconcilePerconaXtraDBCluster) recordMySQLConfig(
 	ctx context.Context,
+	cr *api.PerconaXtraDBCluster,
 	sts *appsv1.StatefulSet,
 	conf config.MySQLdConfig,
 	restart bool,
 ) error {
+	// restart first: a failed write then repeats the restart instead of skipping it
+	if restart {
+		patch := client.MergeFrom(sts.DeepCopy())
+		if sts.Spec.Template.Annotations == nil {
+			sts.Spec.Template.Annotations = make(map[string]string)
+		}
+		sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+		if err := r.client.Patch(ctx, sts, patch); err != nil {
+			return errors.Wrapf(err, "patch statefulset/%s", sts.Name)
+		}
+	}
+	return r.writeAppliedMySQLConfig(ctx, cr, conf)
+}
+
+func (r *ReconcilePerconaXtraDBCluster) writeAppliedMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, conf config.MySQLdConfig) error {
 	data, err := conf.JSON()
 	if err != nil {
 		return err
 	}
 
-	patch := client.MergeFrom(sts.DeepCopy())
-	if sts.Annotations == nil {
-		sts.Annotations = make(map[string]string)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      appliedMySQLConfigSecretName(cr),
+			Namespace: cr.Namespace,
+			Labels:    naming.LabelsCluster(cr),
+		},
+		Data: map[string][]byte{appliedMySQLConfigKey: []byte(data)},
 	}
-	sts.Annotations[lastAppliedMySQLConfigAnnotation] = data
-
-	if restart {
-		if sts.Spec.Template.Annotations == nil {
-			sts.Spec.Template.Annotations = make(map[string]string)
-		}
-		sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
-	}
-
-	return errors.Wrapf(r.client.Patch(ctx, sts, patch), "patch statefulset/%s", sts.Name)
-}
-
-func (r *ReconcilePerconaXtraDBCluster) stashAppliedMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, sts *appsv1.StatefulSet) error {
-	applied, ok := sts.Annotations[lastAppliedMySQLConfigAnnotation]
-	if !ok {
-		return nil
-	}
-	return k8s.AnnotateObject(ctx, r.client, cr, map[string]string{lastAppliedMySQLConfigAnnotation: applied})
-}
-
-func (r *ReconcilePerconaXtraDBCluster) restoreStashedMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, sts *appsv1.StatefulSet) error {
-	stashed, ok := cr.Annotations[lastAppliedMySQLConfigAnnotation]
-	if !ok {
-		return nil
+	if err := k8s.SetControllerReference(cr, secret, r.scheme); err != nil {
+		return errors.Wrap(err, "set controller reference")
 	}
 
-	if _, onSts := sts.Annotations[lastAppliedMySQLConfigAnnotation]; !onSts {
-		if err := k8s.AnnotateObject(ctx, r.client, sts, map[string]string{lastAppliedMySQLConfigAnnotation: stashed}); err != nil {
-			return errors.Wrapf(err, "annotate statefulset/%s", sts.Name)
-		}
+	err = r.client.Create(ctx, secret)
+	if k8serrors.IsAlreadyExists(err) {
+		err = r.client.Update(ctx, secret)
 	}
-
-	return k8s.DeannotateObject(ctx, r.client, cr, lastAppliedMySQLConfigAnnotation)
-}
-
-func keepAppliedMySQLConfig(current, desired *appsv1.StatefulSet) {
-	applied, ok := current.Annotations[lastAppliedMySQLConfigAnnotation]
-	if !ok {
-		return
-	}
-	desired.Annotations = util.MergeMaps(desired.Annotations, map[string]string{lastAppliedMySQLConfigAnnotation: applied})
+	return errors.Wrapf(err, "write secret/%s", secret.Name)
 }
 
 func rolloutInProgress(sts *appsv1.StatefulSet) bool {

@@ -611,7 +611,6 @@ compare_kubectl() {
 			del(.. | select(has("volume.kubernetes.io/selected-node"))."volume.kubernetes.io/selected-node") |
 			del(.. | select(has("percona.com/last-config-hash"))."percona.com/last-config-hash") |
 			del(.. | select(has("percona.com/configuration-hash"))."percona.com/configuration-hash") |
-			del(.. | select(has("percona.com/last-applied-mysql-config"))."percona.com/last-applied-mysql-config") |
 			del(.. | select(has("percona.com/mysql-config-restarted-at"))."percona.com/mysql-config-restarted-at") |
 			del(.. | select(has("percona.com/logcollector-config-hash"))."percona.com/logcollector-config-hash") |
 			del(.. | select(has("percona.com/env-secret-config-hash"))."percona.com/env-secret-config-hash") |

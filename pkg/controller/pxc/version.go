@@ -264,24 +264,15 @@ func (r *ReconcilePerconaXtraDBCluster) getNewVersions(ctx context.Context, cr *
 	endpoint := apiv1.GetDefaultVersionServiceEndpoint()
 	log.V(1).Info("Use version service endpoint", "endpoint", endpoint)
 
-	isPMM3, err := r.isPMM3Configured(ctx, cr)
-	if err != nil {
-		return DepVersion{}, errors.Wrap(err, "get PMM3 config")
-	}
-
-	verOpts := versionOptions{
-		PMM3Enabled: isPMM3,
-	}
-
 	if telemetryEnabled() && (!versionUpgradeEnabled(cr) || cr.Spec.UpgradeOptions.VersionServiceEndpoint != apiv1.GetDefaultVersionServiceEndpoint()) {
-		_, err := vs.GetExactVersion(cr, endpoint, vm, verOpts)
+		_, err := vs.GetExactVersion(cr, endpoint, vm)
 		if err != nil {
 			log.Error(err, "failed to send telemetry to "+apiv1.GetDefaultVersionServiceEndpoint())
 		}
 		return DepVersion{}, nil
 	}
 
-	newVersion, err := vs.GetExactVersion(cr, cr.Spec.UpgradeOptions.VersionServiceEndpoint, vm, verOpts)
+	newVersion, err := vs.GetExactVersion(cr, cr.Spec.UpgradeOptions.VersionServiceEndpoint, vm)
 	if err != nil {
 		return DepVersion{}, errors.Wrap(err, "failed to check version")
 	}

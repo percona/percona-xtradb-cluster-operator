@@ -15,8 +15,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -2110,6 +2113,135 @@ var _ = Describe("CR validations", Ordered, func() {
 			It("should create the cluster", func() {
 				Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
 			})
+		})
+	})
+
+	Context("pxc autoConfig", Ordered, func() {
+		autoConfigCR := func(name string, res corev1.ResourceRequirements) *api.PerconaXtraDBCluster {
+			cr, err := readDefaultCR(name, ns)
+			Expect(err).NotTo(HaveOccurred())
+			cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(true), LoadType: api.AutoConfigLoadTypeHeavyWrites, Version: "8.4.7"}
+			cr.Spec.PXC.Resources = res
+			return cr
+		}
+
+		autoConfigCRWithIntResources := func(name, field string, cpu, memory int64) *unstructured.Unstructured {
+			cr := autoConfigCR(name, corev1.ResourceRequirements{})
+
+			// a typed CR always sends quantities as strings
+			obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(cr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(unstructured.SetNestedField(obj, cpu, "spec", "pxc", "resources", field, "cpu")).To(Succeed())
+			Expect(unstructured.SetNestedField(obj, memory, "spec", "pxc", "resources", field, "memory")).To(Succeed())
+			return &unstructured.Unstructured{Object: obj}
+		}
+
+		It("accepts cpu and memory from requests", func() {
+			cr := autoConfigCR("autoconfig-requests", corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
+		})
+
+		It("accepts cpu from limits and memory from requests", func() {
+			cr := autoConfigCR("autoconfig-mixed", corev1.ResourceRequirements{
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
+		})
+
+		It("accepts no resources while disabled", func() {
+			cr := autoConfigCR("autoconfig-disabled", corev1.ResourceRequirements{})
+			cr.Spec.PXC.AutoConfig.Enabled = new(false)
+			Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
+		})
+
+		It("rejects missing cpu", func() {
+			cr := autoConfigCR("autoconfig-no-cpu", corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			err := k8sClient.Create(ctx, cr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("pxc.resources must set cpu and memory"))
+		})
+
+		It("rejects zero cpu", func() {
+			cr := autoConfigCR("autoconfig-zero-cpu", corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			err := k8sClient.Create(ctx, cr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("pxc.resources cpu must be greater than 0"))
+		})
+
+		It("rejects too little memory", func() {
+			cr := autoConfigCR("autoconfig-low-memory", corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Mi")},
+			})
+			err := k8sClient.Create(ctx, cr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("pxc.resources memory must be at least 12Mi"))
+		})
+
+		It("accepts int cpu and memory limits", func() {
+			obj := autoConfigCRWithIntResources("autoconfig-int-limits", "limits", 2, 4<<30)
+			Expect(k8sClient.Create(ctx, obj)).Should(Succeed())
+		})
+
+		It("accepts int cpu and memory requests", func() {
+			obj := autoConfigCRWithIntResources("autoconfig-int-requests", "requests", 1, 2<<30)
+			Expect(k8sClient.Create(ctx, obj)).Should(Succeed())
+		})
+
+		It("rejects a zero int cpu", func() {
+			obj := autoConfigCRWithIntResources("autoconfig-int-zero-cpu", "limits", 0, 4<<30)
+			err := k8sClient.Create(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("pxc.resources cpu must be greater than 0"))
+		})
+
+		It("rejects an int memory below 12Mi", func() {
+			obj := autoConfigCRWithIntResources("autoconfig-int-low-memory", "limits", 2, 8<<20)
+			err := k8sClient.Create(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("pxc.resources memory must be at least 12Mi"))
+		})
+
+		It("rejects a missing version", func() {
+			cr := autoConfigCR("autoconfig-no-version", corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			cr.Spec.PXC.AutoConfig.Version = ""
+			err := k8sClient.Create(ctx, cr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("pxc.autoConfig.version is required"))
+		})
+
+		It("rejects a malformed version", func() {
+			cr := autoConfigCR("autoconfig-bad-version", corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			cr.Spec.PXC.AutoConfig.Version = "8.4.7-7.1"
+			err := k8sClient.Create(ctx, cr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.pxc.autoConfig.version"))
+		})
+
+		It("accepts no version while disabled", func() {
+			cr := autoConfigCR("autoconfig-disabled-no-version", corev1.ResourceRequirements{})
+			cr.Spec.PXC.AutoConfig = api.AutoConfigSpec{Enabled: new(false)}
+			Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
+		})
+
+		It("rejects an unknown load type", func() {
+			cr := autoConfigCR("autoconfig-load-type", corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			cr.Spec.PXC.AutoConfig.LoadType = "mostlyWrites"
+			err := k8sClient.Create(ctx, cr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.pxc.autoConfig.loadType"))
 		})
 	})
 })

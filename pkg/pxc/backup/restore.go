@@ -17,6 +17,7 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
@@ -823,11 +824,8 @@ func xtrabackupContainer(cr *api.PerconaXtraDBClusterRestore, cluster *api.Perco
 
 func xbMemoryUse(res corev1.ResourceRequirements) string {
 	var k8sQuantity resource.Quantity
-	if _, ok := res.Requests[corev1.ResourceMemory]; ok {
-		k8sQuantity = *res.Requests.Memory()
-	}
-	if _, ok := res.Limits[corev1.ResourceMemory]; ok {
-		k8sQuantity = *res.Limits.Memory()
+	if q := k8s.LimitOrRequest(res, corev1.ResourceMemory); q != nil {
+		k8sQuantity = *q
 	}
 
 	useMem := "100MB"

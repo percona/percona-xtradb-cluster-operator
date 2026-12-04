@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
@@ -54,6 +55,15 @@ type ReplicationChannelSource struct {
 }
 
 var ErrNotFound = errors.New("not found")
+
+var ErrInvalidVariableName = errors.New("invalid global variable name")
+
+var (
+	ErrUnknownVariable    = errors.New("unknown system variable")
+	ErrReadOnlyVariable   = errors.New("read-only system variable")
+	ErrIncorrectArguments = errors.New("incorrect arguments to SET")
+	ErrValueRejected      = errors.New("server rejected the value")
+)
 
 func New(ctx context.Context, client client.Client, namespace, secretName, user, host string, port int32, timeout int32) (Database, error) {
 	secretObj := corev1.Secret{}
@@ -463,6 +473,54 @@ func (p *Database) ReadVariable(variable string) (string, error) {
 	}
 
 	return value, nil
+}
+
+var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+var sqlNumberRegex = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+func (p *Database) SetGlobalVariable(name, value string) error {
+	if !variableNameRegex.MatchString(name) {
+		return errors.Wrapf(ErrInvalidVariableName, "%q", name)
+	}
+	query, args := setGlobalQuery(name, value)
+	_, err := p.db.Exec(query, args...)
+	return setVariableError(err)
+}
+
+// strings are bound so the driver escapes them for the server's sql_mode
+func setGlobalQuery(name, value string) (string, []any) {
+	if sqlNumberRegex.MatchString(value) || value == "ON" || value == "OFF" {
+		return fmt.Sprintf("SET GLOBAL %s = %s", name, value), nil
+	}
+	return fmt.Sprintf("SET GLOBAL %s = ?", name), []any{value}
+}
+
+func setVariableError(err error) error {
+	var mysqlErr *mysql.MySQLError
+	if !errors.As(err, &mysqlErr) {
+		return err
+	}
+	switch mysqlErr.Number {
+	case 1193:
+		return fmt.Errorf("%w: %w", ErrUnknownVariable, err)
+	case 1238:
+		return fmt.Errorf("%w: %w", ErrReadOnlyVariable, err)
+	case 1210:
+		return fmt.Errorf("%w: %w", ErrIncorrectArguments, err)
+	}
+	return fmt.Errorf("%w: %w", ErrValueRejected, err)
+}
+
+func (p *Database) GlobalVariable(name string) (string, error) {
+	if !variableNameRegex.MatchString(name) {
+		return "", errors.Wrapf(ErrInvalidVariableName, "%q", name)
+	}
+	var value sql.NullString
+	if err := p.db.QueryRow(fmt.Sprintf("SELECT @@GLOBAL.%s", name)).Scan(&value); err != nil {
+		return "", err
+	}
+	return value.String, nil
 }
 
 func (p *Database) Close() error {

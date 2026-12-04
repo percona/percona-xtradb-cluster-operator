@@ -28,6 +28,7 @@ import (
 	k8sretry "k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -75,6 +76,7 @@ func newReconciler(ctx context.Context, mgr manager.Manager) (reconcile.Reconcil
 
 	return &ReconcilePerconaXtraDBCluster{
 		client:        mgr.GetClient(),
+		apiReader:     mgr.GetAPIReader(),
 		scheme:        mgr.GetScheme(),
 		crons:         NewCronRegistry(),
 		serverVersion: sv,
@@ -156,6 +158,7 @@ type ReconcilePerconaXtraDBCluster struct {
 	// This client, initialized using mgr.Client() above, is a split client
 	// that reads objects from the cache and writes to the apiserver
 	client         client.Client
+	apiReader      client.Reader
 	scheme         *runtime.Scheme
 	crons          CronRegistry
 	clientcmd      clientcmd.Client
@@ -163,6 +166,9 @@ type ReconcilePerconaXtraDBCluster struct {
 	serverVersion  *version.ServerVersion
 	lockers        lockStore
 	recorder       record.EventRecorder
+
+	// warning events already sent, so each fires once
+	warned sync.Map
 }
 
 type lockStore struct {
@@ -234,6 +240,7 @@ func NewCronRegistry() CronRegistry {
 // The Controller will requeue the Request to be processed again if the returned error is non-nil or
 // Result.Requeue is true, otherwise upon completion it will remove the work from the queue.
 func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
+	ctx = withAutoConfigCache(ctx)
 	log := logf.FromContext(ctx)
 
 	rr := reconcile.Result{
@@ -389,16 +396,18 @@ func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request r
 		return reconcile.Result{}, errors.Wrap(err, "failed to rotate ssl certificates")
 	}
 
-	err = r.deploy(ctx, o)
+	deployChangedTemplate, err := r.deploy(ctx, o)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
 	pxcSet := statefulset.NewNode(o)
-	err = r.updatePod(ctx, pxcSet, o.Spec.PXC.PodSpec, o, userReconcileResult.pxcAnnotations, true)
+	updateChangedTemplate, err := r.updatePod(ctx, pxcSet, o.Spec.PXC.PodSpec, o, userReconcileResult.pxcAnnotations, true)
 	if err != nil {
 		return reconcile.Result{}, errors.Wrap(err, "pxc upgrade error")
 	}
+
+	r.reconcileMySQLConfig(ctx, o, deployChangedTemplate || updateChangedTemplate)
 
 	saveOldSvcMeta := true
 	if o.CompareVersionWith("1.14.0") >= 0 {
@@ -431,7 +440,7 @@ func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request r
 
 	proxysqlSet := statefulset.NewProxy(o)
 	if o.Spec.ProxySQLEnabled() {
-		err = r.updatePod(ctx, proxysqlSet, &o.Spec.ProxySQL.PodSpec, o, userReconcileResult.proxysqlAnnotations, true)
+		_, err = r.updatePod(ctx, proxysqlSet, &o.Spec.ProxySQL.PodSpec, o, userReconcileResult.proxysqlAnnotations, true)
 		if err != nil {
 			return reconcile.Result{}, errors.Wrap(err, "ProxySQL upgrade error")
 		}
@@ -534,7 +543,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileHAProxy(ctx context.Context, cr
 	}
 	sts := statefulset.NewHAProxy(cr)
 
-	if err := r.updatePod(ctx, sts, &cr.Spec.HAProxy.PodSpec, cr, templateAnnotations, true); err != nil {
+	if _, err := r.updatePod(ctx, sts, &cr.Spec.HAProxy.PodSpec, cr, templateAnnotations, true); err != nil {
 		return errors.Wrap(err, "HAProxy upgrade error")
 	}
 	svc := pxc.NewServiceHAProxy(cr)
@@ -562,31 +571,33 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileHAProxy(ctx context.Context, cr
 	return nil
 }
 
-func (r *ReconcilePerconaXtraDBCluster) deploy(ctx context.Context, cr *api.PerconaXtraDBCluster) error {
-	deployStatefulApp := func(stsApp api.StatefulApp, podSpec *api.PodSpec) error {
-		if err := r.updatePod(ctx, stsApp, podSpec, cr, nil, false); err != nil {
-			return errors.Wrapf(err, "updatePod for %s", stsApp.Name())
+func (r *ReconcilePerconaXtraDBCluster) deploy(ctx context.Context, cr *api.PerconaXtraDBCluster) (pxcTemplateChanged bool, err error) {
+	deployStatefulApp := func(stsApp api.StatefulApp, podSpec *api.PodSpec) (bool, error) {
+		templateChanged, err := r.updatePod(ctx, stsApp, podSpec, cr, nil, false)
+		if err != nil {
+			return false, errors.Wrapf(err, "updatePod for %s", stsApp.Name())
 		}
 		if err := r.reconcilePDB(ctx, cr, podSpec.PodDisruptionBudget, stsApp); err != nil {
-			return errors.Wrapf(err, "failed to reconcile PodDisruptionBudget for %s", stsApp.Name())
+			return false, errors.Wrapf(err, "failed to reconcile PodDisruptionBudget for %s", stsApp.Name())
 		}
-		return nil
+		return templateChanged, nil
 	}
 
-	if err := deployStatefulApp(statefulset.NewNode(cr), cr.Spec.PXC.PodSpec); err != nil {
-		return errors.Wrap(err, "failed to deploy pxc")
+	pxcTemplateChanged, err = deployStatefulApp(statefulset.NewNode(cr), cr.Spec.PXC.PodSpec)
+	if err != nil {
+		return false, errors.Wrap(err, "failed to deploy pxc")
 	}
 	if cr.HAProxyEnabled() {
-		if err := deployStatefulApp(statefulset.NewHAProxy(cr), &cr.Spec.HAProxy.PodSpec); err != nil {
-			return errors.Wrap(err, "failed to deploy haproxy")
+		if _, err := deployStatefulApp(statefulset.NewHAProxy(cr), &cr.Spec.HAProxy.PodSpec); err != nil {
+			return false, errors.Wrap(err, "failed to deploy haproxy")
 		}
 	}
 	if cr.ProxySQLEnabled() {
-		if err := deployStatefulApp(statefulset.NewProxy(cr), &cr.Spec.ProxySQL.PodSpec); err != nil {
-			return errors.Wrap(err, "failed to deploy proxysql")
+		if _, err := deployStatefulApp(statefulset.NewProxy(cr), &cr.Spec.ProxySQL.PodSpec); err != nil {
+			return false, errors.Wrap(err, "failed to deploy proxysql")
 		}
 	}
-	return nil
+	return pxcTemplateChanged, nil
 }
 
 func (r *ReconcilePerconaXtraDBCluster) reconcilePDB(ctx context.Context, cr *api.PerconaXtraDBCluster, spec *api.PodDisruptionBudgetSpec, sfs api.StatefulApp) error {
@@ -607,7 +618,8 @@ func (r *ReconcilePerconaXtraDBCluster) reconcilePDB(ctx context.Context, cr *ap
 		return errors.Wrap(err, "set owner reference")
 	}
 
-	return errors.Wrap(r.createOrUpdate(ctx, pdb), "reconcile pdb")
+	_, err := r.createOrUpdate(ctx, pdb)
+	return errors.Wrap(err, "reconcile pdb")
 }
 
 func (r *ReconcilePerconaXtraDBCluster) deletePXCPods(ctx context.Context, cr *api.PerconaXtraDBCluster) error {
@@ -864,7 +876,7 @@ func (r *ReconcilePerconaXtraDBCluster) resyncPXCUsersWithProxySQL(ctx context.C
 	}()
 }
 
-func (r *ReconcilePerconaXtraDBCluster) createOrUpdate(ctx context.Context, obj client.Object) error {
+func (r *ReconcilePerconaXtraDBCluster) createOrUpdate(ctx context.Context, obj client.Object) (controllerutil.OperationResult, error) {
 	log := logf.FromContext(ctx)
 
 	if obj.GetAnnotations() == nil {
@@ -877,7 +889,7 @@ func (r *ReconcilePerconaXtraDBCluster) createOrUpdate(ctx context.Context, obj 
 
 	hash, err := getObjectHash(obj)
 	if err != nil {
-		return errors.Wrap(err, "calculate object hash")
+		return controllerutil.OperationResultNone, errors.Wrap(err, "calculate object hash")
 	}
 
 	objAnnotations = obj.GetAnnotations()
@@ -896,12 +908,15 @@ func (r *ReconcilePerconaXtraDBCluster) createOrUpdate(ctx context.Context, obj 
 	}, oldObject)
 
 	if err != nil && !k8serrors.IsNotFound(err) {
-		return errors.Wrap(err, "get object")
+		return controllerutil.OperationResultNone, errors.Wrap(err, "get object")
 	}
 
 	if k8serrors.IsNotFound(err) {
 		log.V(1).Info("Creating object", "object", obj.GetName(), "kind", obj.GetObjectKind())
-		return r.client.Create(ctx, obj)
+		if err := r.client.Create(ctx, obj); err != nil {
+			return controllerutil.OperationResultNone, err
+		}
+		return controllerutil.OperationResultCreated, nil
 	}
 
 	switch obj.(type) {
@@ -933,10 +948,13 @@ func (r *ReconcilePerconaXtraDBCluster) createOrUpdate(ctx context.Context, obj 
 			fmt.Println(cmp.Diff(oldObject, obj))
 		}
 
-		return r.client.Update(ctx, obj)
+		if err := r.client.Update(ctx, obj); err != nil {
+			return controllerutil.OperationResultNone, err
+		}
+		return controllerutil.OperationResultUpdated, nil
 	}
 
-	return nil
+	return controllerutil.OperationResultNone, nil
 }
 
 func setIgnoredAnnotationsAndLabels(cr *api.PerconaXtraDBCluster, obj, oldObject client.Object) {
@@ -989,7 +1007,8 @@ func (r *ReconcilePerconaXtraDBCluster) createOrUpdateService(ctx context.Contex
 		return errors.Wrap(err, "set controller reference")
 	}
 	if !saveOldMeta && len(cr.Spec.IgnoreAnnotations) == 0 && len(cr.Spec.IgnoreLabels) == 0 {
-		return r.createOrUpdate(ctx, svc)
+		_, err := r.createOrUpdate(ctx, svc)
+		return err
 	}
 	oldSvc := new(corev1.Service)
 	err = r.client.Get(ctx, types.NamespacedName{
@@ -998,7 +1017,8 @@ func (r *ReconcilePerconaXtraDBCluster) createOrUpdateService(ctx context.Contex
 	}, oldSvc)
 	if err != nil {
 		if k8serrors.IsNotFound(err) {
-			return r.createOrUpdate(ctx, svc)
+			_, err := r.createOrUpdate(ctx, svc)
+			return err
 		}
 		return errors.Wrap(err, "get object")
 	}
@@ -1009,7 +1029,8 @@ func (r *ReconcilePerconaXtraDBCluster) createOrUpdateService(ctx context.Contex
 	}
 	setIgnoredAnnotationsAndLabels(cr, svc, oldSvc)
 
-	return r.createOrUpdate(ctx, svc)
+	_, err = r.createOrUpdate(ctx, svc)
+	return err
 }
 
 func getObjectHash(obj runtime.Object) (string, error) {

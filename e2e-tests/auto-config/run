@@ -111,12 +111,13 @@ sleep 10
 compare_data "${cluster}" "select-1" "no-proxy"
 
 desc "user configuration with other options keeps the calculation"
+marker=$(pxc_restart_marker)
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nlog_error_verbosity=3\n"}}}'
 retry 60 5 applied_value_is log_error_verbosity 3
 auto_config_has wsrep_provider_options
 check_applied wsrep_provider_options max_connections
 check_no_fallback
-wait_pxc_rollout
+check_no_restart "${marker}"
 compare_data "${cluster}" "select-1" "no-proxy"
 
 desc "user configuration setting a calculated option skips the calculation"

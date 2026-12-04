@@ -170,10 +170,15 @@ func (s *S3) PutObject(ctx context.Context, name string, data io.Reader, size in
 	return nil
 }
 
+// unknownSizePartSize is the part size for uploads whose size isn't known in advance.
+// Without it, minio-go sizes parts for a 5 TiB object and allocates a ~528 MiB
+// buffer for every upload. 16 MiB parts allow objects up to ~156 GiB (10,000 parts).
+const unknownSizePartSize = 16 * 1024 * 1024
+
 func minioPutObjectOptions(size int64, algorithm api.S3ChecksumAlgorithmType) minio.PutObjectOptions {
 	// We should not use checksum for unknown size uploads
 	if size < 0 {
-		return minio.PutObjectOptions{}
+		return minio.PutObjectOptions{PartSize: unknownSizePartSize}
 	}
 
 	switch algorithm {

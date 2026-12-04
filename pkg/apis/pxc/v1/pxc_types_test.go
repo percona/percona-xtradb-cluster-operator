@@ -273,6 +273,30 @@ func TestBackupStorageAzureSpecContainerAndPrefix(t *testing.T) {
 			expectedContainer: "backups",
 			expectedPrefix:    "daily/cluster-a",
 		},
+		"explicit prefix with leading slash is preserved": {
+			spec: BackupStorageAzureSpec{
+				ContainerPath: "backups",
+				Prefix:        "/cluster-a",
+			},
+			expectedContainer: "backups",
+			expectedPrefix:    "/cluster-a",
+		},
+		"container path with trailing slash and prefix with leading slash": {
+			spec: BackupStorageAzureSpec{
+				ContainerPath: "backups/daily/",
+				Prefix:        "/cluster-a",
+			},
+			expectedContainer: "backups",
+			expectedPrefix:    "daily/cluster-a",
+		},
+		"prefix of only a slash keeps container path prefix": {
+			spec: BackupStorageAzureSpec{
+				ContainerPath: "backups/daily/",
+				Prefix:        "/",
+			},
+			expectedContainer: "backups",
+			expectedPrefix:    "daily/",
+		},
 	}
 
 	for name, tt := range tests {
@@ -313,6 +337,14 @@ func TestBackupStorageAzureSpecContainerPathWithPrefix(t *testing.T) {
 		"explicit prefix with leading slash is preserved": {
 			spec:     BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "/cluster-a"},
 			expected: "backups//cluster-a",
+		},
+		"container path with trailing slash and prefix with leading slash": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups/daily/", Prefix: "/cluster-a"},
+			expected: "backups/daily/cluster-a",
+		},
+		"prefix of only a slash": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "/"},
+			expected: "backups",
 		},
 	}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -1093,8 +1094,8 @@ func (b *BackupStorageAzureSpec) ContainerAndPrefix() (string, string) {
 		prefix += "/"
 	}
 
-	if b.Prefix != "" {
-		prefix += strings.TrimSuffix(b.Prefix, "/")
+	if p := strings.TrimSuffix(b.Prefix, "/"); p != "" {
+		prefix = path.Clean(prefix + p)
 	}
 
 	return container, prefix
@@ -1105,6 +1106,9 @@ func (b *BackupStorageAzureSpec) ContainerPathWithPrefix() string {
 		return b.ContainerPath
 	}
 	container, prefix := b.ContainerAndPrefix()
+	if prefix == "" {
+		return container
+	}
 	return container + "/" + prefix
 }
 

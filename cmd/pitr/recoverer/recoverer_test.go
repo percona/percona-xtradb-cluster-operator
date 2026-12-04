@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"path"
+	"strings"
 	"testing"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -393,20 +395,38 @@ func TestSelectBinlogCandidates(t *testing.T) {
 	assert.Equal(t, candidates[2].objectName, "binlog_0001")
 }
 
-func TestGetContainerAndPrefixMatchesFullBackupPrefix(t *testing.T) {
-	tests := map[string]api.BackupStorageAzureSpec{
-		"explicit prefix":                    {ContainerPath: "backups", Prefix: "cluster-a"},
-		"container path and explicit prefix": {ContainerPath: "backups/daily/", Prefix: "cluster-a/"},
-		"explicit prefix with leading slash": {ContainerPath: "backups", Prefix: "/cluster-a"},
+func TestGetContainerAndPrefixFromContainerPathWithPrefix(t *testing.T) {
+	tests := map[string]struct {
+		spec           api.BackupStorageAzureSpec
+		expectedPrefix string
+	}{
+		"explicit prefix": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "cluster-a"},
+			expectedPrefix: "cluster-a/",
+		},
+		"container path and explicit prefix": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups/daily/", Prefix: "cluster-a/"},
+			expectedPrefix: "daily/cluster-a/",
+		},
+		"explicit prefix with leading slash": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "/cluster-a"},
+			expectedPrefix: "/cluster-a/",
+		},
+		"container path with trailing slash and prefix with leading slash": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups/daily/", Prefix: "/cluster-a"},
+			expectedPrefix: "daily/cluster-a/",
+		},
 	}
-	for name, spec := range tests {
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			wantContainer, wantPrefix := spec.ContainerAndPrefix()
+			containerPath := tt.spec.ContainerPathWithPrefix()
 
-			container, prefix := getContainerAndPrefix(spec.ContainerPathWithPrefix())
+			container, prefix := getContainerAndPrefix(containerPath)
+			assert.Equal(t, "backups", container)
+			assert.Equal(t, tt.expectedPrefix, prefix)
 
-			assert.Equal(t, wantContainer, container)
-			assert.Equal(t, wantPrefix+"/", prefix)
+			_, collectorPrefix, _ := strings.Cut(containerPath, "/")
+			assert.Equal(t, path.Clean(collectorPrefix+"/")+"/", prefix)
 		})
 	}
 }

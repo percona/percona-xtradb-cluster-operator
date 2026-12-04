@@ -449,24 +449,6 @@ func (r *ReconcilePerconaXtraDBCluster) currentMySQLVersion(ctx context.Context,
 	return ver, nil
 }
 
-func (r *ReconcilePerconaXtraDBCluster) isPMM3Configured(ctx context.Context, cr *apiv1.PerconaXtraDBCluster) (bool, error) {
-	secret := new(corev1.Secret)
-	err := r.client.Get(ctx, types.NamespacedName{
-		Name: "internal-" + cr.Name, Namespace: cr.Namespace,
-	}, secret)
-	if err != nil {
-		if k8serrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, errors.Wrap(err, "get internal secret for determining if pmm3 is configured")
-	}
-
-	if v, exists := secret.Data[users.PMMServerToken]; exists && len(v) != 0 {
-		return true, nil
-	}
-	return false, nil
-}
-
 func (r *ReconcilePerconaXtraDBCluster) mysqlVersion(ctx context.Context, cr *apiv1.PerconaXtraDBCluster, sfs apiv1.StatefulApp) (string, error) {
 	log := logf.FromContext(ctx)
 

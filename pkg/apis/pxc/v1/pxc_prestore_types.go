@@ -27,6 +27,11 @@ type PerconaXtraDBClusterRestoreStatus struct {
 	HAProxySize   int32        `json:"haproxySize,omitempty"`
 	ProxySQLSize  int32        `json:"proxysqlSize,omitempty"`
 	Unsafe        UnsafeFlags  `json:"unsafeFlags,omitempty"`
+	// BackupType is the type of the backup being restored, resolved once when
+	// the restore starts. Empty means "full".
+	// +optional
+	// +kubebuilder:validation:Enum=full;logical
+	BackupType PXCBackupType `json:"backupType,omitempty"`
 }
 
 const (

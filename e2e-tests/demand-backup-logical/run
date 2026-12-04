@@ -1,0 +1,250 @@
+#!/bin/bash
+
+# Logical backup and restore.
+#
+
+# TODO: remove this, it is the image with MySQL Shell
+export IMAGE_BACKUP=asia-south1-docker.pkg.dev/cloud-dev-112233/mayankshah/pxb
+
+set -o errexit
+
+test_dir=$(realpath "$(dirname "$0")")
+# shellcheck source=e2e-tests/functions
+. "${test_dir}"/../functions
+
+set_debug
+
+cluster="demand-backup-logical"
+backup_name="on-demand-backup-logical"
+restore_job_name="restore-job-${backup_name}-${cluster}"
+
+pxc_size=3
+proxy_size=2
+
+# sql_on runs a query on the PXC pod with the given ordinal as root and
+# prints the result.
+sql_on() {
+	local ordinal=$1
+	local query=$2
+	local root_pass
+	root_pass=$(get_password "${cluster}" "root")
+
+	run_mysql "${query}" "-h ${cluster}-pxc-${ordinal}.${cluster}-pxc -uroot -p'${root_pass}'"
+}
+
+# sql runs a query on the first PXC pod as root and prints the result.
+sql() {
+	sql_on 0 "$1"
+}
+
+# assert_sql_on fails the test unless the query returns the expected result
+# on the PXC pod with the given ordinal.
+assert_sql_on() {
+	local ordinal=$1
+	local description=$2
+	local query=$3
+	local expected=$4
+	local actual
+
+	actual=$(sql_on "${ordinal}" "${query}")
+	if [[ ${actual} != "${expected}" ]]; then
+		echo "${description} on pxc-${ordinal}: expected '${expected}', got '${actual}'"
+		exit 1
+	fi
+	log "${description} on pxc-${ordinal}: ok"
+}
+
+# assert_sql fails the test unless the query returns the expected result on
+# the first PXC pod.
+assert_sql() {
+	assert_sql_on 0 "$@"
+}
+
+# assert_sql_on_all_nodes fails the test unless the query returns the
+# expected result on every PXC pod.
+assert_sql_on_all_nodes() {
+	local i
+	for i in $(seq 0 $((pxc_size - 1))); do
+		assert_sql_on "${i}" "$@"
+	done
+}
+
+# s3_ls prints the objects under the given path of the local S3 storage.
+s3_ls() {
+	local path=$1
+
+	# kubectl run --rm also prints 'pod "aws-cli" deleted' to stdout, so keep only
+	# the listing lines, which start with a date.
+	kubectl_bin run -n "${namespace}" -i --rm aws-cli --image=perconalab/awscli --restart=Never -- \
+		/usr/bin/env AWS_ACCESS_KEY_ID=some-access-key AWS_SECRET_ACCESS_KEY=some-secret-key AWS_DEFAULT_REGION=us-east-1 \
+		/usr/bin/aws --endpoint-url https://s3-storage-all-in-one:8443 --no-verify-ssl s3 ls --recursive "${path}" 2>/dev/null \
+		| grep '^[0-9]' || true
+}
+
+# count_objects_query counts the triggers, routines and views of myApp.
+count_objects_query="SELECT CONCAT_WS(',', (SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='myApp'), (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema='myApp'), (SELECT COUNT(*) FROM information_schema.views WHERE table_schema='myApp'))"
+
+create_test_objects() {
+	desc 'create a trigger, a stored procedure and a view'
+	sql "CREATE TABLE myApp.audit (id int AUTO_INCREMENT PRIMARY KEY, app_id int)"
+	sql "CREATE TRIGGER myApp.myApp_ai AFTER INSERT ON myApp.myApp FOR EACH ROW INSERT INTO myApp.audit (app_id) VALUES (NEW.id)"
+	sql "CREATE PROCEDURE myApp.count_rows() SELECT COUNT(*) FROM myApp.myApp"
+	sql "CREATE VIEW myApp.big_ids AS SELECT id FROM myApp.myApp WHERE id > 100000"
+	assert_sql 'trigger, procedure and view exist' "${count_objects_query}" '1,1,1'
+
+	# The storage's dump args exclude this table and the backup's own args
+	# don't. The backup's args take precedence, so the restore brings it back.
+	sql "CREATE TABLE myApp.args_precedence (id int PRIMARY KEY)"
+	sql "INSERT INTO myApp.args_precedence VALUES (1)"
+}
+
+check_backup() {
+	desc 'check the logical backup'
+
+	local backup_type destination listing
+	backup_type=$(kubectl_bin get pxc-backup "${backup_name}" -o jsonpath='{.status.type}')
+	if [[ ${backup_type} != 'logical' ]]; then
+		echo "backup status.type: expected 'logical', got '${backup_type}'"
+		exit 1
+	fi
+
+	destination=$(kubectl_bin get pxc-backup "${backup_name}" -o jsonpath='{.status.destination}')
+	if [[ ${destination} != *-logical ]]; then
+		echo "backup destination: expected a name ending with -logical, got '${destination}'"
+		exit 1
+	fi
+
+	listing=$(s3_ls "${destination#s3://}/")
+	if [[ -z ${listing} ]]; then
+		echo "backup objects: nothing found in ${destination}"
+		exit 1
+	fi
+}
+
+damage_data() {
+	desc 'damage the data'
+	sql "DELETE FROM myApp.myApp"
+	sql "DROP TRIGGER myApp.myApp_ai"
+	sql "DROP PROCEDURE myApp.count_rows"
+	sql "DROP VIEW myApp.big_ids"
+	sql "DROP TABLE myApp.args_precedence"
+	sql "CREATE TABLE myApp.untouched (id int PRIMARY KEY)"
+	sql "INSERT INTO myApp.untouched VALUES (1)"
+	assert_sql 'rows are gone' "SELECT COUNT(*) FROM myApp.myApp" '0'
+	assert_sql 'trigger, procedure and view are gone' "${count_objects_query}" '0,0,0'
+	assert_sql 'args precedence table is gone' "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='myApp' AND table_name='args_precedence'" '0'
+}
+
+run_logical_restore() {
+	desc 'restore the logical backup'
+
+	kubectl_bin apply -f "${test_dir}/conf/restore-${backup_name}.yaml"
+	wait_backup_restore "${backup_name}"
+	kubectl_bin logs "job/${restore_job_name}" -c mysqlsh
+
+	local restore_type
+	restore_type=$(kubectl_bin get pxc-restore "${backup_name}" -o jsonpath='{.status.backupType}')
+	if [[ ${restore_type} != 'logical' ]]; then
+		echo "restore status.backupType: expected 'logical', got '${restore_type}'"
+		exit 1
+	fi
+
+	desc 'check the cluster is back with all its pods'
+	local pause
+	pause=$(kubectl_bin get pxc "${cluster}" -o jsonpath='{.spec.pause}')
+	if [[ ${pause} == 'true' ]]; then
+		echo 'cluster is still paused after a successful restore'
+		exit 1
+	fi
+	wait_for_running "${cluster}-pxc" "${pxc_size}"
+	wait_cluster_consistency "${cluster}" "${pxc_size}" "${proxy_size}"
+
+	desc 'check the restored data on every node'
+	compare_data "${cluster}" 'select-1'
+	assert_sql_on_all_nodes 'trigger, procedure and view are back' "${count_objects_query}" '1,1,1'
+	assert_sql_on_all_nodes 'view works' "SELECT COUNT(*) FROM myApp.big_ids" '1'
+	assert_sql_on_all_nodes 'table created after the backup is untouched' "SELECT id FROM myApp.untouched" '1'
+	assert_sql_on_all_nodes "the backup's own args took precedence over the storage's" "SELECT id FROM myApp.args_precedence" '1'
+}
+
+check_scheduled_backup() {
+	desc 'check a schedule creates logical backups'
+
+	kubectl_bin patch pxc "${cluster}" --type=merge \
+		-p '{"spec":{"backup":{"schedule":[{"name":"logical","schedule":"* * * * *","storageName":"local-s3","type":"logical","retention":{"type":"count","count":1,"deleteFromStorage":true}}]}}}'
+
+	local scheduled_backup=''
+	for _ in $(seq 1 36); do
+		scheduled_backup=$(kubectl_bin get pxc-backup -l percona.com/backup-type=cron -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+		if [[ -n ${scheduled_backup} ]]; then
+			break
+		fi
+		sleep 5
+	done
+	if [[ -z ${scheduled_backup} ]]; then
+		echo 'the schedule did not create a backup'
+		exit 1
+	fi
+
+	# stop the schedule, one backup is enough
+	kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"backup":{"schedule":[]}}}'
+
+	wait_backup "${scheduled_backup}"
+
+	local backup_type
+	backup_type=$(kubectl_bin get pxc-backup "${scheduled_backup}" -o jsonpath='{.status.type}')
+	if [[ ${backup_type} != 'logical' ]]; then
+		echo "scheduled backup status.type: expected 'logical', got '${backup_type}'"
+		exit 1
+	fi
+}
+
+check_backup_deletion() {
+	desc 'check the backup is removed from the storage'
+
+	local destination path
+	destination=$(kubectl_bin get pxc-backup "${backup_name}" -o jsonpath='{.status.destination}')
+	path="${destination#s3://}/"
+
+	kubectl_bin delete pxc-backup "${backup_name}"
+
+	local removed=0 listing=''
+	for i in $(seq 1 12); do
+		listing=$(s3_ls "${path}")
+		if [[ -z ${listing} ]]; then
+			removed=1
+			break
+		fi
+		log "backup still exists in the bucket, retrying (${i}/12)..."
+		sleep 5
+	done
+	if [[ ${removed} -ne 1 ]]; then
+		echo 'backup was not removed from the bucket:'
+		echo "${listing}"
+		exit 1
+	fi
+}
+
+main() {
+	create_infra "${namespace}"
+
+	spinup_pxc "${cluster}" "${test_dir}/conf/${cluster}.yml"
+
+	deploy_s3_storage "${cluster}-ssl"
+
+	create_test_objects
+
+	run_backup "${cluster}" "${backup_name}"
+	check_backup
+
+	damage_data
+	run_logical_restore
+
+	check_scheduled_backup
+	check_backup_deletion
+
+	destroy "${namespace}"
+	desc 'test passed'
+}
+
+main

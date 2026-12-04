@@ -359,6 +359,14 @@ type PXCScheduledBackupSchedule struct {
 	Retention *PXCScheduledBackupRetention `json:"retention,omitempty"`
 	// +kubebuilder:validation:Required
 	StorageName string `json:"storageName,omitempty"`
+	// Type of the backups this schedule creates: "full" is a physical backup
+	// taken with xtrabackup, "logical" is a SQL-level dump taken with MySQL Shell.
+	// Must be one of "full" or "logical". Defaults to "full".
+	// Logical backups are supported only on s3 storage.
+	// +optional
+	// +kubebuilder:validation:Enum=full;logical
+	// +kubebuilder:default:=full
+	Type PXCBackupType `json:"type,omitempty"`
 }
 
 type PXCScheduledBackupRetentionType string
@@ -393,6 +401,15 @@ func (s PXCScheduledBackupSchedule) GetRetention() PXCScheduledBackupRetention {
 		// with the legacy configuration, we always deleted old backups through the finalizers
 		DeleteFromStorage: true,
 	}
+}
+
+// GetType returns the type of the backups the schedule creates.
+// A schedule without a type creates full backups.
+func (s PXCScheduledBackupSchedule) GetType() PXCBackupType {
+	if s.Type == "" {
+		return BackupTypeFull
+	}
+	return s.Type
 }
 
 // IsValidCountRetention checks if the retention is of type count and the count has a non-zero value.
@@ -937,6 +954,14 @@ type BackupContainerArgs struct {
 	Xtrabackup []string `json:"xtrabackup,omitempty"`
 	Xbcloud    []string `json:"xbcloud,omitempty"`
 	Xbstream   []string `json:"xbstream,omitempty"`
+	// MysqlshDump holds extra options for MySQL Shell's util.dumpInstance,
+	// for example "--threads=8". Used by logical backups only.
+	// +optional
+	MysqlshDump []string `json:"mysqlshDump,omitempty"`
+	// MysqlshLoad holds extra options for MySQL Shell's util.loadDump,
+	// for example "--threads=8". Used by restores of logical backups only.
+	// +optional
+	MysqlshLoad []string `json:"mysqlshLoad,omitempty"`
 }
 
 func (b *BackupContainerArgs) Env() []corev1.EnvVar {
@@ -957,6 +982,18 @@ func (b *BackupContainerArgs) Env() []corev1.EnvVar {
 		envs = append(envs, corev1.EnvVar{
 			Name:  "XBSTREAM_EXTRA_ARGS",
 			Value: strings.Join(b.Xbstream, " "),
+		})
+	}
+	if len(b.MysqlshDump) > 0 {
+		envs = append(envs, corev1.EnvVar{
+			Name:  "MYSQLSH_DUMP_EXTRA_ARGS",
+			Value: strings.Join(b.MysqlshDump, " "),
+		})
+	}
+	if len(b.MysqlshLoad) > 0 {
+		envs = append(envs, corev1.EnvVar{
+			Name:  "MYSQLSH_LOAD_EXTRA_ARGS",
+			Value: strings.Join(b.MysqlshLoad, " "),
 		})
 	}
 	return envs

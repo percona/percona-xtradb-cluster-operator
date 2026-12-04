@@ -828,3 +828,28 @@ func defaultExpectedContainer() corev1.Container {
 		}, "/var/lib/mysql/liveness-check.sh"),
 	}
 }
+
+func TestClusterHash(t *testing.T) {
+	tests := map[string]struct {
+		uid      types.UID
+		expected string
+	}{
+		// the value the PXC container gets as CLUSTER_HASH in TestAppContainer
+		"cluster uid": {
+			uid:      "test-uid",
+			expected: "2584669",
+		},
+		// the FNV-32 hash of an empty uid is 2166136261, cut to seven digits
+		"empty uid": {
+			uid:      "",
+			expected: "2166136",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := &api.PerconaXtraDBCluster{ObjectMeta: metav1.ObjectMeta{UID: tt.uid}}
+			assert.Equal(t, tt.expected, ClusterHash(cr))
+		})
+	}
+}

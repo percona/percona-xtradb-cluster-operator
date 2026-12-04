@@ -60,17 +60,10 @@ func (c *Node) InitContainers(cr *api.PerconaXtraDBCluster, initImageName string
 	return []corev1.Container{initC}
 }
 
-func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.PodSpec, secrets string, cr *api.PerconaXtraDBCluster, _ []corev1.Volume) (corev1.Container, error) {
-	redinessDelay := int32(15)
-	if spec.ReadinessInitialDelaySeconds != nil {
-		redinessDelay = *spec.ReadinessInitialDelaySeconds
-	}
-	livenessDelay := int32(300)
-	if spec.LivenessInitialDelaySeconds != nil {
-		livenessDelay = *spec.LivenessInitialDelaySeconds
-	}
-	tvar := true
-
+// ClusterHash returns the CLUSTER_HASH value of the cluster's PXC pods. Each
+// pod's server_id is this value followed by the pod's ordinal (see
+// pxc-configure-pxc.sh).
+func ClusterHash(cr *api.PerconaXtraDBCluster) string {
 	serverIDHash := fnv.New32()
 	serverIDHash.Write([]byte(string(cr.UID)))
 
@@ -82,6 +75,19 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 	if len(serverIDHashStr) > 7 {
 		serverIDHashStr = serverIDHashStr[:7]
 	}
+	return serverIDHashStr
+}
+
+func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.PodSpec, secrets string, cr *api.PerconaXtraDBCluster, _ []corev1.Volume) (corev1.Container, error) {
+	redinessDelay := int32(15)
+	if spec.ReadinessInitialDelaySeconds != nil {
+		redinessDelay = *spec.ReadinessInitialDelaySeconds
+	}
+	livenessDelay := int32(300)
+	if spec.LivenessInitialDelaySeconds != nil {
+		livenessDelay = *spec.LivenessInitialDelaySeconds
+	}
+	tvar := true
 
 	appc := corev1.Container{
 		Name:            naming.ContainerNamePXC,
@@ -225,7 +231,7 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 	appc.Env = append(appc.Env, []corev1.EnvVar{
 		{
 			Name:  "CLUSTER_HASH",
-			Value: serverIDHashStr,
+			Value: ClusterHash(cr),
 		},
 		{
 			Name: "OPERATOR_ADMIN_PASSWORD",

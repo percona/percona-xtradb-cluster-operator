@@ -172,12 +172,9 @@ func (r *ReconcilePerconaXtraDBCluster) calculateAutoConfigParams(ctx context.Co
 		return nil, errors.Wrap(err, "get user configuration")
 	}
 
-	memory := k8s.LimitOrRequest(res, corev1.ResourceMemory)
-	if strings.TrimSpace(strings.Join(userConf, "")) != "" {
-		if memory == nil {
-			return nil, nil
-		}
-		return autotuneFallback(cr, memory, "a user configuration is set")
+	user, err := config.ParseMySQLd(userConf...)
+	if err != nil {
+		return nil, errors.Wrap(err, "parse user configuration")
 	}
 
 	if err := config.CheckVersionMatches(cr.Spec.PXC.AutoConfig.Version, cr.Status.PXC.Version); err != nil {
@@ -189,12 +186,14 @@ func (r *ReconcilePerconaXtraDBCluster) calculateAutoConfigParams(ctx context.Co
 		return nil, errors.Wrap(err, "get data volume capacity")
 	}
 
+	memory := k8s.LimitOrRequest(res, corev1.ResourceMemory)
 	calculated, err := config.AutoConfigParams(config.AutoConfigRequest{
 		Version:  cr.Spec.PXC.AutoConfig.Version,
 		CPU:      k8s.LimitOrRequest(res, corev1.ResourceCPU),
 		Memory:   memory,
 		Storage:  storage,
 		LoadType: cr.Spec.PXC.AutoConfig.LoadType,
+		User:     user,
 	})
 	if errors.Is(err, config.ErrInsufficientStorage) {
 		return nil, err

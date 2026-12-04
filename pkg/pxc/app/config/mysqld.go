@@ -144,6 +144,34 @@ func (c MySQLdConfig) JSON() (string, error) {
 	return string(data), nil
 }
 
+// Sets reports whether the configuration sets the option in [mysqld], [server]
+// or a versioned [mysqld-*] group, with or without the loose_ prefix
+func (c MySQLdConfig) Sets(name string) bool {
+	name = VariableName(NormalizeOptionName(name))
+	if _, ok := c[name]; ok {
+		return true
+	}
+	if _, ok := c["loose_"+name]; ok {
+		return true
+	}
+
+	data, ok := c[OtherGroupsKey]
+	if !ok {
+		return false
+	}
+	other := make(map[string]string)
+	if err := json.Unmarshal([]byte(data), &other); err != nil {
+		return false
+	}
+	for key := range other {
+		group, option, _ := strings.Cut(key, "/")
+		if strings.HasPrefix(group, "mysqld-") && VariableName(option) == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (c MySQLdConfig) Diff(prev MySQLdConfig) (changed, removed []string) {
 	for name, value := range c {
 		if old, ok := prev[name]; !ok || old != value {

@@ -60,6 +60,22 @@ func TestAutoConfigParams(t *testing.T) {
 			modify:  func(req *AutoConfigRequest) { req.Storage = 1 << 30 },
 			wantErr: ErrInsufficientStorage,
 		},
+		"user configuration setting calculated options": {
+			modify: func(req *AutoConfigRequest) {
+				req.User = MySQLdConfig{"max_connections": "250", "loose_sync_binlog": "0", "log_error_verbosity": "3"}
+				req.Storage = 1 << 30
+			},
+			wantErrMsg: "max_connections, sync_binlog: the user configuration sets calculated options",
+		},
+		"user configuration with other options": {
+			modify: func(req *AutoConfigRequest) {
+				req.User = MySQLdConfig{"log_error_verbosity": "3"}
+			},
+			check: func(t *testing.T, got MySQLdConfig) {
+				assert.Contains(t, got, "max_connections")
+				assert.NotContains(t, got, "log_error_verbosity")
+			},
+		},
 		"no cpu": {
 			modify:     func(req *AutoConfigRequest) { req.CPU = nil },
 			wantErrMsg: "cpu is required for autoconfig",

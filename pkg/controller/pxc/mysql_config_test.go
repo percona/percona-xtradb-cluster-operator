@@ -1193,7 +1193,7 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.Empty(t, got.fallbackReason)
 			},
 		},
-		"user secret skips the calculation": {
+		"user secret setting a calculated option falls back": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable},
 			objs: []client.Object{&corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: "cluster1-pxc", Namespace: "pxc"},
@@ -1203,18 +1203,57 @@ func TestAutoConfigParams(t *testing.T) {
 				require.NotNil(t, got)
 				assert.Contains(t, got.content, "innodb_buffer_pool_size")
 				assert.NotContains(t, got.content, "wsrep_provider_options=")
-				assert.Equal(t, "a user configuration is set", got.fallbackReason)
+				assert.Contains(t, got.fallbackReason, "wsrep_provider_options")
 			},
 		},
-		"user configuration in the cr skips the calculation": {
+		"user configuration in the cr setting a calculated option falls back": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
-				cr.Spec.PXC.Configuration = "[mysqld]\nmax_connections=250"
-				cr.Status.PXC.Version = "8.0.46-37.1"
+				cr.Spec.PXC.Configuration = "[mysqld]\nmax_connections=250\nloose-sync_binlog=0"
 			}},
 			check: func(t *testing.T, got *autoConfigParams) {
 				require.NotNil(t, got)
 				assert.NotContains(t, got.content, "wsrep_provider_options=")
-				assert.Equal(t, "a user configuration is set", got.fallbackReason, "a version mismatch does not matter")
+				assert.Contains(t, got.fallbackReason, "max_connections, sync_binlog")
+			},
+		},
+		"versioned mysqld group setting a calculated option falls back": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Configuration = "[mysqld-8.4]\ninnodb_buffer_pool_size=128M"
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				require.NotNil(t, got)
+				assert.NotContains(t, got.content, "wsrep_provider_options=")
+				assert.Contains(t, got.fallbackReason, "innodb_buffer_pool_size")
+			},
+		},
+		"user configuration with other options keeps the calculation": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Configuration = "[mysqld]\nlog_error_verbosity=3\n[sst]\nsst-idle-timeout=0"
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				require.NotNil(t, got)
+				assert.Contains(t, got.content, "wsrep_provider_options=")
+				assert.NotContains(t, got.content, "log_error_verbosity")
+				assert.Empty(t, got.fallbackReason)
+			},
+		},
+		"user configuration does not skip the version check": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Configuration = "[mysqld]\nmax_connections=250"
+				cr.Status.PXC.Version = "8.0.46-37.1"
+			}},
+			wantErr: config.ErrVersionMismatch,
+		},
+		"user configuration overriding the redo log falls back before the storage check": {
+			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
+				cr.Spec.PXC.Configuration = "[mysqld]\ninnodb_redo_log_capacity=104857600"
+				cr.Spec.PXC.VolumeSpec = &api.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{
+					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("2Gi")}},
+				}}
+			}},
+			check: func(t *testing.T, got *autoConfigParams) {
+				require.NotNil(t, got)
+				assert.Contains(t, got.fallbackReason, "innodb_redo_log_capacity")
 			},
 		},
 		"secret without cnf files is not a user configuration": {
@@ -1229,14 +1268,12 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.Empty(t, got.fallbackReason)
 			},
 		},
-		"user configuration without memory has nothing to tune": {
+		"user configuration without memory fails the calculation": {
 			modify: []func(cr *api.PerconaXtraDBCluster){enable, func(cr *api.PerconaXtraDBCluster) {
-				cr.Spec.PXC.Configuration = "[mysqld]\nmax_connections=250"
+				cr.Spec.PXC.Configuration = "[mysqld]\nlog_error_verbosity=3"
 				cr.Spec.PXC.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 			}},
-			check: func(t *testing.T, got *autoConfigParams) {
-				assert.Nil(t, got)
-			},
+			wantErrMsg: "memory is required for autoconfig",
 		},
 		"autoconfig falls back to autotune": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
@@ -1301,11 +1338,11 @@ func TestAutoConfigParams(t *testing.T) {
 				assert.Empty(t, got.fallbackReason)
 			},
 		},
-		"malformed user configuration fails the autotune fallback": {
+		"malformed user configuration": {
 			modify: []func(cr *api.PerconaXtraDBCluster){withResources("2", "4Gi", true), enable, func(cr *api.PerconaXtraDBCluster) {
 				cr.Spec.PXC.Configuration = "[mysqld"
 			}},
-			wantErrMsg: "autotune",
+			wantErrMsg: "parse user configuration",
 		},
 	}
 

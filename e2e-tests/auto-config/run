@@ -110,7 +110,16 @@ write_data "${cluster}" 100500 "no-proxy"
 sleep 10
 compare_data "${cluster}" "select-1" "no-proxy"
 
-desc "user configuration skips the calculation"
+desc "user configuration with other options keeps the calculation"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nlog_error_verbosity=3\n"}}}'
+retry 60 5 applied_value_is log_error_verbosity 3
+auto_config_has wsrep_provider_options
+check_applied wsrep_provider_options max_connections
+check_no_fallback
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "user configuration setting a calculated option skips the calculation"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nmax_connections=250\n"}}}'
 retry 60 5 wait_event AutoConfigFallback
 retry 60 5 auto_config_is wsrep_provider_options ""

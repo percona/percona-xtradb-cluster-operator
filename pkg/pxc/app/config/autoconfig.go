@@ -1,7 +1,9 @@
 package config
 
 import (
+	"slices"
 	"strconv"
+	"strings"
 
 	v "github.com/hashicorp/go-version"
 	"github.com/pkg/errors"
@@ -14,6 +16,7 @@ import (
 var (
 	ErrInsufficientStorage = errors.New("data volume is too small for the calculated configuration")
 	ErrVersionMismatch     = errors.New("autoConfig.version does not match the running mysql version")
+	ErrUserOverride        = errors.New("the user configuration sets calculated options")
 )
 
 const maxPreallocatedPercent = 25
@@ -24,6 +27,7 @@ type AutoConfigRequest struct {
 	Memory   *resource.Quantity
 	Storage  int64
 	LoadType api.AutoConfigLoadType
+	User     MySQLdConfig
 }
 
 func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
@@ -47,6 +51,17 @@ func AutoConfigParams(req AutoConfigRequest) (MySQLdConfig, error) {
 	params := make(MySQLdConfig, len(calculated))
 	for name, value := range calculated {
 		params[NormalizeOptionName(name)] = value
+	}
+
+	var overridden []string
+	for name := range params {
+		if req.User.Sets(name) {
+			overridden = append(overridden, name)
+		}
+	}
+	if len(overridden) > 0 {
+		slices.Sort(overridden)
+		return nil, errors.Wrap(ErrUserOverride, strings.Join(overridden, ", "))
 	}
 
 	if err := checkPreallocatedFits(req.Storage, params); err != nil {

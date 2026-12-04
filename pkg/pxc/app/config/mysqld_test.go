@@ -236,6 +236,34 @@ func TestOptionNames(t *testing.T) {
 	}
 }
 
+func TestMySQLdConfigSets(t *testing.T) {
+	tests := map[string]struct {
+		conf   string
+		option string
+		want   bool
+	}{
+		"mysqld group":           {conf: "[mysqld]\nmax_connections=250", option: "max_connections", want: true},
+		"server group":           {conf: "[server]\nmax-connections=250", option: "max_connections", want: true},
+		"no group":               {conf: "max_connections=250", option: "max_connections", want: true},
+		"loose prefix":           {conf: "[mysqld]\nloose-sync-binlog=0", option: "sync_binlog", want: true},
+		"dashed option name":     {conf: "[mysqld]\nwsrep_provider_options=pc.weight=10", option: "wsrep-provider-options", want: true},
+		"versioned mysqld group": {conf: "[mysqld-8.4]\ninnodb_buffer_pool_size=128M", option: "innodb_buffer_pool_size", want: true},
+		"versioned loose option": {conf: "[mysqld-8.4]\nloose_sync_binlog=0", option: "sync_binlog", want: true},
+		"other option":           {conf: "[mysqld]\nlog_error_verbosity=3", option: "max_connections"},
+		"sst group":              {conf: "[sst]\nmax_connections=250", option: "max_connections"},
+		"xtrabackup group":       {conf: "[xtrabackup]\ninnodb_buffer_pool_size=128M", option: "innodb_buffer_pool_size"},
+		"empty configuration":    {option: "max_connections"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			conf, err := ParseMySQLd(tc.conf)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, conf.Sets(tc.option))
+		})
+	}
+}
+
 func TestCanonicalValue(t *testing.T) {
 	tests := map[string]struct {
 		value string

@@ -44,8 +44,8 @@ type globalVariables interface {
 
 type globalVariablesConnector func(ctx context.Context, pod corev1.Pod) (globalVariables, error)
 
-func (r *ReconcilePerconaXtraDBCluster) reconcileMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) {
-	err := r.syncMySQLConfig(ctx, cr, r.connectGlobalVariables(cr))
+func (r *ReconcilePerconaXtraDBCluster) reconcileMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, templateChanged bool) {
+	err := r.syncMySQLConfig(ctx, cr, r.connectGlobalVariables(cr), templateChanged)
 	switch {
 	case err == nil:
 		r.clearWarnings(ctx, cr, naming.EventMySQLConfigSyncFailed)
@@ -73,7 +73,12 @@ func (r *ReconcilePerconaXtraDBCluster) clearWarnings(ctx context.Context, cr *a
 	}
 }
 
-func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster, connect globalVariablesConnector) error {
+func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(
+	ctx context.Context,
+	cr *api.PerconaXtraDBCluster,
+	connect globalVariablesConnector,
+	templateChanged bool,
+) error {
 	if cr.CompareVersionWith(liveConfigVersion) < 0 || cr.Spec.Pause || cr.PVCResizeInProgress() {
 		return nil
 	}
@@ -106,12 +111,17 @@ func (r *ReconcilePerconaXtraDBCluster) syncMySQLConfig(ctx context.Context, cr 
 			log.Info("mysqld configuration changed before the upgrade, restarting PXC pods")
 			r.recorder.Event(cr, corev1.EventTypeNormal, naming.EventMySQLConfigRestart, "restarting PXC pods, the configuration changed before the upgrade")
 		}
-		return r.recordMySQLConfig(ctx, cr, sts, desired, !current)
+		return r.recordMySQLConfig(ctx, cr, sts, desired, !current && !templateChanged)
 	}
 
 	changed, removed := desired.Diff(applied)
 	if len(changed) == 0 && len(removed) == 0 {
 		return nil
+	}
+
+	if templateChanged {
+		log.Info("mysqld options changed with the pod template, the rollout restarts PXC pods", "changed", changed, "removed", removed)
+		return r.writeAppliedMySQLConfig(ctx, cr, desired)
 	}
 
 	if len(removed) > 0 {

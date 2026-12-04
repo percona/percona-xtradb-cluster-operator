@@ -13,6 +13,7 @@ import (
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -48,28 +49,28 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 	cr *api.PerconaXtraDBCluster,
 	newAnnotations map[string]string,
 	smartUpdate bool,
-) error {
+) (templateChanged bool, err error) {
 	log := logf.FromContext(ctx)
 
 	if cr.PVCResizeInProgress() {
 		log.V(1).Info("PVC resize in progress, skipping statefulset", "sfs", sfs.Name())
-		return nil
+		return false, nil
 	}
 
 	res, err := r.reconcileConfigMaps(ctx, cr)
 	if err != nil {
-		return errors.Wrap(err, "reconcile config")
+		return false, errors.Wrap(err, "reconcile config")
 	}
 
 	// don't create statefulset if configmap is just created or updated
 	if res != controllerutil.OperationResultNone {
-		return nil
+		return false, nil
 	}
 
 	// embed DB configuration hash
 	configHash, err := r.getConfigHash(ctx, cr, sfs)
 	if err != nil {
-		return errors.Wrap(err, "get config hash")
+		return false, errors.Wrap(err, "get config hash")
 	}
 
 	envVarsHash, err := r.getSecretHash(ctx, cr, cr.Spec.PXC.EnvVarsSecretName, true)
@@ -79,22 +80,22 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		envVarsHash, err = r.getSecretHash(ctx, cr, cr.Spec.ProxySQL.EnvVarsSecretName, true)
 	}
 	if err != nil {
-		return errors.Wrap(err, "get env vars secret hash")
+		return false, errors.Wrap(err, "get env vars secret hash")
 	}
 
 	var vaultConfigHash, sslHash, sslInternalHash string
 	if !isHAproxy(sfs) {
 		vaultConfigHash, err = r.getSecretHash(ctx, cr, cr.Spec.VaultSecretName, true)
 		if err != nil {
-			return errors.Wrap(err, "get vault secret hash")
+			return false, errors.Wrap(err, "get vault secret hash")
 		}
 		sslHash, err = r.getSecretHash(ctx, cr, cr.Spec.PXC.SSLSecretName, !cr.TLSEnabled())
 		if err != nil {
-			return errors.Wrap(err, "get ssl secret hash")
+			return false, errors.Wrap(err, "get ssl secret hash")
 		}
 		sslInternalHash, err = r.getSecretHash(ctx, cr, cr.Spec.PXC.SSLInternalSecretName, !cr.TLSEnabled())
 		if err != nil && !k8serrors.IsNotFound(err) {
-			return errors.Wrap(err, "get internal ssl secret hash")
+			return false, errors.Wrap(err, "get internal ssl secret hash")
 		}
 	}
 
@@ -112,14 +113,14 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 	}, secrets)
 	if err != nil {
 		if k8serrors.IsNotFound(err) {
-			return nil
+			return false, nil
 		}
-		return errors.Wrap(err, "get internal secret")
+		return false, errors.Wrap(err, "get internal secret")
 	}
 
 	initImageName, err := k8s.GetInitImage(ctx, cr, r.client)
 	if err != nil {
-		return errors.Wrap(err, "failed to get initImage")
+		return false, errors.Wrap(err, "failed to get initImage")
 	}
 
 	errStsWillBeDeleted := errors.New("will be deleted")
@@ -167,30 +168,31 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		if err := k8s.SetControllerReference(cr, sts, r.scheme); err != nil {
 			return errors.Wrap(err, "set controller reference")
 		}
-		err = r.createOrUpdate(ctx, sts)
+		res, err := r.createOrUpdate(ctx, sts)
 		if err != nil {
 			return errors.Wrap(err, "update error")
 		}
+		templateChanged = podTemplateChanged(res, currentSet, sts)
 		return nil
 	})
 	if err != nil {
 		if k8serrors.IsNotFound(err) || errors.Is(err, errStsWillBeDeleted) {
-			return nil
+			return false, nil
 		}
-		return errors.Wrap(err, "failed to create or update sts")
+		return false, errors.Wrap(err, "failed to create or update sts")
 	}
 
 	if cr.Spec.UpdateStrategy != api.SmartUpdateStatefulSetStrategyType {
-		return nil
+		return templateChanged, nil
 	}
 
 	if smartUpdate {
 		if err := r.smartUpdate(ctx, sfs, cr); err != nil {
-			return errors.Wrap(err, "smart update")
+			return false, errors.Wrap(err, "smart update")
 		}
 	}
 
-	return nil
+	return templateChanged, nil
 }
 
 func (r *ReconcilePerconaXtraDBCluster) smartUpdate(ctx context.Context, sfs api.StatefulApp, cr *api.PerconaXtraDBCluster) error {
@@ -565,6 +567,10 @@ func (r *ReconcilePerconaXtraDBCluster) waitPodRestart(ctx context.Context, cr *
 
 			return false, nil
 		})
+}
+
+func podTemplateChanged(res controllerutil.OperationResult, before, after *appsv1.StatefulSet) bool {
+	return res == controllerutil.OperationResultUpdated && !equality.Semantic.DeepEqual(before.Spec.Template, after.Spec.Template)
 }
 
 func configHashAnnotationKey(cr *api.PerconaXtraDBCluster, sfs api.StatefulApp) string {

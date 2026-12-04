@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/apis"
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -319,8 +320,8 @@ func TestReconcileMySQLConfigReportsFailures(t *testing.T) {
 			recorder := record.NewFakeRecorder(10)
 			r.recorder = recorder
 
-			r.reconcileMySQLConfig(t.Context(), cr)
-			r.reconcileMySQLConfig(t.Context(), cr)
+			r.reconcileMySQLConfig(t.Context(), cr, false)
+			r.reconcileMySQLConfig(t.Context(), cr, false)
 
 			if tc.wantEvent == "" {
 				assert.Empty(t, recorder.Events)
@@ -396,7 +397,7 @@ func TestMySQLConfigEventsOncePerChange(t *testing.T) {
 	for range 3 {
 		_, err := r.reconcileAutotuneConfigMap(t.Context(), cr)
 		require.NoError(t, err)
-		r.reconcileMySQLConfig(t.Context(), cr)
+		r.reconcileMySQLConfig(t.Context(), cr, false)
 	}
 	require.Len(t, recorder.Events, 1)
 	assert.Contains(t, <-recorder.Events, naming.EventAutoConfigVersionMismatch)
@@ -447,8 +448,8 @@ func TestSyncMySQLConfigChangeEvents(t *testing.T) {
 			recorder := record.NewFakeRecorder(10)
 			r.recorder = recorder
 
-			require.NoError(t, r.syncMySQLConfig(t.Context(), cr, connectTo(tc.db, nil)))
-			require.NoError(t, r.syncMySQLConfig(t.Context(), cr, connectTo(tc.db, nil)))
+			require.NoError(t, r.syncMySQLConfig(t.Context(), cr, connectTo(tc.db, nil), false))
+			require.NoError(t, r.syncMySQLConfig(t.Context(), cr, connectTo(tc.db, nil), false))
 
 			if tc.wantEvent == "" {
 				assert.Empty(t, recorder.Events)
@@ -706,7 +707,7 @@ func TestSyncMySQLConfigClientErrors(t *testing.T) {
 			}
 			r := newConfigReconcilerWithFuncs(t, tc.funcs, objs...)
 
-			err := r.syncMySQLConfig(t.Context(), cr, connectTo(&fakeGlobalVariables{}, nil))
+			err := r.syncMySQLConfig(t.Context(), cr, connectTo(&fakeGlobalVariables{}, nil), false)
 			require.ErrorIs(t, err, errAPI)
 			assert.ErrorContains(t, err, tc.wantErrMsg)
 		})
@@ -717,7 +718,7 @@ func TestSyncMySQLConfigMalformedRecord(t *testing.T) {
 	cr := newMySQLConfigCR()
 	r := newConfigReconciler(t, cr, newMySQLConfigSts(cr), newAppliedRecord(cr, "{"))
 
-	err := r.syncMySQLConfig(t.Context(), cr, connectTo(&fakeGlobalVariables{}, nil))
+	err := r.syncMySQLConfig(t.Context(), cr, connectTo(&fakeGlobalVariables{}, nil), false)
 	require.ErrorContains(t, err, "parse secret/cluster1-pxc-applied-config")
 }
 
@@ -811,15 +812,16 @@ func TestSyncMySQLConfig(t *testing.T) {
 	stale := config.MySQLdConfig{"max_connections": "100"}
 
 	tests := map[string]struct {
-		cr          func() *api.PerconaXtraDBCluster
-		sts         func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet
-		applied     config.MySQLdConfig
-		podsReady   bool
-		db          *fakeGlobalVariables
-		wantApplied config.MySQLdConfig
-		wantRestart bool
-		wantSet     map[string]string
-		wantErrMsg  string
+		cr              func() *api.PerconaXtraDBCluster
+		sts             func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet
+		applied         config.MySQLdConfig
+		podsReady       bool
+		db              *fakeGlobalVariables
+		templateChanged bool
+		wantApplied     config.MySQLdConfig
+		wantRestart     bool
+		wantSet         map[string]string
+		wantErrMsg      string
 	}{
 		"older cr version keeps restarting through the config hash": {
 			cr: func() *api.PerconaXtraDBCluster {
@@ -871,6 +873,39 @@ func TestSyncMySQLConfig(t *testing.T) {
 			applied:     config.MySQLdConfig{"max_connections": "200", "sync_binlog": "1"},
 			wantApplied: desired,
 			wantRestart: true,
+		},
+		"removed option restarts with the pod template change": {
+			cr:              newMySQLConfigCR,
+			sts:             newMySQLConfigSts,
+			applied:         config.MySQLdConfig{"max_connections": "200", "sync_binlog": "1"},
+			templateChanged: true,
+			wantApplied:     desired,
+		},
+		"changed option restarts with the pod template change": {
+			cr:              newMySQLConfigCR,
+			sts:             newMySQLConfigSts,
+			applied:         stale,
+			podsReady:       true,
+			db:              &fakeGlobalVariables{},
+			templateChanged: true,
+			wantApplied:     desired,
+		},
+		"first pass on an upgraded cluster restarts with the pod template change": {
+			cr: newMySQLConfigCR,
+			sts: func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+				sts := newMySQLConfigSts(cr)
+				sts.Spec.Template.Annotations = map[string]string{configHashAnnotation: "stale"}
+				return sts
+			},
+			templateChanged: true,
+			wantApplied:     desired,
+		},
+		"nothing changed with a pod template change": {
+			cr:              newMySQLConfigCR,
+			sts:             newMySQLConfigSts,
+			applied:         desired,
+			templateChanged: true,
+			wantApplied:     desired,
 		},
 		"first pass on an upgraded cluster that runs the configuration": {
 			cr: newMySQLConfigCR,
@@ -1021,7 +1056,7 @@ func TestSyncMySQLConfig(t *testing.T) {
 				db = tc.db
 			}
 
-			err := r.syncMySQLConfig(t.Context(), cr, connectTo(db, nil))
+			err := r.syncMySQLConfig(t.Context(), cr, connectTo(db, nil), tc.templateChanged)
 			if tc.wantErrMsg != "" {
 				require.ErrorContains(t, err, tc.wantErrMsg)
 			} else {
@@ -1370,6 +1405,73 @@ func TestSetHashAnnotations(t *testing.T) {
 			assert.Equal(t, tc.want, tc.current)
 		})
 	}
+}
+
+func TestPodTemplateChanged(t *testing.T) {
+	withVolume := func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+		sts := newMySQLConfigSts(cr)
+		sts.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "config"}}
+		return sts
+	}
+	scaled := func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet {
+		sts := newMySQLConfigSts(cr)
+		sts.Spec.Replicas = new(int32(5))
+		sts.Labels = map[string]string{"new": "label"}
+		return sts
+	}
+
+	tests := map[string]struct {
+		res   controllerutil.OperationResult
+		after func(cr *api.PerconaXtraDBCluster) *appsv1.StatefulSet
+		want  bool
+	}{
+		"template updated": {
+			res:   controllerutil.OperationResultUpdated,
+			after: withVolume,
+			want:  true,
+		},
+		"replicas and metadata updated": {
+			res:   controllerutil.OperationResultUpdated,
+			after: scaled,
+		},
+		"created": {
+			res:   controllerutil.OperationResultCreated,
+			after: withVolume,
+		},
+		"unchanged": {
+			res:   controllerutil.OperationResultNone,
+			after: withVolume,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newMySQLConfigCR()
+			assert.Equal(t, tc.want, podTemplateChanged(tc.res, newMySQLConfigSts(cr), tc.after(cr)))
+		})
+	}
+}
+
+func TestCreateOrUpdateResult(t *testing.T) {
+	cr := newMySQLConfigCR()
+	r := newConfigReconciler(t, cr)
+
+	res, err := r.createOrUpdate(t.Context(), newMySQLConfigSts(cr))
+	require.NoError(t, err)
+	assert.Equal(t, controllerutil.OperationResultCreated, res)
+
+	res, err = r.createOrUpdate(t.Context(), newMySQLConfigSts(cr))
+	require.NoError(t, err)
+	assert.Equal(t, controllerutil.OperationResultNone, res)
+
+	sts := newMySQLConfigSts(cr)
+	sts.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "config"}}
+	res, err = r.createOrUpdate(t.Context(), sts)
+	require.NoError(t, err)
+	assert.Equal(t, controllerutil.OperationResultUpdated, res)
+
+	_, err = newConfigReconcilerWithFuncs(t, interceptor.Funcs{Update: failUpdate[*appsv1.StatefulSet]()}, cr, newMySQLConfigSts(cr)).createOrUpdate(t.Context(), sts)
+	require.ErrorIs(t, err, errAPI)
 }
 
 func TestGetConfigHashExcludesLiveConfig(t *testing.T) {

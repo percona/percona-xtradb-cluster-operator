@@ -76,6 +76,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - logrotate
           command:
@@ -100,6 +102,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - mysqld
           command:
@@ -280,6 +284,11 @@ spec:
             secretName: some-name-mysql-init
         - emptyDir: {}
           name: bin
+        - configMap:
+            defaultMode: 420
+            name: some-name-audit-flag
+            optional: true
+          name: audit-flag
   updateStrategy:
     rollingUpdate:
       partition: 0

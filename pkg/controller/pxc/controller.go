@@ -40,6 +40,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/audit"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/util"
@@ -81,6 +82,8 @@ func newReconciler(ctx context.Context, mgr manager.Manager) (reconcile.Reconcil
 		clientcmd:     cli,
 		lockers:       newLockStore(),
 		recorder:      mgr.GetEventRecorderFor(naming.OperatorController),
+
+		newAuditClusterFunc: newSQLAuditCluster,
 	}, nil
 }
 
@@ -167,6 +170,8 @@ type ReconcilePerconaXtraDBCluster struct {
 	certWaitPoll       time.Duration
 	certWaitTimeout    time.Duration
 	stsPodsDeleteDelay time.Duration
+
+	newAuditClusterFunc func(cl client.Client, cr *api.PerconaXtraDBCluster) audit.Cluster
 }
 
 type lockStore struct {
@@ -482,6 +487,10 @@ func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request r
 		if err != nil {
 			log.Info("reconcile replication error", "err", err.Error())
 		}
+	}
+
+	if err := r.reconcileAuditLog(ctx, o); err != nil {
+		log.Info("reconcile audit log error", "err", err.Error())
 	}
 
 	err = r.reconcileBackups(ctx, o)

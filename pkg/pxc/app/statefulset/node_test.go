@@ -1,9 +1,11 @@
 package statefulset
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -385,6 +387,7 @@ func TestLogCollectorContainer(t *testing.T) {
 
 	datadirMount := corev1.VolumeMount{Name: naming.DataVolumeName, MountPath: "/var/lib/mysql"}
 	binMount := corev1.VolumeMount{Name: naming.BinVolumeName, MountPath: naming.BinVolumeMountPath}
+	auditFlagMount := corev1.VolumeMount{Name: "audit-flag", MountPath: "/etc/percona-audit"}
 
 	tests := map[string]struct {
 		crVersion      string
@@ -418,8 +421,8 @@ func TestLogCollectorContainer(t *testing.T) {
 				}
 			},
 		},
-		"1.20+ basic": {
-			crVersion: version.Version(),
+		"1.20.0 has no audit flag mount": {
+			crVersion: "1.20.0",
 			logCollector: &api.LogCollectorSpec{
 				Image:           "test-log-image",
 				ImagePullPolicy: corev1.PullAlways,
@@ -446,6 +449,38 @@ func TestLogCollectorContainer(t *testing.T) {
 						Args:         []string{"logrotate"},
 						Command:      []string{"/opt/percona/logcollector/entrypoint.sh"},
 						VolumeMounts: []corev1.VolumeMount{datadirMount, binMount},
+					},
+				}
+			},
+		},
+		"1.20+ basic": {
+			crVersion: version.Version(),
+			logCollector: &api.LogCollectorSpec{
+				Image:           "test-log-image",
+				ImagePullPolicy: corev1.PullAlways,
+			},
+			expectedResult: func() []corev1.Container {
+				return []corev1.Container{
+					{
+						Name:            "logs",
+						Image:           "test-log-image",
+						ImagePullPolicy: corev1.PullAlways,
+						Env:             baseLogProcEnvs(true),
+						EnvFrom:         baseEnvFrom,
+						Command:         []string{"/opt/percona/logcollector/entrypoint.sh"},
+						Args:            []string{"fluent-bit"},
+						VolumeMounts:    []corev1.VolumeMount{datadirMount, binMount, auditFlagMount},
+					},
+					{
+						Name:            "logrotate",
+						Image:           "test-log-image",
+						ImagePullPolicy: corev1.PullAlways,
+						Env: append(baseLogRotEnvs(), corev1.EnvVar{
+							Name: "LOGROTATE_STATUS_FILE", Value: "/var/lib/mysql/logrotate.status",
+						}),
+						Args:         []string{"logrotate"},
+						Command:      []string{"/opt/percona/logcollector/entrypoint.sh"},
+						VolumeMounts: []corev1.VolumeMount{datadirMount, binMount, auditFlagMount},
 					},
 				}
 			},
@@ -502,6 +537,7 @@ func TestLogCollectorContainer(t *testing.T) {
 							datadirMount,
 							{Name: "logcollector-config", MountPath: "/opt/percona/logcollector/fluentbit/custom"},
 							binMount,
+							auditFlagMount,
 						},
 					},
 					{
@@ -513,7 +549,7 @@ func TestLogCollectorContainer(t *testing.T) {
 						}),
 						Args:         []string{"logrotate"},
 						Command:      []string{"/opt/percona/logcollector/entrypoint.sh"},
-						VolumeMounts: []corev1.VolumeMount{datadirMount, binMount},
+						VolumeMounts: []corev1.VolumeMount{datadirMount, binMount, auditFlagMount},
 					},
 				}
 			},
@@ -539,6 +575,7 @@ func TestLogCollectorContainer(t *testing.T) {
 							datadirMount,
 							{Name: "hookscript", MountPath: "/opt/percona/hookscript"},
 							binMount,
+							auditFlagMount,
 						},
 					},
 					{
@@ -550,7 +587,7 @@ func TestLogCollectorContainer(t *testing.T) {
 						}),
 						Args:         []string{"logrotate"},
 						Command:      []string{"/opt/percona/logcollector/entrypoint.sh"},
-						VolumeMounts: []corev1.VolumeMount{datadirMount, binMount},
+						VolumeMounts: []corev1.VolumeMount{datadirMount, binMount, auditFlagMount},
 					},
 				}
 			},
@@ -574,7 +611,7 @@ func TestLogCollectorContainer(t *testing.T) {
 						EnvFrom:         baseEnvFrom,
 						Command:         []string{"/opt/percona/logcollector/entrypoint.sh"},
 						Args:            []string{"fluent-bit"},
-						VolumeMounts:    []corev1.VolumeMount{datadirMount, binMount},
+						VolumeMounts:    []corev1.VolumeMount{datadirMount, binMount, auditFlagMount},
 					},
 					{
 						Name:            "logrotate",
@@ -589,6 +626,7 @@ func TestLogCollectorContainer(t *testing.T) {
 							datadirMount,
 							{Name: LogRotateConfigVolumeName, MountPath: LogRotateConfigDir},
 							binMount,
+							auditFlagMount,
 						},
 					},
 				}
@@ -613,7 +651,7 @@ func TestLogCollectorContainer(t *testing.T) {
 						EnvFrom:         baseEnvFrom,
 						Command:         []string{"/opt/percona/logcollector/entrypoint.sh"},
 						Args:            []string{"fluent-bit"},
-						VolumeMounts:    []corev1.VolumeMount{datadirMount, binMount},
+						VolumeMounts:    []corev1.VolumeMount{datadirMount, binMount, auditFlagMount},
 					},
 					{
 						Name:            "logrotate",
@@ -628,6 +666,7 @@ func TestLogCollectorContainer(t *testing.T) {
 							datadirMount,
 							{Name: LogRotateConfigVolumeName, MountPath: LogRotateConfigDir},
 							binMount,
+							auditFlagMount,
 						},
 					},
 				}
@@ -692,6 +731,7 @@ func TestLogCollectorContainer(t *testing.T) {
 							{Name: "logcollector-config", MountPath: "/opt/percona/logcollector/fluentbit/custom"},
 							{Name: "hookscript", MountPath: "/opt/percona/hookscript"},
 							binMount,
+							auditFlagMount,
 						},
 					},
 					{
@@ -708,6 +748,7 @@ func TestLogCollectorContainer(t *testing.T) {
 							datadirMount,
 							{Name: LogRotateConfigVolumeName, MountPath: LogRotateConfigDir},
 							binMount,
+							auditFlagMount,
 						},
 					},
 				}
@@ -826,5 +867,78 @@ func defaultExpectedContainer() corev1.Container {
 		LivenessProbe: app.Probe(&corev1.Probe{
 			TimeoutSeconds: 5,
 		}, "/var/lib/mysql/liveness-check.sh"),
+	}
+}
+
+func TestVolumesAuditFlag(t *testing.T) {
+	vg := func(_ context.Context, _, cvName, cmName string, _ bool) (corev1.Volume, error) {
+		return app.GetConfigVolumes(cvName, cmName), nil
+	}
+	volumes := func(t *testing.T, crVersion string, logCollector bool, auditLog *api.AuditLogSpec) []corev1.Volume {
+		t.Helper()
+		cr := &api.PerconaXtraDBCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "test-ns"},
+			Spec: api.PerconaXtraDBClusterSpec{
+				CRVersion:    crVersion,
+				PXC:          &api.PXCSpec{AuditLog: auditLog, PodSpec: &api.PodSpec{VolumeSpec: &api.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+				LogCollector: &api.LogCollectorSpec{Enabled: logCollector},
+			},
+		}
+		vol, err := (&Node{cr: cr}).Volumes(context.Background(), cr.Spec.PXC.PodSpec, cr, vg)
+		require.NoError(t, err)
+		return vol.Volumes
+	}
+	find := func(vols []corev1.Volume) *corev1.Volume {
+		for i := range vols {
+			if vols[i].Name == "audit-flag" {
+				return &vols[i]
+			}
+		}
+		return nil
+	}
+
+	t.Run("1.21.0 mounts the flag ConfigMap as optional", func(t *testing.T) {
+		v := find(volumes(t, "1.21.0", true, nil))
+		require.NotNil(t, v)
+		require.NotNil(t, v.ConfigMap)
+		assert.Equal(t, "test-cluster-audit-flag", v.ConfigMap.Name)
+		require.NotNil(t, v.ConfigMap.Optional)
+		assert.True(t, *v.ConfigMap.Optional)
+	})
+
+	t.Run("1.20.0 has no flag volume", func(t *testing.T) {
+		assert.Nil(t, find(volumes(t, "1.20.0", true, nil)))
+	})
+
+	t.Run("1.21.0 without the log collector has no flag volume", func(t *testing.T) {
+		assert.Nil(t, find(volumes(t, "1.21.0", false, nil)))
+	})
+
+	t.Run("auditLog does not change the volumes", func(t *testing.T) {
+		assert.Equal(t, volumes(t, "1.21.0", true, nil), volumes(t, "1.21.0", true, &api.AuditLogSpec{Enabled: true, Filter: `{"filter":{"log":true}}`}))
+	})
+}
+
+func TestAppContainerDoesNotMountTheAuditFlag(t *testing.T) {
+	tests := map[string]*api.AuditLogSpec{
+		"field not set": nil,
+		"field on":      {Enabled: true},
+	}
+	for name, auditLog := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := &api.PerconaXtraDBCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "test-ns", UID: "test-uid"},
+				Spec: api.PerconaXtraDBClusterSpec{
+					CRVersion:    "1.21.0",
+					PXC:          &api.PXCSpec{AuditLog: auditLog, PodSpec: &api.PodSpec{Image: "test-image"}},
+					LogCollector: &api.LogCollectorSpec{Enabled: true},
+				},
+			}
+			c, err := (&Node{cr: cr}).AppContainer(t.Context(), test.BuildFakeClient(cr), cr.Spec.PXC.PodSpec, "my-secret", cr, nil)
+			require.NoError(t, err)
+			for _, m := range c.VolumeMounts {
+				assert.NotEqual(t, AuditFlagVolumeName, m.Name)
+			}
+		})
 	}
 }

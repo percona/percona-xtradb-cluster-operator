@@ -5,7 +5,7 @@ set -o xtrace
 
 function log() {
 	set +o xtrace
-	echo "[$(date +%Y-%m-%dT%H:%M:%S%z)]" $*
+	echo "[$(date +%Y-%m-%dT%H:%M:%S%z)]" "$*"
 	set -o xtrace
 }
 
@@ -36,13 +36,12 @@ function wait_for_mysql() {
 	log "MySQL host ${h} is up and running."
 }
 
-function proxysql_admin_exec() {
+function proxysql_admin_exec() (
+	set +o xtrace
 	local server="$1"
 	local query="$2"
-	set +o xtrace
 	MYSQL_PWD="${PROXY_ADMIN_PASSWORD:-admin}" timeout 600 mysql -h "${server}" -P6032 -u "${PROXY_ADMIN_USER:-admin}" -s -NB -e "${query}"
-	set -o xtrace
-}
+)
 
 function wait_for_proxy() {
 	local h=127.0.0.1
@@ -63,6 +62,37 @@ function wait_for_proxy() {
 	log "ProxySQL is up and running."
 }
 
+# sync_query_rules replaces the per-user rules created by --add-query-rule
+# (CR version < 1.21.0) with two rules shared by all users.
+function sync_query_rules() {
+	# Read-only clusters with the scheduler never had query rules: the scheduler
+	# runs them in loadbal mode, where --add-query-rule is ignored.
+	if [[ ${PXC_READ_ONLY:-false} == "true" && ${SCHEDULER_ENABLED:-false} == "true" ]]; then
+		return 0
+	fi
+
+	local tag="percona-operator:shared-read-write"
+	local legacy="username IS NOT NULL AND COALESCE(comment, '') = '' AND active = 1 AND apply = 1
+		AND ((destination_hostgroup = 11 AND match_digest = '^SELECT.*FOR UPDATE')
+		  OR (destination_hostgroup = 10 AND match_digest IN ('^SELECT', '^SELECT ')))"
+
+	if [[ "$(proxysql_admin_exec 127.0.0.1 "SELECT
+		(SELECT COUNT(*) FROM mysql_query_rules WHERE ${legacy}),
+		(SELECT COUNT(*) FROM mysql_query_rules WHERE comment = '${tag}');")" == $'0\t2' ]]; then
+		return 0
+	fi
+
+	log "Replacing per-user query rules with shared rules"
+	proxysql_admin_exec 127.0.0.1 "
+		DELETE FROM mysql_query_rules WHERE comment = '${tag}' OR (${legacy});
+		INSERT INTO mysql_query_rules (rule_id, active, match_digest, destination_hostgroup, apply, comment)
+			SELECT COALESCE(MAX(rule_id), 0) + 1, 1, '^SELECT.*FOR UPDATE', 11, 1, '${tag}' FROM mysql_query_rules;
+		INSERT INTO mysql_query_rules (rule_id, active, match_digest, destination_hostgroup, apply, comment)
+			SELECT COALESCE(MAX(rule_id), 0) + 1, 1, '^SELECT ', 10, 1, '${tag}' FROM mysql_query_rules;
+		LOAD MYSQL QUERY RULES TO RUNTIME;
+		SAVE MYSQL QUERY RULES TO DISK;"
+}
+
 function main() {
 	log "Running $0"
 
@@ -70,6 +100,10 @@ function main() {
 	local pod_zero
 	local update_weights
 	local hosts
+	local ADD_QUERY_RULE_ARG=""
+	if [[ ${SHARED_QUERY_RULES:-false} != "true" ]]; then
+		ADD_QUERY_RULE_ARG="--add-query-rule"
+	fi
 
 	sleep 15s # wait for evs.inactive_timeout
 
@@ -143,8 +177,8 @@ function main() {
 			proxysql_admin_exec "127.0.0.1" "${update_weights}; LOAD MYSQL SERVERS TO RUNTIME;"
 		fi
 
-	  # if PXC_READ_ONLY=false and there is no writer, we need to update the cluster
-	  if [[ ${PXC_READ_ONLY} == "false" && "$(proxysql_admin_exec 127.0.0.1 'SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers WHERE hostgroup_id=11;')" == 0 ]]; then
+		# if PXC_READ_ONLY=false and there is no writer, we need to update the cluster
+		if [[ ${PXC_READ_ONLY} == "false" && "$(proxysql_admin_exec 127.0.0.1 'SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers WHERE hostgroup_id=11;')" == 0 ]]; then
 			percona-scheduler-admin \
 				--config-file=${PERCONA_SCHEDULER_CFG} \
 				--write-node="${pod_zero}.${service}:3306" \
@@ -152,7 +186,7 @@ function main() {
 				--remove-all-servers \
 				--force
 			proxysql_admin_exec "127.0.0.1" "${update_weights}; LOAD MYSQL SERVERS TO RUNTIME;"
-  	fi
+		fi
 
 		# update weights if ProxySQL is restarted
 		if [[ "$(proxysql_admin_exec 127.0.0.1 'SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers WHERE weight=1000;')" > 0 ]]; then
@@ -162,7 +196,7 @@ function main() {
 		percona-scheduler-admin \
 			--config-file=${PERCONA_SCHEDULER_CFG} \
 			--sync-multi-cluster-users \
-			--add-query-rule
+			$ADD_QUERY_RULE_ARG
 
 		percona-scheduler-admin \
 			--config-file=${PERCONA_SCHEDULER_CFG} \
@@ -187,7 +221,7 @@ function main() {
 			--config-file=/etc/proxysql-admin.cnf \
 			--cluster-hostname="${pod_zero}.${service}" \
 			--sync-multi-cluster-users \
-			--add-query-rule \
+			$ADD_QUERY_RULE_ARG \
 			--disable-updates \
 			--force
 
@@ -195,6 +229,10 @@ function main() {
 			--config-file=/etc/proxysql-admin.cnf \
 			--cluster-hostname="${pod_zero}.${service}" \
 			--update-mysql-version
+	fi
+
+	if [[ ${SHARED_QUERY_RULES:-false} == "true" ]]; then
+		sync_query_rules
 	fi
 
 	log "All done!"

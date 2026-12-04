@@ -437,6 +437,9 @@ func TestSidecarContainers_ProxySQL(t *testing.T) {
 			assert.NoError(t, err)
 
 			expected := tt.expectedContainers()
+			if cr.CompareVersionWith("1.21.0") >= 0 {
+				expected[0].Env = append(expected[0].Env, corev1.EnvVar{Name: "SHARED_QUERY_RULES", Value: "true"})
+			}
 			assert.Len(t, containers, len(expected))
 			for i, c := range containers {
 				assert.Equal(t, expected[i], c)

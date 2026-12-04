@@ -832,6 +832,42 @@ check_proxysql_hostgroup() {
 	done
 }
 
+check_shared_query_rules() {
+	local cluster="$1"
+	local admin_pass proxy_size i result
+	admin_pass=$(getSecretData "internal-${cluster}" proxyadmin)
+	proxy_size=$(get_proxy_size "$cluster")
+
+	for ((i = 0; i < proxy_size; i++)); do
+		result=$(run_mysql_local \
+			"SELECT COUNT(*) FROM runtime_mysql_query_rules WHERE comment = 'percona-operator:shared-read-write' AND username IS NULL;
+			SELECT COUNT(*) FROM runtime_mysql_query_rules WHERE username IS NOT NULL;" \
+			"-h127.0.0.1 -P6032 -uproxyadmin -p'${admin_pass}'" "${cluster}-proxysql-${i}" proxysql)
+		if [[ ${result} != $'2\n0' ]]; then
+			echo "ERROR: expected 2 shared and 0 per-user query rules on ${cluster}-proxysql-${i}, got: ${result}" >&2
+			return 1
+		fi
+	done
+}
+
+test_query_rules_migration() {
+	local cluster="$1"
+	local pod="${cluster}-proxysql-0"
+	local admin_pass
+	admin_pass=$(getSecretData "internal-${cluster}" proxyadmin)
+
+	run_mysql_local \
+		"DELETE FROM mysql_query_rules;
+		INSERT INTO mysql_query_rules (rule_id, username, active, match_digest, destination_hostgroup, apply)
+		VALUES (100, 'root', 1, '^SELECT.*FOR UPDATE', 11, 1), (101, 'root', 1, '^SELECT ', 10, 1);
+		SAVE MYSQL QUERY RULES TO DISK;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -p'${admin_pass}'" "$pod" proxysql
+
+	kubectl_bin delete pod "$pod"
+	wait_pod "$pod"
+	retry 30 2 check_shared_query_rules "$cluster"
+}
+
 get_pod_name() {
 	local ip=$1
 	kubectl_bin get pods -o json | jq -r '.items[] | select(.status.podIP == "'$ip'") | .metadata.name'

@@ -463,7 +463,6 @@ const (
 
 type AuditLogStatus struct {
 	State                    AuditLogState                `json:"state,omitempty"`
-	Rules                    []AuditLogRuleStatus         `json:"rules,omitempty"`
 	Ready                    int32                        `json:"ready"`
 	Size                     int32                        `json:"size"`
 	Message                  string                       `json:"message,omitempty"`
@@ -472,12 +471,6 @@ type AuditLogStatus struct {
 	LastChecked              *metav1.Time                 `json:"lastChecked,omitempty"`
 	InstallAttemptGeneration int64                        `json:"installAttemptGeneration,omitempty"`
 	Pods                     map[string]AuditLogPodStatus `json:"pods,omitempty"`
-}
-
-type AuditLogRuleStatus struct {
-	User   string `json:"user"`
-	Filter string `json:"filter"`
-	Source string `json:"source"`
 }
 
 type AuditLogPodStatus struct {

@@ -44,6 +44,7 @@ type fakeAuditCluster struct {
 	refuse       map[string]bool
 	refuseUser   map[string]bool
 	setFilterErr error
+	filtersErr   error
 	rotateErr    map[string]error
 	unreachable  map[string]bool
 	notActive    map[string]bool
@@ -124,6 +125,9 @@ func (n *fakeAuditNode) LegacyAuditPluginActive(context.Context) (bool, error) {
 }
 
 func (n *fakeAuditNode) AuditFilters(context.Context) (map[string]uint64, error) {
+	if n.f.filtersErr != nil {
+		return nil, n.f.filtersErr
+	}
 	out := make(map[string]uint64)
 	if n.f.noRows[n.pod] {
 		return out, nil
@@ -262,6 +266,7 @@ var auditPodStart = time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 
 func auditCR() *api.PerconaXtraDBCluster {
 	cr := newCR("audit", "ns")
+	cr.Generation = 1
 	cr.Spec.CRVersion = "1.21.0"
 	cr.Spec.LogCollector = &api.LogCollectorSpec{Enabled: true}
 	cr.Spec.PXC.AuditLog = &api.AuditLogSpec{Enabled: true}
@@ -332,7 +337,7 @@ func auditReconciler(t *testing.T, fa *fakeAuditCluster, exec *fakeExec, objs ..
 func flagValue(t *testing.T, cl client.Client, cr *api.PerconaXtraDBCluster) (string, bool) {
 	t.Helper()
 	cm := &corev1.ConfigMap{}
-	err := cl.Get(context.Background(), types.NamespacedName{Name: config.AuditFlagConfigMapName(cr.Name), Namespace: cr.Namespace}, cm)
+	err := cl.Get(t.Context(), types.NamespacedName{Name: config.AuditFlagConfigMapName(cr.Name), Namespace: cr.Namespace}, cm)
 	if k8serrors.IsNotFound(err) {
 		return "", false
 	}
@@ -349,7 +354,6 @@ func enabledStatus(cr *api.PerconaXtraDBCluster, wanted []audit.Rule, lastChecke
 	checked := metav1.NewTime(lastChecked)
 	return &api.AuditLogStatus{
 		State:       api.AuditLogStateEnabled,
-		Rules:       []api.AuditLogRuleStatus{{User: "%", Filter: audit.DefaultFilterName, Source: audit.SourceDefault}},
 		Ready:       3,
 		Size:        3,
 		RulesHash:   audit.RulesHash(wanted),
@@ -484,7 +488,7 @@ func TestReconcileAuditLog_Guards(t *testing.T) {
 			}
 			r := auditReconciler(t, fa, nil, objs...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			require.NotNil(t, cr.Status.AuditLog)
 			assert.Equal(t, tt.state, cr.Status.AuditLog.State)
 			assert.Contains(t, cr.Status.AuditLog.Message, tt.message)
@@ -502,12 +506,12 @@ func TestReconcileAuditLog_NeverEnabledDoesOneRead(t *testing.T) {
 	fa := newFakeAuditCluster()
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, 1, fa.connects)
 	require.NotNil(t, cr.Status.AuditLog)
 	assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, 1, fa.connects)
 	assert.Empty(t, fa.log)
 }
@@ -517,13 +521,13 @@ func TestReconcileAuditLog_EnableWritesFlagAndStatus(t *testing.T) {
 	fa := newFakeAuditCluster()
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	value, exists := flagValue(t, r.client, cr)
 	require.True(t, exists)
 	assert.Equal(t, "true", value)
 	cm := &corev1.ConfigMap{}
-	require.NoError(t, r.client.Get(context.Background(), types.NamespacedName{Name: "audit-audit-flag", Namespace: cr.Namespace}, cm))
+	require.NoError(t, r.client.Get(t.Context(), types.NamespacedName{Name: "audit-audit-flag", Namespace: cr.Namespace}, cm))
 	require.Len(t, cm.OwnerReferences, 1)
 	assert.Equal(t, cr.Name, cm.OwnerReferences[0].Name)
 
@@ -532,7 +536,7 @@ func TestReconcileAuditLog_EnableWritesFlagAndStatus(t *testing.T) {
 	assert.Equal(t, api.AuditLogStateEnabled, st.State)
 	assert.EqualValues(t, 3, st.Ready)
 	assert.EqualValues(t, 3, st.Size)
-	assert.Equal(t, []api.AuditLogRuleStatus{{User: "%", Filter: audit.DefaultFilterName, Source: audit.SourceDefault}}, st.Rules)
+	assert.Equal(t, audit.DefaultFilterName, fa.rules["%"])
 	assert.NotEmpty(t, st.RulesHash)
 	assert.NotNil(t, st.LastChecked)
 	assert.Len(t, st.Pods, 3)
@@ -547,7 +551,7 @@ func TestReconcileAuditLog_DisableRemovesAndClearsFlag(t *testing.T) {
 	cr.Spec.PXC.AuditLog.Enabled = false
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, map[string]string{"app@%": "mine"}, fa.rules)
 	assert.NotContains(t, fa.filters, audit.DefaultFilterName)
@@ -557,7 +561,6 @@ func TestReconcileAuditLog_DisableRemovesAndClearsFlag(t *testing.T) {
 	require.NotNil(t, cr.Status.AuditLog)
 	assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "app@% -> mine")
-	assert.Empty(t, cr.Status.AuditLog.Rules)
 }
 
 func TestReconcileAuditLog_EnablesWithAndWithoutTheLogCollector(t *testing.T) {
@@ -589,7 +592,7 @@ func TestReconcileAuditLog_EnablesWithAndWithoutTheLogCollector(t *testing.T) {
 			fa := newFakeAuditCluster()
 			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 			st := cr.Status.AuditLog
 			require.NotNil(t, st)
@@ -615,7 +618,7 @@ func TestReconcileAuditLog_LogCollectorSwitchedOffKeepsTheRules(t *testing.T) {
 	}
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, pods...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, map[string]string{"%": audit.DefaultFilterName}, fa.rules)
 	assert.Contains(t, fa.filters, audit.DefaultFilterName)
@@ -662,13 +665,13 @@ func TestReconcileAuditLog_WaitsWhileARestoreRuns(t *testing.T) {
 			}
 			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, restore, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			assert.Equal(t, 0, fa.connects)
 			assert.Empty(t, fa.log)
 
 			restore.Status.State = api.RestoreSucceeded
-			require.NoError(t, r.client.Update(context.Background(), restore))
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.client.Update(t.Context(), restore))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			assert.Equal(t, tt.state, cr.Status.AuditLog.State)
 			assert.NotEmpty(t, fa.log)
 		})
@@ -685,7 +688,7 @@ func TestReconcileAuditLog_RestoreStuckBeforeStoppingTheClusterDoesNotBlock(t *t
 	}
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, restore, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.NotEmpty(t, fa.log)
 }
@@ -696,7 +699,7 @@ func TestReconcileAuditLog_SkipsWhenFresh(t *testing.T) {
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, 0, fa.connects)
 }
 
@@ -706,7 +709,7 @@ func TestReconcileAuditLog_RechecksWhenOld(t *testing.T) {
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-11*time.Minute))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.NotZero(t, fa.connects)
 	assert.Empty(t, fa.log)
 	assert.True(t, cr.Status.AuditLog.LastChecked.After(time.Now().Add(-time.Minute)))
@@ -720,7 +723,7 @@ func TestReconcileAuditLog_RechecksAfterPodRestart(t *testing.T) {
 	pods[1].(*corev1.Pod).Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(auditPodStart.Add(time.Hour))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, pods...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.NotZero(t, fa.connects)
 	assert.Empty(t, fa.log)
 	assert.Equal(t, auditPodStart.Add(time.Hour), cr.Status.AuditLog.Pods[cr.Name+"-pxc-1"].StartedAt.Time.UTC())
@@ -732,7 +735,7 @@ func TestReconcileAuditLog_FlagRestoredWithRotation(t *testing.T) {
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, 3, fa.count(":rotate"))
 	assert.Equal(t, 0, fa.count(":flush"))
@@ -749,7 +752,7 @@ func TestReconcileAuditLog_FailedEnableRotatesEachPodOnce(t *testing.T) {
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
 	for range 3 {
-		require.Error(t, r.reconcileAuditLog(context.Background(), cr))
+		require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "audit file not rotated on "+cr.Name+"-pxc-2")
 	}
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "no space left")
@@ -759,7 +762,7 @@ func TestReconcileAuditLog_FailedEnableRotatesEachPodOnce(t *testing.T) {
 	assert.False(t, exists)
 
 	delete(fa.rotateErr, cr.Name+"-pxc-2")
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.Equal(t, 3, fa.count(":rotate"))
 	for name, rec := range cr.Status.AuditLog.Pods {
@@ -796,7 +799,7 @@ func TestReconcileAuditLog_InstallFailure(t *testing.T) {
 			fa.installed = false
 			r := auditReconciler(t, fa, tt.exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 			require.Len(t, tt.exec.commands, 1)
 			assert.Contains(t, tt.exec.commands[0], "audit-pxc-0/pxc:")
@@ -833,11 +836,11 @@ func TestReconcileAuditLog_FailedInstallIsNotRepeatedOnTheNextPass(t *testing.T)
 			fa.installed = false
 			r := auditReconciler(t, fa, tt.exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			require.Len(t, tt.exec.commands, 1)
 			message := cr.Status.AuditLog.Message
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 			assert.Len(t, tt.exec.commands, 1)
 			assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
@@ -880,12 +883,12 @@ func TestReconcileAuditLog_FailedInstallIsRetried(t *testing.T) {
 			exec := &fakeExec{stderr: "exit code 1\n"}
 			r := auditReconciler(t, fa, exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			require.Len(t, exec.commands, 1)
 			require.NotNil(t, cr.Status.AuditLog.LastChecked)
 
 			tt.change(t, r, cr)
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 			assert.Len(t, exec.commands, 2)
 		})
@@ -901,11 +904,11 @@ func TestReconcileAuditLog_FailedInstallWaitsWhileTheClusterStatusLags(t *testin
 	exec := &fakeExec{stderr: "exit code 1\n"}
 	r := auditReconciler(t, fa, exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	require.Len(t, exec.commands, 1)
 	assert.EqualValues(t, 2, cr.Status.AuditLog.InstallAttemptGeneration)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Len(t, exec.commands, 1)
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
@@ -917,15 +920,15 @@ func TestReconcileAuditLog_FailedInstallSurvivesAGuard(t *testing.T) {
 		flag  bool
 		on    func(t *testing.T, r *ReconcilePerconaXtraDBCluster, fa *fakeAuditCluster, cr *api.PerconaXtraDBCluster)
 		off   func(t *testing.T, r *ReconcilePerconaXtraDBCluster, fa *fakeAuditCluster, cr *api.PerconaXtraDBCluster)
-		error bool
+		error string
 	}{
 		{
 			name: "a running backup",
 			on: func(t *testing.T, r *ReconcilePerconaXtraDBCluster, _ *fakeAuditCluster, cr *api.PerconaXtraDBCluster) {
-				require.NoError(t, r.client.Create(context.Background(), runningAuditBackup(cr)))
+				require.NoError(t, r.client.Create(t.Context(), runningAuditBackup(cr)))
 			},
 			off: func(t *testing.T, r *ReconcilePerconaXtraDBCluster, _ *fakeAuditCluster, cr *api.PerconaXtraDBCluster) {
-				require.NoError(t, r.client.Delete(context.Background(), runningAuditBackup(cr)))
+				require.NoError(t, r.client.Delete(t.Context(), runningAuditBackup(cr)))
 			},
 		},
 		{
@@ -959,7 +962,7 @@ func TestReconcileAuditLog_FailedInstallSurvivesAGuard(t *testing.T) {
 			off: func(_ *testing.T, _ *ReconcilePerconaXtraDBCluster, fa *fakeAuditCluster, cr *api.PerconaXtraDBCluster) {
 				fa.unreachable[cr.Name+"-pxc-0"] = false
 			},
-			error: true,
+			error: "audit-pxc-0 unreachable",
 		},
 	}
 	for _, tt := range tests {
@@ -974,21 +977,21 @@ func TestReconcileAuditLog_FailedInstallSurvivesAGuard(t *testing.T) {
 			}
 			r := auditReconciler(t, fa, exec, objs...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			require.Len(t, exec.commands, 1)
 			failed := cr.Status.AuditLog.DeepCopy()
 
 			tt.on(t, r, fa, cr)
-			err := r.reconcileAuditLog(context.Background(), cr)
-			if tt.error {
-				require.Error(t, err)
+			err := r.reconcileAuditLog(t.Context(), cr)
+			if tt.error != "" {
+				require.ErrorContains(t, err, tt.error)
 			} else {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, failed, cr.Status.AuditLog, "the failed install stays in the status")
 
 			tt.off(t, r, fa, cr)
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			assert.Len(t, exec.commands, 1, "no retry trigger happened")
 		})
 	}
@@ -996,18 +999,50 @@ func TestReconcileAuditLog_FailedInstallSurvivesAGuard(t *testing.T) {
 
 func TestReconcileAuditLog_ErrorBeforeTheInstallIsInTheStatus(t *testing.T) {
 	tests := []struct {
-		name   string
-		status func(cr *api.PerconaXtraDBCluster, wanted []audit.Rule) *api.AuditLogStatus
+		name     string
+		status   func(cr *api.PerconaXtraDBCluster, wanted []audit.Rule) *api.AuditLogStatus
+		filter   string
+		notReady int
+		noFlag   bool
+		state    api.AuditLogState
+		ready    int32
 	}{
 		{
 			name:   "first enable",
 			status: func(*api.PerconaXtraDBCluster, []audit.Rule) *api.AuditLogStatus { return nil },
+			state:  api.AuditLogStateEnabling,
 		},
 		{
 			name: "re-check of an enabled cluster",
 			status: func(cr *api.PerconaXtraDBCluster, wanted []audit.Rule) *api.AuditLogStatus {
 				return enabledStatus(cr, wanted, time.Now().Add(-11*time.Minute))
 			},
+			state: api.AuditLogStateEnabled,
+			ready: 3,
+		},
+		{
+			name: "enabled cluster with a new filter in the CR",
+			status: func(cr *api.PerconaXtraDBCluster, wanted []audit.Rule) *api.AuditLogStatus {
+				return enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
+			},
+			filter: `{"filter":{"log":true}}`,
+			state:  api.AuditLogStateEnabling,
+		},
+		{
+			name: "re-check of an enabled cluster with a pod that is not ready",
+			status: func(cr *api.PerconaXtraDBCluster, wanted []audit.Rule) *api.AuditLogStatus {
+				return enabledStatus(cr, wanted, time.Now().Add(-11*time.Minute))
+			},
+			notReady: 1,
+			state:    api.AuditLogStateEnabling,
+		},
+		{
+			name: "re-check of an enabled cluster without the flag ConfigMap",
+			status: func(cr *api.PerconaXtraDBCluster, wanted []audit.Rule) *api.AuditLogStatus {
+				return enabledStatus(cr, wanted, time.Now().Add(-11*time.Minute))
+			},
+			noFlag: true,
+			state:  api.AuditLogStateEnabling,
 		},
 	}
 	for _, tt := range tests {
@@ -1015,16 +1050,59 @@ func TestReconcileAuditLog_ErrorBeforeTheInstallIsInTheStatus(t *testing.T) {
 			cr := auditCR()
 			fa, wanted := enabledFakeAudit(t, cr)
 			cr.Status.AuditLog = tt.status(cr, wanted)
+			cr.Spec.PXC.AuditLog.Filter = tt.filter
 			fa.unreachable[cr.Name+"-pxc-0"] = true
-			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+			objs := append([]runtime.Object{cr}, auditPods(cr, 3-tt.notReady)...)
+			if !tt.noFlag {
+				objs = append(objs, auditFlagCM(cr, "true"))
+			}
+			r := auditReconciler(t, fa, nil, objs...)
 
-			require.Error(t, r.reconcileAuditLog(context.Background(), cr))
+			require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "audit-pxc-0 unreachable")
 
-			assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
+			assert.Equal(t, tt.state, cr.Status.AuditLog.State)
+			assert.Equal(t, tt.ready, cr.Status.AuditLog.Ready)
 			assert.Contains(t, cr.Status.AuditLog.Message, "audit-pxc-0 unreachable")
 			assert.Empty(t, fa.log)
 		})
 	}
+}
+
+func TestReconcileAuditLog_FailedRecheckKeepsTheEnabledState(t *testing.T) {
+	cr := auditCR()
+	fa, wanted := enabledFakeAudit(t, cr)
+	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-11*time.Minute))
+	fa.filtersErr = errors.New("invalid connection")
+	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+	require.EqualError(t, r.reconcileAuditLog(t.Context(), cr), "read audit filters: invalid connection")
+
+	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
+	assert.EqualValues(t, 3, cr.Status.AuditLog.Ready)
+	assert.Equal(t, "check failed: read audit filters: invalid connection", cr.Status.AuditLog.Message)
+	assert.Empty(t, fa.log)
+
+	fa.filtersErr = nil
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+
+	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
+	assert.Empty(t, cr.Status.AuditLog.Message)
+	assert.True(t, cr.Status.AuditLog.LastChecked.After(time.Now().Add(-time.Minute)))
+}
+
+func TestReconcileAuditLog_FailedRecheckThatFoundChangedRulesIsNotEnabled(t *testing.T) {
+	cr := auditCR()
+	fa, wanted := enabledFakeAudit(t, cr)
+	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-11*time.Minute))
+	fa.assign(auditPodNames(cr), "%", "log_all")
+	fa.unreachable[cr.Name+"-pxc-2"] = true
+	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+	require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "compare audit tables with "+cr.Name+"-pxc-2")
+
+	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
+	assert.Contains(t, cr.Status.AuditLog.Message, "compare audit tables with "+cr.Name+"-pxc-2")
+	assert.Empty(t, fa.log)
 }
 
 func TestReconcileAuditLog_PluginActiveAfterFailedInstallIsNoticedAtOnce(t *testing.T) {
@@ -1034,11 +1112,11 @@ func TestReconcileAuditLog_PluginActiveAfterFailedInstallIsNoticedAtOnce(t *test
 	exec := &fakeExec{stderr: "exit code 124\n"}
 	r := auditReconciler(t, fa, exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	require.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 
 	fa.installed = true
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Len(t, exec.commands, 1)
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
@@ -1052,7 +1130,7 @@ func TestReconcileAuditLog_RulesOnOnePodOnlyAreAnErrorAndNothingIsWritten(t *tes
 	fa.noRows[cr.Name+"-pxc-2"] = true
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "audit-pxc-1, audit-pxc-2 differ from audit-pxc-0")
@@ -1061,10 +1139,62 @@ func TestReconcileAuditLog_RulesOnOnePodOnlyAreAnErrorAndNothingIsWritten(t *tes
 	assert.False(t, exists)
 
 	fa.noRows = map[string]bool{}
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	checked := metav1.NewTime(time.Now().Add(-11 * time.Minute))
+	cr.Status.AuditLog.LastChecked = &checked
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.Equal(t, audit.DefaultFilterName, fa.rules["%"])
+}
+
+func TestReconcileAuditLog_TablesThatDifferAreComparedAgain(t *testing.T) {
+	tests := []struct {
+		name     string
+		change   func(t *testing.T, r *ReconcilePerconaXtraDBCluster, cr *api.PerconaXtraDBCluster)
+		compared bool
+	}{
+		{
+			name:   "not on the next reconcile",
+			change: func(*testing.T, *ReconcilePerconaXtraDBCluster, *api.PerconaXtraDBCluster) {},
+		},
+		{
+			name: "after the recheck interval",
+			change: func(_ *testing.T, _ *ReconcilePerconaXtraDBCluster, cr *api.PerconaXtraDBCluster) {
+				checked := metav1.NewTime(time.Now().Add(-11 * time.Minute))
+				cr.Status.AuditLog.LastChecked = &checked
+			},
+			compared: true,
+		},
+		{
+			name: "after a pod restart",
+			change: func(t *testing.T, r *ReconcilePerconaXtraDBCluster, cr *api.PerconaXtraDBCluster) {
+				setAuditPodReady(t, r.client, cr, cr.Name+"-pxc-1", time.Now().Add(time.Hour))
+			},
+			compared: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cr := auditCR()
+			fa := newFakeAuditCluster()
+			fa.assign([]string{cr.Name + "-pxc-0"}, "%", "log_all")
+			fa.noRows[cr.Name+"-pxc-1"] = true
+			fa.noRows[cr.Name+"-pxc-2"] = true
+			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
+
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+			require.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
+			connects := fa.connects
+
+			tt.change(t, r, cr)
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+
+			assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
+			assert.Contains(t, cr.Status.AuditLog.Message, "differ from audit-pxc-0")
+			assert.Equal(t, tt.compared, fa.connects > connects)
+			assert.Empty(t, fa.log)
+		})
+	}
 }
 
 func TestReconcileAuditLog_StaleVersionInTheStatusDoesNotBlock(t *testing.T) {
@@ -1074,7 +1204,7 @@ func TestReconcileAuditLog_StaleVersionInTheStatusDoesNotBlock(t *testing.T) {
 	fa.version = "8.0.46-37.1"
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.EqualValues(t, 3, cr.Status.AuditLog.Ready)
@@ -1088,7 +1218,7 @@ func TestReconcileAuditLog_PodBelowTheVersionInTheStatus(t *testing.T) {
 	exec := &fakeExec{}
 	r := auditReconciler(t, fa, exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 	assert.Equal(t, "audit log requires PXC 8.0.45+ or 8.4.8+, found 8.0.44-35.1 on audit-pxc-0", cr.Status.AuditLog.Message)
@@ -1106,7 +1236,7 @@ func TestReconcileAuditLog_InstallCheckErrorKeepsTheScriptOutput(t *testing.T) {
 	exec.onExec = func() { fa.installedErr = errors.New("connection refused") }
 	r := auditReconciler(t, fa, exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "Lost connection to MySQL server during query")
@@ -1117,7 +1247,7 @@ func TestReconcileAuditLog_InstallCheckErrorKeepsTheScriptOutput(t *testing.T) {
 	assert.False(t, exists)
 
 	fa.installedErr = nil
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Len(t, exec.commands, 1)
 }
 
@@ -1140,7 +1270,7 @@ func TestReconcileAuditLog_InstallThenEnable(t *testing.T) {
 	exec.onExec = func() { fa.installed = true }
 	r := auditReconciler(t, fa, exec, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Len(t, exec.commands, 1)
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 }
@@ -1151,7 +1281,7 @@ func TestReconcileAuditLog_RefusedDefinition(t *testing.T) {
 	fa.refuse[audit.DefaultFilterName] = true
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "auditLog.filter")
@@ -1198,11 +1328,11 @@ func TestReconcileAuditLog_RefusedDefinitionIsSentAgainOnlyAfterAChange(t *testi
 			fa.refuse[audit.DefaultFilterName] = true
 			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			require.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 
 			tt.change(t, r, cr)
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 			assert.Equal(t, tt.state, cr.Status.AuditLog.State)
 			assert.Equal(t, tt.calls, fa.count(":set_filter("+audit.DefaultFilterName+")"))
@@ -1218,9 +1348,9 @@ func TestReconcileAuditLog_RefusedUserRuleIsNotSentAgain(t *testing.T) {
 	fa.refuseUser[bad] = true
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	sent := len(fa.log)
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, bad)
@@ -1233,8 +1363,8 @@ func TestReconcileAuditLog_CallThatFailedWithoutAnAnswerIsRepeated(t *testing.T)
 	fa.setFilterErr = errors.New("invalid connection")
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 	assert.Equal(t, 2, fa.count(":set_filter("+audit.DefaultFilterName+")"))
@@ -1246,7 +1376,7 @@ func TestReconcileAuditLog_ReplacedRuleIsReported(t *testing.T) {
 	fa.assign(auditPodNames(cr), "%", "log_all")
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 	assert.Contains(t, cr.Status.AuditLog.Message, "% -> log_all")
 	events := r.recorder.(*record.FakeRecorder).Events
@@ -1260,7 +1390,7 @@ func TestReconcileAuditLog_BelowGateDoesNothing(t *testing.T) {
 	fa := newFakeAuditCluster()
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Nil(t, cr.Status.AuditLog)
 	assert.Equal(t, 0, fa.connects)
 }
@@ -1276,10 +1406,10 @@ func runningAuditBackup(cr *api.PerconaXtraDBCluster) *api.PerconaXtraDBClusterB
 func setAuditPodReady(t *testing.T, cl client.Client, cr *api.PerconaXtraDBCluster, name string, started time.Time) {
 	t.Helper()
 	pod := &corev1.Pod{}
-	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Name: name, Namespace: cr.Namespace}, pod))
+	require.NoError(t, cl.Get(t.Context(), types.NamespacedName{Name: name, Namespace: cr.Namespace}, pod))
 	pod.Status.Conditions[0].Status = corev1.ConditionTrue
 	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(started)
-	require.NoError(t, cl.Status().Update(context.Background(), pod))
+	require.NoError(t, cl.Status().Update(t.Context(), pod))
 }
 
 func TestReconcileAuditLog_BackupLeavesEnabledAlone(t *testing.T) {
@@ -1301,7 +1431,7 @@ func TestReconcileAuditLog_BackupLeavesEnabledAlone(t *testing.T) {
 			cr.Spec.PXC.AuditLog.Filter = tt.filter
 			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true"), runningAuditBackup(cr)}, auditPods(cr, 3)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 
 			assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 			assert.Equal(t, tt.message, cr.Status.AuditLog.Message)
@@ -1320,7 +1450,7 @@ func TestReconcileAuditLog_NoRotationOnceTheFlagIsOn(t *testing.T) {
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
 	for i := 0; i < 3; i++ {
-		require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 		assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 		assert.Contains(t, cr.Status.AuditLog.Message, bad)
 		assert.Equal(t, 3, fa.count(":rotate"), "pass %d", i+1)
@@ -1340,12 +1470,12 @@ func TestReconcileAuditLog_PodBackIsNeitherRotatedNorFlushed(t *testing.T) {
 			cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 			r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 2)...)...)
 
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 			assert.EqualValues(t, 2, cr.Status.AuditLog.Ready)
 
 			setAuditPodReady(t, r.client, cr, cr.Name+"-pxc-2", started)
-			require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+			require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 			assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 			assert.EqualValues(t, 3, cr.Status.AuditLog.Ready)
 			assert.True(t, cr.Status.AuditLog.Pods[cr.Name+"-pxc-2"].StartedAt.Time.Equal(started))
@@ -1361,11 +1491,11 @@ func TestReconcileAuditLog_PodBackAfterARuleChangeIsFlushed(t *testing.T) {
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 2)...)...)
 
 	cr.Spec.PXC.AuditLog.Filter = `{"filter":{"log":true}}`
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, 0, fa.count("-pxc-2:flush"))
 
 	setAuditPodReady(t, r.client, cr, cr.Name+"-pxc-2", auditPodStart.Add(2*time.Minute))
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.Equal(t, 1, fa.count("-pxc-2:flush"))
 }
@@ -1377,7 +1507,7 @@ func TestReconcileAuditLog_RecordOfAPodBeyondTheSizeIsDropped(t *testing.T) {
 	cr.Spec.PXC.Size = 2
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 2)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.NotContains(t, cr.Status.AuditLog.Pods, cr.Name+"-pxc-2")
 }
@@ -1385,9 +1515,9 @@ func TestReconcileAuditLog_RecordOfAPodBeyondTheSizeIsDropped(t *testing.T) {
 func setAuditPodNotReady(t *testing.T, cl client.Client, cr *api.PerconaXtraDBCluster, name string) {
 	t.Helper()
 	pod := &corev1.Pod{}
-	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Name: name, Namespace: cr.Namespace}, pod))
+	require.NoError(t, cl.Get(t.Context(), types.NamespacedName{Name: name, Namespace: cr.Namespace}, pod))
 	pod.Status.Conditions[0].Status = corev1.ConditionFalse
-	require.NoError(t, cl.Status().Update(context.Background(), pod))
+	require.NoError(t, cl.Status().Update(t.Context(), pod))
 }
 
 func TestReconcileAuditLog_DisableWaitsForAllPods(t *testing.T) {
@@ -1397,7 +1527,7 @@ func TestReconcileAuditLog_DisableWaitsForAllPods(t *testing.T) {
 	cr.Spec.PXC.AuditLog.Enabled = false
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 2)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "waiting for all pods to be ready")
 	assert.Empty(t, fa.log)
@@ -1406,7 +1536,7 @@ func TestReconcileAuditLog_DisableWaitsForAllPods(t *testing.T) {
 	assert.Equal(t, "true", value)
 
 	setAuditPodReady(t, r.client, cr, cr.Name+"-pxc-2", auditPodStart.Add(2*time.Minute))
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
 	assert.Equal(t, 1, fa.count("-pxc-1:flush"))
 	assert.Equal(t, 1, fa.count("-pxc-2:flush"))
@@ -1424,7 +1554,7 @@ func TestReconcileAuditLog_DisableIgnoresPodsAboveSize(t *testing.T) {
 	r := auditReconciler(t, fa, nil, objs...)
 	setAuditPodNotReady(t, r.client, cr, cr.Name+"-pxc-1")
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "waiting for all pods to be ready")
 	assert.Equal(t, 0, fa.connects)
@@ -1439,7 +1569,7 @@ func TestReconcileAuditLog_EnableIgnoresPodsAboveSize(t *testing.T) {
 	r := auditReconciler(t, fa, nil, objs...)
 	setAuditPodNotReady(t, r.client, cr, cr.Name+"-pxc-1")
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "waiting for all pods to be ready")
 	assert.Equal(t, 0, fa.connects)
@@ -1453,7 +1583,7 @@ func TestReconcileAuditLog_DisableAsksTheServerNotTheStatus(t *testing.T) {
 	fa.installed = false
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
 	assert.Empty(t, fa.log)
 	value, _ := flagValue(t, r.client, cr)
@@ -1464,12 +1594,11 @@ func TestReconcileAuditLog_DisableIsRepeatedUntilEveryPodIsFlushed(t *testing.T)
 	cr := auditCR()
 	fa, wanted := enabledFakeAudit(t, cr)
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
-	cr.Status.AuditLog.Rules = nil
 	cr.Spec.PXC.AuditLog.Enabled = false
 	fa.unreachable[cr.Name+"-pxc-2"] = true
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	require.Error(t, r.reconcileAuditLog(context.Background(), cr))
+	require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "remove operator audit rules")
 	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, cr.Name+"-pxc-2")
 	assert.EqualValues(t, 0, cr.Status.AuditLog.Ready)
@@ -1477,7 +1606,7 @@ func TestReconcileAuditLog_DisableIsRepeatedUntilEveryPodIsFlushed(t *testing.T)
 	assert.Equal(t, "true", value)
 
 	fa.unreachable[cr.Name+"-pxc-2"] = false
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
 	assert.Equal(t, 1, fa.count("-pxc-2:flush"))
 	value, _ = flagValue(t, r.client, cr)
@@ -1490,7 +1619,7 @@ func TestReconcileAuditLog_WaitingStatusCountsNoReadyPods(t *testing.T) {
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 0)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	assert.Equal(t, "waiting for a ready pod", cr.Status.AuditLog.Message)
 	assert.EqualValues(t, 0, cr.Status.AuditLog.Ready)
@@ -1506,7 +1635,7 @@ func TestReconcileAuditLog_ReplicaClusterIsNotWritten(t *testing.T) {
 		fa := newFakeAuditCluster()
 		r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-		require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 		assert.Nil(t, cr.Status.AuditLog)
 		assert.Equal(t, 0, fa.connects)
 	})
@@ -1519,7 +1648,7 @@ func TestReconcileAuditLog_ReplicaClusterIsNotWritten(t *testing.T) {
 		fa.assign(auditPodNames(cr), "%", audit.DefaultFilterName)
 		r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-		require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 		assert.Nil(t, cr.Status.AuditLog)
 		assert.Equal(t, 0, fa.connects)
 		assert.Empty(t, fa.log)
@@ -1532,7 +1661,7 @@ func TestReconcileAuditLog_ReplicaClusterIsNotWritten(t *testing.T) {
 		cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 		r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-		require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 		assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
 		assert.Contains(t, cr.Status.AuditLog.Message, "replica cluster")
 		assert.Empty(t, fa.log)
@@ -1548,7 +1677,7 @@ func TestReconcileAuditLog_DisabledRechecksAfterPodRestart(t *testing.T) {
 	fa.assign(auditPodNames(cr), "%", audit.DefaultFilterName)
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
 	assert.Equal(t, 1, fa.count(":remove_user(%)"))
 	assert.Empty(t, fa.rules)
@@ -1556,7 +1685,7 @@ func TestReconcileAuditLog_DisabledRechecksAfterPodRestart(t *testing.T) {
 	assert.True(t, cr.Status.AuditLog.LastChecked.After(auditPodStart.Add(time.Hour)))
 
 	connects := fa.connects
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, connects, fa.connects)
 }
 
@@ -1568,7 +1697,7 @@ func TestReconcileAuditLog_PendingPodIsNamedInStatus(t *testing.T) {
 	fa.unreachable[cr.Name+"-pxc-2"] = true
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	assert.EqualValues(t, 2, cr.Status.AuditLog.Ready)
 	assert.Contains(t, cr.Status.AuditLog.Message, "not verified")
@@ -1584,9 +1713,9 @@ func TestReconcileAuditLog_RuleChangeWaitsForAPodThatCannotBeRead(t *testing.T) 
 	fa.unreachable[cr.Name+"-pxc-2"] = true
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-	err := r.reconcileAuditLog(context.Background(), cr)
+	err := r.reconcileAuditLog(t.Context(), cr)
 
-	require.Error(t, err)
+	require.ErrorContains(t, err, "compare audit tables with "+cr.Name+"-pxc-2")
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "compare audit tables with "+cr.Name+"-pxc-2")
 	assert.Empty(t, fa.log)
@@ -1599,12 +1728,12 @@ func TestReconcileAuditLog_PodDownIsNotPolled(t *testing.T) {
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 2)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	connects := fa.connects
 	require.NotZero(t, connects)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, connects, fa.connects)
 	assert.Empty(t, fa.log)
 }
@@ -1615,14 +1744,14 @@ func TestReconcileAuditLog_WaitingStateEndsWhenPodsAreBack(t *testing.T) {
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 0)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	assert.Equal(t, "waiting for a ready pod", cr.Status.AuditLog.Message)
 
 	for i, name := range auditPodNames(cr) {
 		setAuditPodReady(t, r.client, cr, name, auditPodStart.Add(time.Duration(i)*time.Minute))
 	}
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.Empty(t, cr.Status.AuditLog.Message)
 	assert.Empty(t, fa.log)
@@ -1636,7 +1765,7 @@ func TestReconcileAuditLog_OpenSessionsMessage(t *testing.T) {
 		cr.Status.PXC.Version = "8.4.8-8.1"
 		r := auditReconciler(t, newFakeAuditCluster(), nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-		require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 		assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 		assert.Contains(t, cr.Status.AuditLog.Message, msg)
 	})
@@ -1645,7 +1774,7 @@ func TestReconcileAuditLog_OpenSessionsMessage(t *testing.T) {
 		cr := auditCR()
 		r := auditReconciler(t, newFakeAuditCluster(), nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-		require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 		assert.NotContains(t, cr.Status.AuditLog.Message, msg)
 	})
 
@@ -1656,7 +1785,7 @@ func TestReconcileAuditLog_OpenSessionsMessage(t *testing.T) {
 		cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-11*time.Minute))
 		r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 
-		require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 		assert.NotContains(t, cr.Status.AuditLog.Message, msg)
 	})
 }
@@ -1667,7 +1796,7 @@ func TestReconcileAuditLog_WaitsUntilAuditIsActiveOnEveryPod(t *testing.T) {
 	fa.notActive["audit-pxc-1"] = true
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.Error(t, r.reconcileAuditLog(context.Background(), cr))
+	require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "audit-pxc-1 (audit_log_filter is not active)")
 	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "audit-pxc-1 (audit_log_filter is not active)")
 	for _, w := range fa.log {
@@ -1677,7 +1806,7 @@ func TestReconcileAuditLog_WaitsUntilAuditIsActiveOnEveryPod(t *testing.T) {
 	assert.False(t, exists)
 
 	fa.notActive["audit-pxc-1"] = false
-	require.NoError(t, r.reconcileAuditLog(context.Background(), cr))
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.EqualValues(t, 3, cr.Status.AuditLog.Ready)
 	value, _ := flagValue(t, r.client, cr)

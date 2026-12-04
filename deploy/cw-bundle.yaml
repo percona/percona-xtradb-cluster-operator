@@ -12690,17 +12690,6 @@ spec:
                     type: integer
                   refusedRulesHash:
                     type: string
-                  rules:
-                    items:
-                      properties:
-                        filter:
-                          type: string
-                        source:
-                          type: string
-                        user:
-                          type: string
-                      type: object
-                    type: array
                   rulesHash:
                     type: string
                   size:

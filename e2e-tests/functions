@@ -3334,19 +3334,19 @@ wait_audit_state() {
 	done
 }
 
-wait_audit_rules() {
+wait_audit_rules_changed() {
 	local cluster=$1
-	local jsonpath=$2
-	local expected=$3
-	local max_retry=${4:-120}
+	local old_hash=$2
+	local max_retry=${3:-120}
 	local retry=0
+	local hash
 
-	until [[ "$(kubectl_bin get pxc "$cluster" -o jsonpath="$jsonpath")" == "$expected" ]]; do
+	until hash=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rulesHash}') && [[ -n $hash && $hash != "$old_hash" ]]; do
 		sleep 5
 		((retry += 1))
 		if [[ $retry -ge $max_retry ]]; then
 			kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog}'
-			echo "$jsonpath is not $expected"
+			echo "status.auditLog.rulesHash is still $old_hash"
 			exit 1
 		fi
 	done

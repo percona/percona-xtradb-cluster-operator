@@ -19,8 +19,6 @@ const (
 	FilterPrefix      = "percona_operator_audit_"
 	DefaultFilterName = FilterPrefix + "default_v1"
 	DefaultUser       = "%"
-	SourceSpec        = "spec"
-	SourceDefault     = "default"
 )
 
 //go:embed default_filter.json

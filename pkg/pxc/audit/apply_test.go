@@ -18,25 +18,27 @@ import (
 )
 
 type fakeCluster struct {
-	names       []string
-	started     map[string]metav1.Time
-	account     string
-	filters     map[string]uint64
-	nextID      uint64
-	rules       map[string]string
-	mem         map[string]map[string]string
-	unreachable map[string]bool
-	notActive   map[string]bool
-	failFilter  map[string]bool
-	failUser    map[string]bool
-	failRemove  map[string]bool
-	failSession map[string]bool
-	failRotate  map[string]bool
-	own         map[string]*fakeTables
-	rulesReads  int
-	failRulesAt int
-	log         []string
-	reads       []string
+	names         []string
+	started       map[string]metav1.Time
+	account       string
+	filters       map[string]uint64
+	nextID        uint64
+	rules         map[string]string
+	mem           map[string]map[string]string
+	unreachable   map[string]bool
+	notActive     map[string]bool
+	failFilter    map[string]bool
+	failUser      map[string]bool
+	failRemove    map[string]bool
+	failSession   map[string]bool
+	failRotate    map[string]bool
+	own           map[string]*fakeTables
+	rulesReads    int
+	failRulesAt   int
+	filtersReads  int
+	failFiltersAt int
+	log           []string
+	reads         []string
 }
 
 func newFake(pods ...string) *fakeCluster {
@@ -106,7 +108,7 @@ func (f *fakeCluster) syncAll() {
 func (f *fakeCluster) recordAll(wanted []Rule) map[string]api.AuditLogPodStatus {
 	rec := make(map[string]api.AuditLogPodStatus)
 	for _, p := range f.names {
-		rec[p] = api.AuditLogPodStatus{RulesHash: RulesHash(wanted), StartedAt: ptrTime(f.started[p])}
+		rec[p] = api.AuditLogPodStatus{RulesHash: RulesHash(wanted), StartedAt: new(f.started[p])}
 	}
 	return rec
 }
@@ -146,6 +148,12 @@ func (n *fakeNode) LegacyAuditPluginActive(context.Context) (bool, error) { retu
 
 func (n *fakeNode) AuditFilters(ctx context.Context) (map[string]uint64, error) {
 	n.f.reads = append(n.f.reads, n.pod+":filters")
+	if n.pod == n.f.names[0] {
+		n.f.filtersReads++
+		if n.f.filtersReads == n.f.failFiltersAt {
+			return nil, errors.New("Lost connection to MySQL server during query")
+		}
+	}
 	return n.filters(), nil
 }
 
@@ -272,10 +280,6 @@ func copyRules(in map[string]string) map[string]string {
 	return out
 }
 
-func ptrTime(t metav1.Time) *metav1.Time {
-	return &t
-}
-
 func noopBeforeAssign(context.Context) error {
 	return nil
 }
@@ -308,7 +312,7 @@ func enabledFake(t *testing.T, wanted []Rule) (*fakeCluster, map[string]api.Audi
 const defaultName = "percona_operator_audit_default_v1"
 
 func TestApply_FreshEnable(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
 	require.NoError(t, err)
@@ -319,7 +323,6 @@ func TestApply_FreshEnable(t *testing.T) {
 		"p1:flush", "p2:flush",
 	}, f.writes())
 	assert.EqualValues(t, 3, res.Ready)
-	assert.Equal(t, []api.AuditLogRuleStatus{{User: "%", Filter: defaultName, Source: "default"}}, res.Rules)
 	for _, p := range f.names {
 		assert.Equal(t, RulesHash(defaultRules(t)), res.Pods[p].RulesHash, p)
 		assert.Equal(t, f.started[p], *res.Pods[p].StartedAt, p)
@@ -328,7 +331,7 @@ func TestApply_FreshEnable(t *testing.T) {
 }
 
 func TestApply_ReplacesHandMadeDefault(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	f.assign("%", "log_all")
 	f.syncAll()
@@ -343,7 +346,7 @@ func TestApply_ReplacesHandMadeDefault(t *testing.T) {
 }
 
 func TestApply_RemovesHandMadeAccountRule(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	f.assign("app@%", "mine")
 	f.syncAll()
@@ -362,7 +365,7 @@ func TestApply_RemovesHandMadeAccountRule(t *testing.T) {
 }
 
 func TestApply_NothingToDoWritesNothing(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 
@@ -373,7 +376,7 @@ func TestApply_NothingToDoWritesNothing(t *testing.T) {
 }
 
 func TestApply_ReturnedPodGetsOneFlush(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	delete(rec, "p2")
@@ -385,7 +388,7 @@ func TestApply_ReturnedPodGetsOneFlush(t *testing.T) {
 }
 
 func TestApply_RestartedPodWithRecordIsNotFlushed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.started["p1"] = metav1.NewTime(time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
@@ -398,7 +401,7 @@ func TestApply_RestartedPodWithRecordIsNotFlushed(t *testing.T) {
 }
 
 func TestApply_PodThatIsNotReadyKeepsItsRecord(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	absent := rec["p2"]
@@ -412,7 +415,7 @@ func TestApply_PodThatIsNotReadyKeepsItsRecord(t *testing.T) {
 }
 
 func TestApply_PodThatIsNotReadyLosesItsRecordWhenTheRulesAreWritten(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.names = []string{"p0", "p1"}
@@ -426,7 +429,7 @@ func TestApply_PodThatIsNotReadyLosesItsRecordWhenTheRulesAreWritten(t *testing.
 }
 
 func TestApply_ChangedDefinition(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	old := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":true}}`})
 	f, rec := enabledFake(t, old)
 	wanted := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":false}}`})
@@ -441,11 +444,10 @@ func TestApply_ChangedDefinition(t *testing.T) {
 	}, f.writes())
 	assert.Empty(t, res.Replaced)
 	assert.EqualValues(t, 3, res.Ready)
-	assert.Equal(t, []api.AuditLogRuleStatus{{User: "%", Filter: wanted[0].Filter, Source: "spec"}}, res.Rules)
 }
 
 func TestApply_RefusedDefinitionChangesNothing(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	wanted := defaultRules(t)
 	f.failFilter[defaultName] = true
@@ -459,7 +461,7 @@ func TestApply_RefusedDefinitionChangesNothing(t *testing.T) {
 }
 
 func TestApply_RefusedUserKeepsPreviousRules(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.assign("app@%", "mine")
@@ -550,7 +552,7 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 				return nil
 			}
 
-			_, err := Apply(context.Background(), f, Input{Pods: f.pods(), Wanted: defaultRules(t), Recorded: rec, Rotate: tt.rotate, Account: "operator@%", BeforeAssign: before})
+			_, err := Apply(t.Context(), f, Input{Pods: f.pods(), Wanted: defaultRules(t), Recorded: rec, Rotate: tt.rotate, Account: "operator@%", BeforeAssign: before})
 
 			var diff *TablesDifferError
 			require.True(t, errors.As(err, &diff), "got %v", err)
@@ -564,7 +566,7 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 func TestApply_OtherPodsAreComparedWithACausalRead(t *testing.T) {
 	f := newFake("p0", "p1", "p2")
 
-	_, err := Apply(context.Background(), f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
+	_, err := Apply(t.Context(), f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
 	require.NoError(t, err)
 
 	for _, p := range []string{"p1", "p2"} {
@@ -575,17 +577,18 @@ func TestApply_OtherPodsAreComparedWithACausalRead(t *testing.T) {
 }
 
 func TestApply_PodThatCannotBeReadPostponesEveryWrite(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	old := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":true}}`})
 	f, rec := enabledFake(t, old)
 	wanted := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":false}}`})
 	f.unreachable["p2"] = true
 
 	_, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: wanted, Recorded: rec, Account: "operator@%", BeforeAssign: noopBeforeAssign})
-	require.Error(t, err)
+	require.EqualError(t, err, "compare audit tables with p2: p2 unreachable")
 	var diff *TablesDifferError
 	assert.False(t, errors.As(err, &diff), "a pod that cannot be read is not reported as different")
-	assert.Contains(t, err.Error(), "p2")
+	var readErr *ReadError
+	assert.False(t, errors.As(err, &readErr), "the first pod was read")
 	assert.Empty(t, f.writes())
 
 	f.unreachable["p2"] = false
@@ -601,7 +604,7 @@ func TestApply_PodThatCannotBeReadPostponesEveryWrite(t *testing.T) {
 }
 
 func TestApply_UnreachablePodIsRetriedAlone(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	delete(rec, "p2")
@@ -621,7 +624,7 @@ func TestApply_UnreachablePodIsRetriedAlone(t *testing.T) {
 }
 
 func TestApply_EnableStopsBeforeFlagWhenPodNotRotated(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	wanted := defaultRules(t)
 	f.failRotate["p2"] = true
@@ -631,8 +634,7 @@ func TestApply_EnableStopsBeforeFlagWhenPodNotRotated(t *testing.T) {
 	}
 
 	_, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: wanted, Rotate: true, Account: "operator@%", BeforeAssign: before})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "p2")
+	require.ErrorContains(t, err, "audit file not rotated on p2")
 	assert.Equal(t, []string{
 		"p0:set_filter(" + defaultName + ")",
 		"p0:rotate", "p1:rotate",
@@ -653,17 +655,17 @@ func TestApply_EnableStopsBeforeFlagWhenPodNotRotated(t *testing.T) {
 }
 
 func TestApply_FailedRotationReportsThePodsThatWereRotated(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	f.failRotate["p1"] = true
 
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "audit file not rotated on p1")
 	assert.Equal(t, []string{"p0", "p2"}, res.Rotated)
 }
 
 func TestApply_PodRotatedInAnEarlierPassIsNotRotatedAgain(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	rec := map[string]api.AuditLogPodStatus{"p0": {Rotated: true}, "p2": {Rotated: true}}
 
@@ -683,7 +685,7 @@ func TestApply_PodRotatedInAnEarlierPassIsNotRotatedAgain(t *testing.T) {
 }
 
 func TestApply_TablesRightButPodsNotFlushed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.mem["p1"] = map[string]string{}
@@ -698,7 +700,7 @@ func TestApply_TablesRightButPodsNotFlushed(t *testing.T) {
 }
 
 func TestApply_DriftIsPutBack(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.assign("%", "log_all")
@@ -715,7 +717,7 @@ func TestApply_DriftIsPutBack(t *testing.T) {
 }
 
 func TestApply_ProbeMismatchFlushesOnce(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.mem["p1"] = map[string]string{}
@@ -727,7 +729,7 @@ func TestApply_ProbeMismatchFlushesOnce(t *testing.T) {
 }
 
 func TestApply_ProbeReadErrorDoesNotFlush(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.failSession["p1"] = true
@@ -741,7 +743,7 @@ func TestApply_ProbeReadErrorDoesNotFlush(t *testing.T) {
 }
 
 func TestApply_PodWhoseSessionFilterCouldNotBeReadKeepsItsRecord(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	f.failSession["p1"] = true
@@ -759,7 +761,7 @@ func TestApply_PodWhoseSessionFilterCouldNotBeReadKeepsItsRecord(t *testing.T) {
 }
 
 func TestApply_ProbeUsesOperatorAccountRule(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	wanted := specRules(t, &api.AuditLogSpec{UserFilters: []api.AuditLogUserFilter{{User: "operator@%", Filter: `{"filter":{"log":false}}`}}})
 
@@ -776,7 +778,7 @@ func TestApply_ProbeUsesOperatorAccountRule(t *testing.T) {
 }
 
 func TestApply_BeforeAssignRunsAfterRotationBeforeAssign(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	before := func(context.Context) error {
 		f.log = append(f.log, "before_assign")
@@ -795,12 +797,12 @@ func TestApply_BeforeAssignRunsAfterRotationBeforeAssign(t *testing.T) {
 }
 
 func TestApply_BeforeAssignErrorStopsBeforeAssign(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	before := func(context.Context) error { return errors.New("flag not written") }
 
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: before})
-	require.Error(t, err)
+	require.EqualError(t, err, "before assign: flag not written")
 	for _, w := range f.writes() {
 		assert.NotContains(t, w, "set_user")
 	}
@@ -808,7 +810,7 @@ func TestApply_BeforeAssignErrorStopsBeforeAssign(t *testing.T) {
 }
 
 func TestApply_RotateWithNothingElseToDo(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	called := false
@@ -825,7 +827,7 @@ func TestApply_RotateWithNothingElseToDo(t *testing.T) {
 }
 
 func TestRemove_OnlyOperatorRows(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, _ := enabledFake(t, wanted)
 	f.assign("app@%", "mine")
@@ -844,13 +846,12 @@ func TestRemove_OnlyOperatorRows(t *testing.T) {
 }
 
 func TestRemove_KeepsTheFiltersWhileAPodIsNotFlushed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f, _ := enabledFake(t, defaultRules(t))
 	f.unreachable["p2"] = true
 
 	_, err := Remove(ctx, f, f.pods())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "p2")
+	require.EqualError(t, err, "flush p2: p2 unreachable")
 	assert.Contains(t, f.filters, defaultName)
 
 	f.unreachable["p2"] = false
@@ -864,7 +865,7 @@ func TestRemove_KeepsTheFiltersWhileAPodIsNotFlushed(t *testing.T) {
 }
 
 func TestOperatorRowsPresent(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	tests := []struct {
 		name  string
 		setup func(f *fakeCluster)
@@ -889,7 +890,7 @@ func TestOperatorRowsPresent(t *testing.T) {
 }
 
 func TestApply_RefusedUserRollsBackEarlierAssignments(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	old := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":true}}`})
 	f, rec := enabledFake(t, old)
 	wanted := specRules(t, &api.AuditLogSpec{
@@ -911,7 +912,7 @@ func TestApply_RefusedUserRollsBackEarlierAssignments(t *testing.T) {
 }
 
 func TestApply_RefusedUserWithAFailedRollbackIsStillARuleError(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	wanted := specRules(t, &api.AuditLogSpec{UserFilters: []api.AuditLogUserFilter{{User: "bad@localhost", Filter: `{"filter":{"log":true}}`}}})
 	f.failUser["bad@localhost"] = true
@@ -925,7 +926,7 @@ func TestApply_RefusedUserWithAFailedRollbackIsStillARuleError(t *testing.T) {
 }
 
 func TestApply_RefusedUserOnFirstEnableLeavesNoRule(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	wanted := specRules(t, &api.AuditLogSpec{
 		UserFilters: []api.AuditLogUserFilter{{User: "bad@localhost", Filter: `{"filter":{"log":true}}`}},
@@ -940,7 +941,7 @@ func TestApply_RefusedUserOnFirstEnableLeavesNoRule(t *testing.T) {
 }
 
 func TestApply_ReplacedIsReturnedWhenRemovalFails(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	f.assign("%", "mine")
 	f.assign("app@%", "mine_app")
@@ -948,25 +949,70 @@ func TestApply_ReplacedIsReturnedWhenRemovalFails(t *testing.T) {
 	f.failRemove["app@%"] = true
 
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Account: "operator@%", BeforeAssign: noopBeforeAssign})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "remove rule for app@%")
 	assert.Contains(t, res.Replaced, "% -> mine")
 }
 
 func TestApply_ReplacedIsReturnedWhenReadAfterAssignFails(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	f.assign("%", "mine")
 	f.syncAll()
-	f.failRulesAt = 2
+	f.failFiltersAt = 2
 
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Account: "operator@%", BeforeAssign: noopBeforeAssign})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "read audit filters")
+	var readErr *ReadError
+	assert.False(t, errors.As(err, &readErr), "the rules were already written")
 	assert.Equal(t, defaultName, f.rules["%"])
 	assert.Equal(t, []string{"% -> mine"}, res.Replaced)
 }
 
+func TestApply_FailedReadInAPassThatWritesNothingIsAReadError(t *testing.T) {
+	tests := []struct {
+		name    string
+		fail    func(f *fakeCluster)
+		message string
+	}{
+		{
+			name:    "first pod cannot be reached",
+			fail:    func(f *fakeCluster) { f.unreachable["p0"] = true },
+			message: "p0 unreachable",
+		},
+		{
+			name:    "rules cannot be read",
+			fail:    func(f *fakeCluster) { f.failRulesAt = 1 },
+			message: "read audit rules: Lost connection to MySQL server during query",
+		},
+		{
+			name:    "filters cannot be read before the unused ones are removed",
+			fail:    func(f *fakeCluster) { f.failFiltersAt = 2 },
+			message: "read audit filters: Lost connection to MySQL server during query",
+		},
+		{
+			name:    "filters cannot be read before the pods are checked",
+			fail:    func(f *fakeCluster) { f.failFiltersAt = 3 },
+			message: "read audit filters: Lost connection to MySQL server during query",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wanted := defaultRules(t)
+			f, rec := enabledFake(t, wanted)
+			tt.fail(f)
+
+			_, err := Apply(t.Context(), f, Input{Pods: f.pods(), Wanted: wanted, Recorded: rec, Account: "operator@%", BeforeAssign: noopBeforeAssign})
+
+			var readErr *ReadError
+			require.ErrorAs(t, err, &readErr)
+			assert.EqualError(t, err, tt.message)
+			assert.Empty(t, f.writes())
+		})
+	}
+}
+
 func TestApply_PendingNamesThePodAndTheReason(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wanted := defaultRules(t)
 	f, rec := enabledFake(t, wanted)
 	delete(rec, "p2")
@@ -980,18 +1026,17 @@ func TestApply_PendingNamesThePodAndTheReason(t *testing.T) {
 }
 
 func TestApply_NotRotatedNamesTheReason(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	f.failRotate["p2"] = true
 
 	_, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "audit file not rotated on p2")
-	assert.Contains(t, err.Error(), "i/o timeout")
+	require.ErrorContains(t, err, "audit file not rotated on p2")
+	assert.ErrorContains(t, err, "i/o timeout")
 }
 
 func TestApply_EnableMakesNoAuditCallOnPodWhereAuditIsNotActive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
 	f.notActive["p1"] = true
 	before := func(context.Context) error {
@@ -1000,8 +1045,7 @@ func TestApply_EnableMakesNoAuditCallOnPodWhereAuditIsNotActive(t *testing.T) {
 	}
 
 	_, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: before})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "audit file not rotated on p1 (audit_log_filter is not active)")
+	require.ErrorContains(t, err, "audit file not rotated on p1 (audit_log_filter is not active)")
 	assert.Equal(t, []string{
 		"p0:set_filter(" + defaultName + ")",
 		"p0:rotate", "p2:rotate",
@@ -1010,7 +1054,7 @@ func TestApply_EnableMakesNoAuditCallOnPodWhereAuditIsNotActive(t *testing.T) {
 }
 
 func TestApply_FlushSkipsPodWhereAuditIsNotActive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	old := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":true}}`})
 	f, rec := enabledFake(t, old)
 	wanted := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":false}}`})

@@ -149,10 +149,7 @@ wait_audit_state "$cluster" enabled 3 240
 save_status enabled
 audit_wait_link present "${pods[@]}"
 audit_check_offset_db "${pods[@]}"
-status_rules=$(kubectl_bin get pxc "$cluster" -o jsonpath='{range .status.auditLog.rules[*]}{.user} {.filter}{"\n"}{end}' | sort)
-db_rules=$(rules_in_db | sed -e 's/^%@% /% /')
-expect_eq "$db_rules" "$status_rules" "rules in the database and in the status"
-expect_eq "$(echo "$status_rules" | awk '{print $1}' | tr '\n' ' ')" "% appuser@% " "rules in the status"
+expect_eq "$(rules_in_db | awk '{print $1}' | tr '\n' ' ')" "%@% appuser@% " "accounts with a rule in the database"
 expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='mine'")" "1" "filter mine kept"
 expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_user WHERE filtername IN ('mine', 'mine_app')")" "0" "hand-made filters assigned"
 kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.message}' | grep -q 'other@% -> mine' || {

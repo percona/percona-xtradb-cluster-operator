@@ -89,9 +89,7 @@ wait_audit_state "$cluster" enabled 3
 save_status enable
 audit_wait_link present "${pods[@]}"
 audit_check_offset_db "${pods[@]}"
-expect_eq "$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[*].user}')" "%" "rules"
-expect_eq "$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[0].filter}')" "$default_filter" "rule filter"
-expect_eq "$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[0].source}')" "default" "rule source"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT CONCAT(username, '@', userhost, ' ', filtername) FROM mysql.audit_log_user ORDER BY 1")" "%@% $default_filter" "rules in mysql.audit_log_user"
 check_statement enable "CREATE TABLE auditdb.%s (id int primary key)" 1
 for pod in "${pods[@]}"; do
 	dup=$(jq -R -c 'fromjson? | select((.file // "") | test("mysqld-error")) | .log' "$tmp_dir/logs-enable-$pod.json" | sort | uniq -d | wc -l | tr -d ' ')
@@ -106,11 +104,12 @@ audit_check_pods_unchanged "$cluster" "$before"
 desc 'log everything through spec.pxc.auditLog.filter'
 before=$(audit_pod_state "$cluster")
 start_captures everything
+rules_hash=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rulesHash}')
 patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":"{\"filter\": {\"log\": true}}"}}}}'
-wait_audit_rules "$cluster" '{.status.auditLog.rules[0].source}' spec
+wait_audit_rules_changed "$cluster" "$rules_hash"
 wait_audit_state "$cluster" enabled 3
 save_status everything
-new_filter=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rules[0].filter}')
+new_filter=$(audit_sql "${pods[0]}" "SELECT filtername FROM mysql.audit_log_user WHERE username='%' AND userhost='%'")
 [[ $new_filter =~ ^percona_operator_audit_[0-9a-f]{8}$ ]] || {
 	echo "unexpected filter name $new_filter"
 	exit 1
@@ -123,11 +122,16 @@ audit_check_pods_unchanged "$cluster" "$before"
 desc 'a rule for one account'
 before=$(audit_pod_state "$cluster")
 audit_sql "${pods[0]}" "CREATE USER IF NOT EXISTS 'audtest'@'%' IDENTIFIED BY 'Audtest_pass1'"
+rules_hash=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rulesHash}')
 patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"userFilters":[{"user":"audtest@%","filter":"{\"filter\": {\"log\": false}}"}]}}}}'
-wait_audit_rules "$cluster" '{.status.auditLog.rules[?(@.user=="audtest@%")].source}' spec
+wait_audit_rules_changed "$cluster" "$rules_hash"
 wait_audit_state "$cluster" enabled 3
 save_status userfilter
-expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_user WHERE username='audtest' AND userhost='%'")" "1" "audtest rule in mysql.audit_log_user"
+audtest_filter=$(audit_sql "${pods[0]}" "SELECT filtername FROM mysql.audit_log_user WHERE username='audtest' AND userhost='%'")
+[[ $audtest_filter =~ ^percona_operator_audit_[0-9a-f]{8}$ ]] || {
+	echo "unexpected filter name $audtest_filter for audtest@%"
+	exit 1
+}
 audit_check_pods_unchanged "$cluster" "$before"
 
 desc 'a broken definition keeps the previous rules'
@@ -142,9 +146,11 @@ kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.message}' | grep -
 }
 check_statement broken "SELECT '%s'" 1
 stop_captures
+rules_hash=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rulesHash}')
 patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":""}}}}'
-wait_audit_rules "$cluster" '{.status.auditLog.rules[?(@.user=="%")].filter}' "$default_filter"
+wait_audit_rules_changed "$cluster" "$rules_hash"
 wait_audit_state "$cluster" enabled 3
+expect_eq "$(audit_sql "${pods[0]}" "SELECT filtername FROM mysql.audit_log_user WHERE username='%' AND userhost='%'")" "$default_filter" "filter of the rule for %"
 audit_check_pods_unchanged "$cluster" "$before"
 
 desc 'the nightly command rotates through the server'

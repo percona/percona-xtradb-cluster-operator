@@ -51,7 +51,6 @@ type Input struct {
 }
 
 type Result struct {
-	Rules    []api.AuditLogRuleStatus
 	Pods     map[string]api.AuditLogPodStatus
 	Ready    int32
 	Replaced []string
@@ -82,24 +81,44 @@ func (e *TablesDifferError) Error() string {
 		strings.Join(e.Pods, ", "), e.First)
 }
 
+type ReadError struct {
+	Err error
+}
+
+func (e *ReadError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *ReadError) Unwrap() error {
+	return e.Err
+}
+
+func readError(err error, writes bool) error {
+	if writes {
+		return err
+	}
+	return &ReadError{Err: err}
+}
+
 func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 	log := logf.FromContext(ctx)
 
 	first, err := c.Connect(ctx, in.Pods[0].Name)
 	if err != nil {
-		return Result{}, err
+		return Result{}, &ReadError{Err: err}
 	}
 	defer first.Close()
 
 	existing, err := first.AuditFilters(ctx)
 	if err != nil {
-		return Result{}, errors.Wrap(err, "read audit filters")
+		return Result{}, &ReadError{Err: errors.Wrap(err, "read audit filters")}
 	}
 	current, err := first.AuditRules(ctx)
 	if err != nil {
-		return Result{}, errors.Wrap(err, "read audit rules")
+		return Result{}, &ReadError{Err: errors.Wrap(err, "read audit rules")}
 	}
-	if writesTables(existing, current, in.Wanted) {
+	writes := writesTables(existing, current, in.Wanted)
+	if writes {
 		if err := compareTables(ctx, c, in.Pods, existing, current); err != nil {
 			return Result{}, err
 		}
@@ -169,12 +188,12 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 	}
 
 	if err := removeUnusedFilters(ctx, first, in.Wanted); err != nil {
-		return Result{Replaced: result.Replaced}, err
+		return Result{Replaced: result.Replaced}, readError(err, writes)
 	}
 
 	filters, err := first.AuditFilters(ctx)
 	if err != nil {
-		return Result{Replaced: result.Replaced}, errors.Wrap(err, "read audit filters")
+		return Result{Replaced: result.Replaced}, readError(errors.Wrap(err, "read audit filters"), writes)
 	}
 	wantID := filters[probeFilter(in.Wanted, in.Account)]
 	unread := make(map[string]api.AuditLogPodStatus)
@@ -206,18 +225,6 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 				result.Pods[name] = rec
 			}
 		}
-	}
-
-	applied, err := first.AuditRules(ctx)
-	if err != nil {
-		return Result{Replaced: result.Replaced}, errors.Wrap(err, "read audit rules")
-	}
-	for _, r := range applied {
-		source := SourceSpec
-		if r.Filter == DefaultFilterName {
-			source = SourceDefault
-		}
-		result.Rules = append(result.Rules, api.AuditLogRuleStatus{User: r.Account(), Filter: r.Filter, Source: source})
 	}
 
 	return result, nil

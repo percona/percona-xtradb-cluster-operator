@@ -1049,8 +1049,8 @@ spec:
                 type: object
             type: object
             x-kubernetes-validations:
-            - message: 'spec is immutable: delete the restore and create a new one
-                to change it'
+            - message: 'spec is immutable: wait for the restore to finish, then create
+                a new one'
               rule: self == oldSelf
           status:
             properties:

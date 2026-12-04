@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -608,6 +609,7 @@ func TestRestoreJobTracking(t *testing.T) {
 		pitr             *api.PITR
 		jobExists        bool
 		jobConditions    []batchv1.JobCondition
+		jobDeletedByTTL  bool // job is deleted but still held by the keep-job finalizer
 		expectedState    api.RestoreState
 		expectedComments []string
 		expectError      bool
@@ -679,6 +681,26 @@ func TestRestoreJobTracking(t *testing.T) {
 			expectedState: api.RestorePrepareCluster,
 		},
 		{
+			name:            "restore: job completed and deleted by TTL",
+			state:           api.RestoreRestore,
+			jobExists:       true,
+			jobConditions:   completed,
+			jobDeletedByTTL: true,
+			expectedState:   api.RestorePrepareCluster,
+		},
+		{
+			name:  "pitr: job completed and deleted by TTL",
+			state: api.RestorePITR,
+			pitr: &api.PITR{
+				Type:         "latest",
+				BackupSource: &api.PXCBackupStatus{StorageName: "s3-us-west"},
+			},
+			jobExists:       true,
+			jobConditions:   completed,
+			jobDeletedByTTL: true,
+			expectedState:   api.RestoreStartCluster,
+		},
+		{
 			name:             "restore: job is missing",
 			state:            api.RestoreRestore,
 			expectedState:    api.RestoreRestore,
@@ -699,16 +721,27 @@ func TestRestoreJobTracking(t *testing.T) {
 				readDefaultCRSecret(t, clusterName+"-secrets", namespace),
 				readDefaultS3Secret(t, s3SecretName, namespace),
 			}
+			job := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       naming.RestoreJobName(cr, tt.state == api.RestorePITR),
+					Namespace:  namespace,
+					Finalizers: []string{naming.FinalizerKeepJob},
+				},
+				Status: batchv1.JobStatus{Conditions: tt.jobConditions},
+			}
 			if tt.jobExists {
-				objects = append(objects, &batchv1.Job{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      naming.RestoreJobName(cr, tt.state == api.RestorePITR),
-						Namespace: namespace,
-					},
-					Status: batchv1.JobStatus{Conditions: tt.jobConditions},
-				})
+				objects = append(objects, job)
 			}
 			r := reconciler(buildFakeClient(objects...))
+
+			if tt.jobDeletedByTTL {
+				// Like the TTL controller: the finalizer keeps the job, with its
+				// status, until the restore is finished.
+				require.NoError(t, r.client.Delete(ctx, job))
+				terminating := new(batchv1.Job)
+				require.NoError(t, r.client.Get(ctx, client.ObjectKeyFromObject(job), terminating))
+				require.NotNil(t, terminating.DeletionTimestamp)
+			}
 
 			nn := types.NamespacedName{Name: cr.Name, Namespace: cr.Namespace}
 			require.NotPanics(t, func() {

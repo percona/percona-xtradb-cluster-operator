@@ -156,6 +156,9 @@ const (
 	// GCS rejects more than about one write per second to the same object
 	// with 429 SlowDown, so the last-set objects are rewritten at most this often.
 	lastSetWriteInterval = time.Second
+	// lastSetFlushTimeout bounds the final last-set write of a run, which
+	// also runs after the run's context is done.
+	lastSetFlushTimeout = 10 * time.Second
 )
 
 func New(ctx context.Context, c Config) (*Collector, error) {
@@ -912,8 +915,11 @@ func (c *Collector) CollectBinLogs(ctx context.Context, plan *uploadPlan) error 
 
 		return errors.Wrap(updateTimelineFile(lastTs), "update timeline file")
 	})
-	// Also after a failure, so that the binlogs uploaded before it aren't uploaded again.
-	err = mergeErrors(err, c.flushLastSet(ctx))
+	// Also after a failure or a timeout, so that the binlogs uploaded before it
+	// aren't uploaded again.
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastSetFlushTimeout)
+	err = mergeErrors(err, c.flushLastSet(flushCtx))
+	cancel()
 	if err != nil {
 		return errors.Wrap(err, "upload binlogs")
 	}
@@ -1047,13 +1053,13 @@ func (c *Collector) manageBinlog(ctx context.Context, binlog pxc.Binlog) (err er
 		return errors.Wrap(err, "put gtid-set object")
 	}
 
-	return c.recordUploaded(ctx, binlog.GTIDSet)
+	return c.writeLastSetThrottled(ctx, binlog.GTIDSet)
 }
 
-// recordUploaded notes set as the last uploaded GTID set and writes it to the
-// last-set objects, unless they were written less than lastSetWriteInterval
-// ago. flushLastSet writes what was left out.
-func (c *Collector) recordUploaded(ctx context.Context, set pxc.GTIDSet) error {
+// writeLastSetThrottled notes set as the last uploaded GTID set and writes it
+// to the last-set objects, unless they were written less than
+// lastSetWriteInterval ago. flushLastSet writes what was left out.
+func (c *Collector) writeLastSetThrottled(ctx context.Context, set pxc.GTIDSet) error {
 	c.lastUploadedSet = set
 	c.lastSetPending = true
 	if time.Since(c.lastSetWritten) < lastSetWriteInterval {
@@ -1065,12 +1071,21 @@ func (c *Collector) recordUploaded(ctx context.Context, set pxc.GTIDSet) error {
 // flushLastSet stores the last uploaded GTID set under each of its source
 // UUIDs, so that the next run knows where to resume. Leaving it out for a
 // binlog only means that a restarted collector uploads that binlog again.
+// It waits until lastSetWriteInterval has passed since the last write.
 //
 // The objects are uploaded from seekable readers: the storage client retries
 // failed requests (e.g. 429 SlowDown) only when it can rewind the body.
 func (c *Collector) flushLastSet(ctx context.Context) error {
 	if !c.lastSetPending {
 		return nil
+	}
+
+	if wait := lastSetWriteInterval - time.Since(c.lastSetWritten); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return errors.Wrap(ctx.Err(), "wait to put last-set object")
+		case <-time.After(wait):
+		}
 	}
 
 	setRaw := c.lastUploadedSet.Raw()

@@ -1100,6 +1100,14 @@ func (b *BackupStorageAzureSpec) ContainerAndPrefix() (string, string) {
 	return container, prefix
 }
 
+func (b *BackupStorageAzureSpec) ContainerPathWithPrefix() string {
+	if b.Prefix == "" {
+		return b.ContainerPath
+	}
+	container, prefix := b.ContainerAndPrefix()
+	return container + "/" + prefix
+}
+
 type VolumeSpec struct {
 	// EmptyDir to use as data volume for mysql. EmptyDir represents a temporary
 	// directory that shares a pod's lifetime.

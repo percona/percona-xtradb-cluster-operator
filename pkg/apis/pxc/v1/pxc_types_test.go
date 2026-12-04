@@ -285,6 +285,44 @@ func TestBackupStorageAzureSpecContainerAndPrefix(t *testing.T) {
 	}
 }
 
+func TestBackupStorageAzureSpecContainerPathWithPrefix(t *testing.T) {
+	tests := map[string]struct {
+		spec     BackupStorageAzureSpec
+		expected string
+	}{
+		"container only": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups"},
+			expected: "backups",
+		},
+		"container path only is returned unchanged": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups/daily/"},
+			expected: "backups/daily/",
+		},
+		"explicit prefix": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "cluster-a"},
+			expected: "backups/cluster-a",
+		},
+		"explicit prefix with trailing slash": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "cluster-a/"},
+			expected: "backups/cluster-a",
+		},
+		"container path and explicit prefix": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups/daily/", Prefix: "cluster-a/"},
+			expected: "backups/daily/cluster-a",
+		},
+		"explicit prefix with leading slash is preserved": {
+			spec:     BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "/cluster-a"},
+			expected: "backups//cluster-a",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.spec.ContainerPathWithPrefix())
+		})
+	}
+}
+
 func TestBackupStorageS3SpecForcePath(t *testing.T) {
 	tests := map[string]struct {
 		spec              BackupStorageS3Spec

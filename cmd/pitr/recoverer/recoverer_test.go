@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 
+	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage/mock"
 	"github.com/stretchr/testify/assert"
@@ -390,4 +391,22 @@ func TestSelectBinlogCandidates(t *testing.T) {
 	assert.Equal(t, candidates[0].objectName, "binlog_0005")
 	assert.Equal(t, candidates[1].objectName, "binlog_0010")
 	assert.Equal(t, candidates[2].objectName, "binlog_0001")
+}
+
+func TestGetContainerAndPrefixMatchesFullBackupPrefix(t *testing.T) {
+	tests := map[string]api.BackupStorageAzureSpec{
+		"explicit prefix":                    {ContainerPath: "backups", Prefix: "cluster-a"},
+		"container path and explicit prefix": {ContainerPath: "backups/daily/", Prefix: "cluster-a/"},
+		"explicit prefix with leading slash": {ContainerPath: "backups", Prefix: "/cluster-a"},
+	}
+	for name, spec := range tests {
+		t.Run(name, func(t *testing.T) {
+			wantContainer, wantPrefix := spec.ContainerAndPrefix()
+
+			container, prefix := getContainerAndPrefix(spec.ContainerPathWithPrefix())
+
+			assert.Equal(t, wantContainer, container)
+			assert.Equal(t, wantPrefix+"/", prefix)
+		})
+	}
 }

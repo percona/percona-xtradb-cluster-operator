@@ -322,6 +322,10 @@ func getStorageEnvs(cr *api.PerconaXtraDBCluster) ([]corev1.EnvVar, error) {
 		if storage.Azure == nil {
 			return nil, errors.New("azure storage is not specified")
 		}
+		containerPath := storage.Azure.ContainerPath
+		if cr.CompareVersionWith("1.21.0") >= 0 {
+			containerPath = storage.Azure.ContainerPathWithPrefix()
+		}
 		envs = []corev1.EnvVar{
 			{
 				Name: "AZURE_STORAGE_ACCOUNT",
@@ -341,7 +345,7 @@ func getStorageEnvs(cr *api.PerconaXtraDBCluster) ([]corev1.EnvVar, error) {
 			},
 			{
 				Name:  "AZURE_CONTAINER_PATH",
-				Value: storage.Azure.ContainerPath,
+				Value: containerPath,
 			},
 			{
 				Name:  "AZURE_ENDPOINT",

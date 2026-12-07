@@ -734,7 +734,85 @@ func TestWriteAppliedMySQLConfig(t *testing.T) {
 	require.NoError(t, r.client.Get(t.Context(), client.ObjectKey{Namespace: cr.Namespace, Name: appliedMySQLConfigSecretName(cr)}, secret))
 	assert.True(t, metav1.IsControlledBy(secret, cr))
 	assert.Equal(t, naming.LabelsCluster(cr), secret.Labels)
+	written, _ := r.appliedConfigVersions.Load(cr.UID)
+	assert.Equal(t, secret.ResourceVersion, written)
 	assert.Equal(t, config.MySQLdConfig{"max_connections": "200"}, readAppliedRecord(t, r, cr))
+}
+
+func TestAppliedMySQLConfigReadsAPIOnlyWhenCacheIsStale(t *testing.T) {
+	cr := newMySQLConfigCR()
+	cr.UID = "cr-uid"
+	cached := config.MySQLdConfig{"max_connections": "100"}
+	fresh := config.MySQLdConfig{"max_connections": "200"}
+
+	tests := map[string]struct {
+		cacheObjs   []client.Object
+		apiObjs     []client.Object
+		written     string
+		want        config.MySQLdConfig
+		wantAPIRead bool
+		wantWritten string
+	}{
+		"nothing written by this operator": {
+			cacheObjs: []client.Object{appliedRecordOf(t, cr, cached)},
+			apiObjs:   []client.Object{appliedRecordOf(t, cr, fresh)},
+			want:      cached,
+		},
+		"cache has our last write": {
+			cacheObjs:   []client.Object{appliedRecordOf(t, cr, cached)},
+			apiObjs:     []client.Object{appliedRecordOf(t, cr, fresh)},
+			written:     "999",
+			want:        cached,
+			wantWritten: "999",
+		},
+		"cache lags behind our last write": {
+			cacheObjs:   []client.Object{appliedRecordOf(t, cr, cached)},
+			apiObjs:     []client.Object{appliedRecordOf(t, cr, fresh)},
+			written:     "1000",
+			want:        fresh,
+			wantAPIRead: true,
+			wantWritten: "999",
+		},
+		"cache misses our first write": {
+			apiObjs:     []client.Object{appliedRecordOf(t, cr, fresh)},
+			written:     "1",
+			want:        fresh,
+			wantAPIRead: true,
+			wantWritten: "999",
+		},
+		"record deleted": {
+			written:     "1",
+			wantAPIRead: true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := newConfigReconciler(t, tc.cacheObjs...)
+
+			apiRead := false
+			r.apiReader = fake.NewClientBuilder().WithScheme(r.scheme).WithObjects(tc.apiObjs...).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						apiRead = true
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+			if tc.written != "" {
+				r.appliedConfigVersions.Store(cr.UID, tc.written)
+			}
+
+			assert.Equal(t, tc.want, readAppliedRecord(t, r, cr))
+			assert.Equal(t, tc.wantAPIRead, apiRead)
+
+			written, ok := r.appliedConfigVersions.Load(cr.UID)
+			if tc.wantWritten == "" {
+				assert.False(t, ok)
+				return
+			}
+			assert.Equal(t, tc.wantWritten, written)
+		})
+	}
 }
 
 func TestAutoConfigParamsClientErrors(t *testing.T) {

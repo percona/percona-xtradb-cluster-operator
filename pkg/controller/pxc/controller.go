@@ -169,6 +169,8 @@ type ReconcilePerconaXtraDBCluster struct {
 
 	// warning events already sent, so each fires once
 	warned sync.Map
+	// resourceVersion of each cluster's applied config Secret after our last write or direct read
+	appliedConfigVersions sync.Map
 }
 
 type lockStore struct {

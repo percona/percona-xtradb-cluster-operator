@@ -49,6 +49,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileMySQLConfig(ctx context.Context
 	switch {
 	case err == nil:
 		r.clearWarnings(ctx, cr, naming.EventMySQLConfigSyncFailed)
+	// desiredMySQLConfig returns these from autoConfigParams, and reconcileAutotuneConfigMap already warns about them
 	case errors.Is(err, config.ErrInsufficientStorage), errors.Is(err, config.ErrVersionMismatch):
 	default:
 		r.warnOnce(ctx, cr, naming.EventMySQLConfigSyncFailed, err.Error())
@@ -198,14 +199,13 @@ func appliedMySQLConfigSecretName(cr *api.PerconaXtraDBCluster) string {
 }
 
 func (r *ReconcilePerconaXtraDBCluster) appliedMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) (config.MySQLdConfig, bool, error) {
-	secret := new(corev1.Secret)
 	nn := types.NamespacedName{Namespace: cr.Namespace, Name: appliedMySQLConfigSecretName(cr)}
-	// a record the cache missed would restart PXC again for the same change
-	if err := r.apiReader.Get(ctx, nn, secret); err != nil {
-		if k8serrors.IsNotFound(err) {
-			return nil, false, nil
-		}
+	secret, err := r.getAppliedMySQLConfigSecret(ctx, cr, nn)
+	if err != nil {
 		return nil, false, errors.Wrapf(err, "get secret/%s", nn.Name)
+	}
+	if secret == nil {
+		return nil, false, nil
 	}
 
 	applied, err := config.ParseMySQLdJSON(string(secret.Data[appliedMySQLConfigKey]))
@@ -213,6 +213,36 @@ func (r *ReconcilePerconaXtraDBCluster) appliedMySQLConfig(ctx context.Context, 
 		return nil, false, errors.Wrapf(err, "parse secret/%s", nn.Name)
 	}
 	return applied, true, nil
+}
+
+// getAppliedMySQLConfigSecret reads the Secret from the cache unless the cache
+// lags behind our last write: a stale record would apply or restart the same change again.
+// It returns nil if the Secret does not exist.
+func (r *ReconcilePerconaXtraDBCluster) getAppliedMySQLConfigSecret(ctx context.Context, cr *api.PerconaXtraDBCluster, nn types.NamespacedName) (*corev1.Secret, error) {
+	secret := new(corev1.Secret)
+	err := r.client.Get(ctx, nn, secret)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	found := err == nil
+
+	written, ok := r.appliedConfigVersions.Load(cr.UID)
+	if !ok || (found && written == secret.ResourceVersion) {
+		if !found {
+			return nil, nil
+		}
+		return secret, nil
+	}
+
+	if err := r.apiReader.Get(ctx, nn, secret); err != nil {
+		if k8serrors.IsNotFound(err) {
+			r.appliedConfigVersions.Delete(cr.UID)
+			return nil, nil
+		}
+		return nil, err
+	}
+	r.appliedConfigVersions.Store(cr.UID, secret.ResourceVersion)
+	return secret, nil
 }
 
 func (r *ReconcilePerconaXtraDBCluster) recordMySQLConfig(
@@ -258,7 +288,11 @@ func (r *ReconcilePerconaXtraDBCluster) writeAppliedMySQLConfig(ctx context.Cont
 	if k8serrors.IsAlreadyExists(err) {
 		err = r.client.Update(ctx, secret)
 	}
-	return errors.Wrapf(err, "write secret/%s", secret.Name)
+	if err != nil {
+		return errors.Wrapf(err, "write secret/%s", secret.Name)
+	}
+	r.appliedConfigVersions.Store(cr.UID, secret.ResourceVersion)
+	return nil
 }
 
 func rolloutInProgress(sts *appsv1.StatefulSet) bool {
@@ -269,6 +303,9 @@ func rolloutInProgress(sts *appsv1.StatefulSet) bool {
 	return sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdatedReplicas < replicas
 }
 
+// readyPXCPods returns all PXC pods only when the cluster is ready and every
+// pod of spec.pxc.size exists and is ready. Otherwise it returns nil, never a subset,
+// so a live update reaches either all pods or none.
 func (r *ReconcilePerconaXtraDBCluster) readyPXCPods(ctx context.Context, cr *api.PerconaXtraDBCluster) ([]corev1.Pod, error) {
 	if cr.Status.PXC.Status != api.AppStateReady {
 		return nil, nil

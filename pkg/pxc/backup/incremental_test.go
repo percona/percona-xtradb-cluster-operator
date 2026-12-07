@@ -846,6 +846,109 @@ func TestNextDeletableDependent(t *testing.T) {
 	}
 }
 
+func TestHasFailedChainMember(t *testing.T) {
+	tests := []struct {
+		name    string
+		objs    []client.Object
+		input   *api.PerconaXtraDBClusterBackup
+		want    bool
+		wantErr string
+	}{
+		{
+			name:  "an empty chain has none",
+			objs:  []client.Object{fullBcp("base")},
+			input: fullBcp("base"),
+			want:  false,
+		},
+		{
+			name: "a wholly succeeded chain has none",
+			objs: []client.Object{
+				fullBcp("base"),
+				incrBcp("incr-1", withCompletedAt(10)),
+				incrBcp("incr-2", withCompletedAt(20)),
+			},
+			input: fullBcp("base"),
+			want:  false,
+		},
+		{
+			name: "a failed member counts",
+			objs: []client.Object{
+				fullBcp("base"),
+				incrBcp("incr-1", withCompletedAt(10)),
+				incrBcp("incr-2-failed", withoutCompletedAt(), withState(api.BackupFailed)),
+			},
+			input: fullBcp("base"),
+			want:  true,
+		},
+		{
+			// Wherever it sits: a failed member below a succeeded one means
+			// those two are already siblings, not a sequence.
+			name: "a failed member below a succeeded one counts",
+			objs: []client.Object{
+				fullBcp("base"),
+				incrBcp("incr-1-failed", withoutCompletedAt(), withState(api.BackupFailed)),
+				incrBcp("incr-2", withCompletedAt(20)),
+			},
+			input: fullBcp("base"),
+			want:  true,
+		},
+		{
+			// It has not failed and may yet succeed. Holding the chain for one
+			// of these is HasUnfinishedChainMember's job.
+			name: "a running member does not count",
+			objs: []client.Object{
+				fullBcp("base"),
+				incrBcp("incr-1-running", withoutCompletedAt(), withState(api.BackupRunning)),
+			},
+			input: fullBcp("base"),
+			want:  false,
+		},
+		{
+			name: "a failed member of another base does not count",
+			objs: []client.Object{
+				fullBcp("base"),
+				incrBcp("incr-1", withCompletedAt(10)),
+				incrBcp("other-failed", withBaseAnnotation(otherBaseLeaf), withoutCompletedAt(), withState(api.BackupFailed)),
+			},
+			input: fullBcp("base"),
+			want:  false,
+		},
+		{
+			name: "a failed member in another storage does not count",
+			objs: []client.Object{
+				fullBcp("base"),
+				incrBcp("incr-1", withCompletedAt(10)),
+				incrBcp("elsewhere-failed", withS3("bucket-b"), withoutCompletedAt(), withState(api.BackupFailed)),
+			},
+			input: fullBcp("base"),
+			want:  false,
+		},
+		{
+			name:    "an incremental without the annotation is an error",
+			objs:    []client.Object{fullBcp("base")},
+			input:   incrBcp("orphan", withoutAnnotations()),
+			wantErr: "has no percona.com/base-backup-name annotation",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cl := incrFakeClient(t, tt.objs...)
+
+			got, err := HasFailedChainMember(t.Context(), cl, tt.input)
+
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestHasUnfinishedChainMember(t *testing.T) {
 	tests := []struct {
 		name    string

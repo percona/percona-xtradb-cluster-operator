@@ -102,6 +102,27 @@ func GetLatestIncrementalBackupInChain(
 	return succeeded[len(succeeded)-1].DeepCopy(), nil
 }
 
+// HasFailedChainMember reports whether any member of the chain that the given
+// backup belongs to finished unsuccessfully.
+func HasFailedChainMember(
+	ctx context.Context,
+	cl client.Client,
+	backup *api.PerconaXtraDBClusterBackup,
+) (bool, error) {
+	members, err := chainMembers(ctx, cl, backup)
+	if err != nil {
+		return false, err
+	}
+
+	for i := range members {
+		if members[i].Status.State == api.BackupFailed {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 // HasUnfinishedChainMember reports whether any member of the chain that the
 // given backup belongs to has yet to reach a terminal state.
 func HasUnfinishedChainMember(

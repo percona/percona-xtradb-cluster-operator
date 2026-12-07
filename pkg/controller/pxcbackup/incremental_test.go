@@ -887,7 +887,7 @@ func TestIncrementalPredecessorDestination(t *testing.T) {
 			},
 			expected: "prefix/" + incrBaseLeaf + ".incr/cluster1-2026-11-03-12:00:00-incr",
 		},
-		"a failed tail is skipped in favor of the newest succeeded member": {
+		"a failed tail is refused rather than skipped": {
 			cr: incrBackup("incr-3",
 				withBackupType(api.BackupTypeIncremental),
 				withBaseAnnotation(incrBaseLeaf),
@@ -898,7 +898,7 @@ func TestIncrementalPredecessorDestination(t *testing.T) {
 				incrementalBackup("incr-1", api.BackupSucceeded, 1),
 				incrementalBackup("incr-2", api.BackupFailed, 2),
 			},
-			expected: "prefix/" + incrBaseLeaf + ".incr/cluster1-2026-11-03-11:00:00-incr",
+			expectedErr: "is not succeeded, so this chain cannot be extended",
 		},
 		"a chain whose newest member is being deleted is refused": {
 			cr: incrBackup("incr-3",
@@ -913,7 +913,8 @@ func TestIncrementalPredecessorDestination(t *testing.T) {
 			},
 			expectedErr: "is being deleted",
 		},
-		"a chain of only failed incrementals starts from the base": {
+		//
+		"a chain of only failed incrementals is refused too": {
 			cr: incrBackup("incr-2",
 				withBackupType(api.BackupTypeIncremental),
 				withBaseAnnotation(incrBaseLeaf),
@@ -923,7 +924,7 @@ func TestIncrementalPredecessorDestination(t *testing.T) {
 			chain: []client.Object{
 				incrementalBackup("incr-1", api.BackupFailed, 1),
 			},
-			expected: "prefix/" + incrBaseLeaf,
+			expectedErr: "is not succeeded, so this chain cannot be extended",
 		},
 		"incrementals of another chain are not considered": {
 			cr: incrBackup("incr-1",

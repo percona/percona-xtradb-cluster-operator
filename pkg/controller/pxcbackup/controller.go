@@ -604,6 +604,20 @@ func (r *ReconcilePerconaXtraDBClusterBackup) incrementalPredecessorDestination(
 	baseDest := cr.Status.Destination.IncrementalBaseDestination()
 	predecessor := baseDest.PathWithoutBucket()
 
+	// Do not allow extending a chain that has a failed member.
+	// The restore cannot check the backup CR when resolving each increment, as it needs to work with backupSource as well.
+	// If an incremental is marked failed after all backup files were uploaded, it could result in 2 incrmentals with
+	// overlapping deltas. The restore cannot check this and will fail.
+	failed, err := backup.HasFailedChainMember(ctx, r.client, cr)
+	if err != nil {
+		return "", errors.Wrap(err, "check for failed backups in chain")
+	}
+	if failed {
+		return "", errors.Errorf(
+			"a backup in the chain of %s/%s is not succeeded, so this chain cannot be extended: delete the failed backup, or take a full backup to start a new chain",
+			cr.GetNamespace(), cr.GetName())
+	}
+
 	last, err := backup.GetLatestIncrementalBackupInChain(ctx, r.client, cr)
 	if errors.Is(err, backup.ErrNoIncrementalBackupFound) {
 		return predecessor, nil

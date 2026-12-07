@@ -543,14 +543,13 @@ func defaultExpectedProxySQLSidecarContainers() []corev1.Container {
 
 func TestPMMContainer_ProxySQL(t *testing.T) {
 	const (
-		namespace            = "test-ns"
-		proxySQLEnvSecret    = "proxysql-env-vars"
-		pxcEnvSecret         = "pxc-env-vars"
-		pmmSecretName        = "pmm-secret"
-		proxySQLParams       = "--custom-proxysql-param"
-		nodeNameWithPrefix   = "$(PMM_PREFIX)$(POD_NAMESPACE)-$(POD_NAME)"
-		nodeNameNoPrefix     = "$(POD_NAMESPACE)-$(POD_NAME)"
-		pmm2NodeNameWithPref = "$(PMM_PREFIX)$(POD_NAMESPASE)-$(POD_NAME)"
+		namespace          = "test-ns"
+		proxySQLEnvSecret  = "proxysql-env-vars"
+		pxcEnvSecret       = "pxc-env-vars"
+		pmmSecretName      = "pmm-secret"
+		proxySQLParams     = "--custom-proxysql-param"
+		nodeNameWithPrefix = "$(PMM_PREFIX)$(POD_NAMESPACE)-$(POD_NAME)"
+		nodeNameNoPrefix   = "$(POD_NAMESPACE)-$(POD_NAME)"
 	)
 
 	newCR := func(crVersion string, pmm *api.PMMSpec) *api.PerconaXtraDBCluster {
@@ -577,7 +576,6 @@ func TestPMMContainer_ProxySQL(t *testing.T) {
 			Enabled:        true,
 			Image:          "pmm-image",
 			ServerHost:     "pmm-server",
-			ServerUser:     users.PMMServer,
 			ProxysqlParams: proxySQLParams,
 		}
 	}
@@ -589,8 +587,7 @@ func TestPMMContainer_ProxySQL(t *testing.T) {
 		}
 	}
 
-	pmm3Secret := newSecret(pmmSecretName, map[string][]byte{users.PMMServerToken: []byte("token")})
-	pmm2Secret := newSecret(pmmSecretName, map[string][]byte{users.PMMServerKey: []byte("key")})
+	pmmSecret := newSecret(pmmSecretName, map[string][]byte{users.PMMServerToken: []byte("token")})
 	emptySecret := newSecret(pmmSecretName, nil)
 
 	prefixedEnvSecrets := func(t *testing.T) []client.Object {
@@ -615,24 +612,23 @@ func TestPMMContainer_ProxySQL(t *testing.T) {
 		wantNil     bool
 		wantErrMsg  string
 		wantEnv     map[string]string
-		wantNoEnv   []string
 		wantEnvFrom []corev1.EnvFromSource
 	}{
 		"pmm is disabled": {
 			cr:        newCR(version.Version(), &api.PMMSpec{Enabled: false}),
-			pmmSecret: pmm3Secret,
+			pmmSecret: pmmSecret,
 			setup:     prefixedEnvSecrets,
 			wantNil:   true,
 		},
 		"pmm is not configured": {
 			cr:        newCR(version.Version(), nil),
-			pmmSecret: pmm3Secret,
+			pmmSecret: pmmSecret,
 			setup:     prefixedEnvSecrets,
 			wantNil:   true,
 		},
-		"pmm3 monitors proxysql as the proxystats user": {
+		"pmm monitors proxysql as the proxystats user": {
 			cr:        newCR(version.Version(), enabledPMM()),
-			pmmSecret: pmm3Secret,
+			pmmSecret: pmmSecret,
 			setup:     prefixedEnvSecrets,
 			wantEnv: map[string]string{
 				"DB_TYPE":                   "proxysql",
@@ -645,63 +641,29 @@ func TestPMMContainer_ProxySQL(t *testing.T) {
 			},
 			wantEnvFrom: expectedProxySQLEnvFrom(proxySQLEnvSecret),
 		},
-		"pmm3 ignores PMM_PREFIX from the pxc env vars secret": {
+		"pmm ignores PMM_PREFIX from the pxc env vars secret": {
 			cr:        newCR(version.Version(), enabledPMM()),
-			pmmSecret: pmm3Secret,
+			pmmSecret: pmmSecret,
 			setup:     prefixOnPXCEnvSecrets,
 			wantEnv: map[string]string{
 				"PMM_AGENT_SETUP_NODE_NAME": nodeNameNoPrefix,
 			},
 			wantEnvFrom: expectedProxySQLEnvFrom(proxySQLEnvSecret),
 		},
-		"pmm2 monitors proxysql as the proxystats user": {
-			cr:        newCR(version.Version(), enabledPMM()),
-			pmmSecret: pmm2Secret,
-			setup:     prefixedEnvSecrets,
-			wantEnv: map[string]string{
-				"DB_TYPE":                   "proxysql",
-				"DB_USER":                   users.ProxyStats,
-				"DB_HOST":                   "localhost",
-				"DB_PORT":                   "6032",
-				"DB_CLUSTER":                naming.ComponentPXC,
-				"MONITOR_USER":              users.Monitor,
-				"PMM_ADMIN_CUSTOM_PARAMS":   proxySQLParams,
-				"PMM_AGENT_SETUP_NODE_NAME": pmm2NodeNameWithPref,
-			},
-			wantEnvFrom: expectedProxySQLEnvFrom(proxySQLEnvSecret),
-		},
-		"pmm2 without a server key or password": {
+		"pmm without a server token": {
 			cr:         newCR(version.Version(), enabledPMM()),
 			pmmSecret:  emptySecret,
 			setup:      prefixedEnvSecrets,
-			wantErrMsg: "can't enable PMM2: either pmmserverkey key doesn't exist in the secrets, or secrets and internal secrets are out of sync",
+			wantErrMsg: "can't enable PMM: pmmservertoken key is missing or empty in the secrets, or secrets and internal secrets are out of sync. PMM2 is no longer supported, add pmmservertoken to the secrets",
 		},
-		"pmm3 on cr 1.20.0 keeps monitoring proxysql as the monitor user": {
+		"pmm on cr 1.20.0 keeps monitoring proxysql as the monitor user": {
 			cr:        newCR("1.20.0", enabledPMM()),
-			pmmSecret: pmm3Secret,
+			pmmSecret: pmmSecret,
 			setup:     prefixedEnvSecrets,
 			wantEnv: map[string]string{
 				"DB_USER": users.Monitor,
 			},
 			wantEnvFrom: expectedProxySQLEnvFrom(proxySQLEnvSecret),
-		},
-		"pmm2 on cr 1.20.0 keeps monitoring proxysql as the monitor user": {
-			cr:        newCR("1.20.0", enabledPMM()),
-			pmmSecret: pmm2Secret,
-			setup:     prefixedEnvSecrets,
-			wantEnv: map[string]string{
-				"DB_USER": users.Monitor,
-			},
-			wantEnvFrom: expectedProxySQLEnvFrom(proxySQLEnvSecret),
-		},
-		"cr before 1.2.0 configures the exporter through DB_ARGS": {
-			cr:        newCR("1.1.0", enabledPMM()),
-			pmmSecret: pmm2Secret,
-			setup:     prefixedEnvSecrets,
-			wantEnv: map[string]string{
-				"DB_ARGS": "--dsn $(MONITOR_USER):$(MONITOR_PASSWORD)@tcp(localhost:6032)/",
-			},
-			wantNoEnv: []string{"DB_USER", "DB_HOST", "DB_PORT"},
 		},
 	}
 
@@ -735,9 +697,6 @@ func TestPMMContainer_ProxySQL(t *testing.T) {
 
 			for envName, want := range tt.wantEnv {
 				assert.Equal(t, want, env[envName].Value, envName)
-			}
-			for _, envName := range tt.wantNoEnv {
-				assert.NotContains(t, env, envName)
 			}
 		})
 	}

@@ -19,14 +19,12 @@ const (
 	Replication    = "replication"
 	ProxyAdmin     = "proxyadmin"
 	ProxyStats     = "proxystats"
-	PMMServer      = "pmmserver"
-	PMMServerKey   = "pmmserverkey"
 	PMMServerToken = "pmmservertoken"
 )
 
 var UserNames = []string{
 	Root, Operator, Monitor, Xtrabackup,
-	Replication, ProxyAdmin, PMMServer, PMMServerKey, PMMServerToken,
+	Replication, ProxyAdmin, PMMServerToken,
 }
 
 type Manager struct {

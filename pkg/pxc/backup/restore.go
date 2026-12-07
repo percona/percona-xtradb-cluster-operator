@@ -586,6 +586,10 @@ func azureEnvs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBCluste
 		if len(storageAzure.ContainerPath) == 0 {
 			return nil, errors.New("container name is not specified in storage")
 		}
+		binlogContainerPath := storageAzure.ContainerPath
+		if cluster.CompareVersionWith("1.21.0") >= 0 {
+			binlogContainerPath = storageAzure.ContainerPathWithPrefix()
+		}
 		envs = append(envs, []corev1.EnvVar{
 			{
 				Name: "BINLOG_AZURE_STORAGE_ACCOUNT",
@@ -605,7 +609,7 @@ func azureEnvs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBCluste
 			},
 			{
 				Name:  "BINLOG_AZURE_CONTAINER_PATH",
-				Value: storageAzure.ContainerPath,
+				Value: binlogContainerPath,
 			},
 			{
 				Name:  "BINLOG_AZURE_ENDPOINT",

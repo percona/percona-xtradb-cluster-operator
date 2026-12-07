@@ -277,3 +277,94 @@ func TestRestoreJobPITRWithoutPITRSpec(t *testing.T) {
 		assert.ErrorContains(t, err, "spec.pitr is not set")
 	})
 }
+
+func TestS3EnvsPITRBinlogBucketPrefix(t *testing.T) {
+	tests := map[string]struct {
+		crVersion     string
+		clusterS3     *pxcv1.BackupStorageS3Spec
+		restoreSource pxcv1.PXCBackupStatus
+		expected      string
+	}{
+		"storage name without prefix": {
+			crVersion:     version.Version(),
+			clusterS3:     &pxcv1.BackupStorageS3Spec{Bucket: "pxc", Region: "us-east-1", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{StorageName: "st"},
+			expected:      "pxc",
+		},
+		"storage name with prefix": {
+			crVersion:     version.Version(),
+			clusterS3:     &pxcv1.BackupStorageS3Spec{Bucket: "pxc/data", Prefix: "p3/", Region: "us-east-1", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{StorageName: "st"},
+			expected:      "pxc/data/p3",
+		},
+		"inline s3 source without prefix": {
+			crVersion: version.Version(),
+			restoreSource: pxcv1.PXCBackupStatus{
+				S3: &pxcv1.BackupStorageS3Spec{Bucket: "pxc", Region: "us-east-1", CredentialsSecret: "s"},
+			},
+			expected: "pxc",
+		},
+		"inline s3 source with prefix": {
+			crVersion: version.Version(),
+			restoreSource: pxcv1.PXCBackupStatus{
+				S3: &pxcv1.BackupStorageS3Spec{Bucket: "pxc", Prefix: "p3", Region: "us-east-1", CredentialsSecret: "s"},
+			},
+			expected: "pxc/p3",
+		},
+		"inline s3 source overrides storage name": {
+			crVersion: version.Version(),
+			clusterS3: &pxcv1.BackupStorageS3Spec{Bucket: "other", Prefix: "x", Region: "us-east-1", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{
+				StorageName: "st",
+				S3:          &pxcv1.BackupStorageS3Spec{Bucket: "pxc", Prefix: "p3", Region: "us-east-1", CredentialsSecret: "s"},
+			},
+			expected: "pxc/p3",
+		},
+		"storage name prefix is ignored before 1.21.0": {
+			crVersion:     "1.20.0",
+			clusterS3:     &pxcv1.BackupStorageS3Spec{Bucket: "pxc/data", Prefix: "p3", Region: "us-east-1", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{StorageName: "st"},
+			expected:      "pxc/data",
+		},
+		"inline s3 source prefix is ignored before 1.21.0": {
+			crVersion: "1.20.0",
+			restoreSource: pxcv1.PXCBackupStatus{
+				S3: &pxcv1.BackupStorageS3Spec{Bucket: "pxc/data", Prefix: "p3", Region: "us-east-1", CredentialsSecret: "s"},
+			},
+			expected: "pxc/data",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cluster := &pxcv1.PerconaXtraDBCluster{
+				Spec: pxcv1.PerconaXtraDBClusterSpec{
+					CRVersion: tt.crVersion,
+					Backup:    &pxcv1.BackupSpec{},
+				},
+			}
+			if tt.clusterS3 != nil {
+				cluster.Spec.Backup.Storages = map[string]*pxcv1.BackupStorageSpec{
+					"st": {Type: pxcv1.BackupStorageS3, S3: tt.clusterS3},
+				}
+			}
+			source := tt.restoreSource
+			cr := &pxcv1.PerconaXtraDBClusterRestore{
+				Spec: pxcv1.PerconaXtraDBClusterRestoreSpec{
+					PITR: &pxcv1.PITR{BackupSource: &source},
+				},
+			}
+			bcp := &pxcv1.PerconaXtraDBClusterBackup{
+				Status: pxcv1.PXCBackupStatus{
+					S3: &pxcv1.BackupStorageS3Spec{Bucket: "pxc", Region: "us-east-1", CredentialsSecret: "s"},
+				},
+			}
+
+			envs, err := s3Envs(cr, bcp, cluster, pxcv1.PXCBackupDestination("s3://pxc/backup"), true)
+			require.NoError(t, err)
+
+			idx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "BINLOG_S3_BUCKET_URL" })
+			require.NotEqual(t, -1, idx)
+			assert.Equal(t, tt.expected, envs[idx].Value)
+		})
+	}
+}

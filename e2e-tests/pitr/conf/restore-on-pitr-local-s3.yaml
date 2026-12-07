@@ -18,6 +18,7 @@ spec:
       verifyTLS: false
       s3:
         bucket: operator-testing/binlogs
+        prefix: pitr
         credentialsSecret: s3-secret
         endpointUrl: https://s3-storage-all-in-one.#namespace:8443/
         region: us-east-1

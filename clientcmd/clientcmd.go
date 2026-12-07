@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"math"
 	"os"
 	"strconv"
 
@@ -26,8 +27,8 @@ type Client interface {
 }
 
 const (
-	envQPS   = "PXCO_K8S_CLIENT_QPS"
-	envBurst = "PXCO_K8S_CLIENT_BURST"
+	envQPS   = "PXCO_EXEC_CLIENT_QPS"
+	envBurst = "PXCO_EXEC_CLIENT_BURST"
 )
 
 type client struct {
@@ -54,7 +55,7 @@ func NewClient() (*client, error) {
 	// Override client-go default rate limits (QPS 5, Burst 10) if requested.
 	if v := os.Getenv(envQPS); v != "" {
 		qps, err := strconv.ParseFloat(v, 32)
-		if err != nil || qps <= 0 {
+		if err != nil || qps <= 0 || math.IsNaN(qps) || math.IsInf(qps, 0) {
 			return nil, errors.Errorf("invalid %s %q: must be a positive number", envQPS, v)
 		}
 		restconfig.QPS = float32(qps)

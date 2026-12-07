@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const testKubeconfig = `apiVersion: v1
@@ -28,9 +31,7 @@ func setupKubeconfig(t *testing.T) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := os.WriteFile(path, []byte(testKubeconfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(testKubeconfig), 0o600))
 	t.Setenv("KUBECONFIG", path)
 }
 
@@ -50,6 +51,10 @@ func TestNewClientQPSBurst(t *testing.T) {
 		"qps garbage":    {qps: "abc", wantErr: true},
 		"qps zero":       {qps: "0", wantErr: true},
 		"qps negative":   {qps: "-1", wantErr: true},
+		"qps NaN":        {qps: "NaN", wantErr: true},
+		"qps Inf":        {qps: "Inf", wantErr: true},
+		"qps +Inf":       {qps: "+Inf", wantErr: true},
+		"qps -Inf":       {qps: "-Inf", wantErr: true},
 		"burst garbage":  {burst: "abc", wantErr: true},
 		"burst float":    {burst: "1.5", wantErr: true},
 		"burst zero":     {burst: "0", wantErr: true},
@@ -59,31 +64,23 @@ func TestNewClientQPSBurst(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			setupKubeconfig(t)
-			t.Setenv(envQPS, tt.qps)
-			t.Setenv(envBurst, tt.burst)
+			t.Setenv("PXCO_EXEC_CLIENT_QPS", tt.qps)
+			t.Setenv("PXCO_EXEC_CLIENT_BURST", tt.burst)
 			if tt.qps == "" {
-				os.Unsetenv(envQPS)
+				os.Unsetenv("PXCO_EXEC_CLIENT_QPS")
 			}
 			if tt.burst == "" {
-				os.Unsetenv(envBurst)
+				os.Unsetenv("PXCO_EXEC_CLIENT_BURST")
 			}
 
 			cl, err := NewClient()
 			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
-				}
+				require.Error(t, err)
 				return
 			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if cl.restconfig.QPS != tt.wantQPS {
-				t.Errorf("QPS = %v, want %v", cl.restconfig.QPS, tt.wantQPS)
-			}
-			if cl.restconfig.Burst != tt.wantBurst {
-				t.Errorf("Burst = %v, want %v", cl.restconfig.Burst, tt.wantBurst)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantQPS, cl.restconfig.QPS)
+			assert.Equal(t, tt.wantBurst, cl.restconfig.Burst)
 		})
 	}
 }

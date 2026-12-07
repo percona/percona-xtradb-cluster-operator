@@ -13116,9 +13116,9 @@ spec:
           value: "10s"
         - name: PXCO_LEADER_ELECTION_RETRY_PERIOD
           value: "2s"
-        - name: PXCO_K8S_CLIENT_QPS
+        - name: PXCO_EXEC_CLIENT_QPS
           value: "5"
-        - name: PXCO_K8S_CLIENT_BURST
+        - name: PXCO_EXEC_CLIENT_BURST
           value: "10"
         image: perconalab/percona-xtradb-cluster-operator:main
         imagePullPolicy: Always

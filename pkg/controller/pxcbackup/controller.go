@@ -1134,26 +1134,22 @@ func (r *ReconcilePerconaXtraDBClusterBackup) observeBackupJob(
 		}
 	}
 
-	previous := bcp.Status.State
+	if state != bcp.Status.State {
+		switch state {
+		case api.BackupSucceeded:
+			log.Info("Backup succeeded")
+			if err := r.onBackupSucceeded(ctx, bcp, cluster); err != nil {
+				return err
+			}
+		case api.BackupFailed:
+			log.Info("Backup failed")
+		}
+	}
+
 	bcp.Status.State = state
 
 	if state == api.BackupSucceeded {
 		bcp.Status.CompletedAt = job.Status.CompletionTime
-	}
-
-	// The work below happens once, when the backup reaches its final state.
-	if state == previous {
-		return nil
-	}
-
-	switch state {
-	case api.BackupSucceeded:
-		log.Info("Backup succeeded")
-		if err := r.onBackupSucceeded(ctx, bcp, cluster); err != nil {
-			return err
-		}
-	case api.BackupFailed:
-		log.Info("Backup failed")
 	}
 
 	return nil

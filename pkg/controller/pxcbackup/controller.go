@@ -800,7 +800,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) tryRunBackupFinalizers(ctx context
 			return nil
 		}
 
-		go r.runBackupFinalizers(ctx, cr)
+		go r.runBackupFinalizers(ctx, cr.DeepCopy())
 	default:
 		if _, ok := r.bcpDeleteInProgress.Load(cr.Name); !ok {
 			inprog := []string{}

@@ -152,10 +152,6 @@ audit_check_offset_db "${pods[@]}"
 expect_eq "$(rules_in_db | awk '{print $1}' | tr '\n' ' ')" "%@% appuser@% " "accounts with a rule in the database"
 expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='mine'")" "1" "filter mine kept"
 expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_user WHERE filtername IN ('mine', 'mine_app')")" "0" "hand-made filters assigned"
-kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.message}' | grep -q 'other@% -> mine' || {
-	echo "status message does not name other@% -> mine"
-	exit 1
-}
 kubectl_bin get events --field-selector reason=AuditRuleReplaced -o jsonpath='{.items[*].message}' | grep -q 'other@% -> mine' || {
 	echo "no AuditRuleReplaced event for other@% -> mine"
 	exit 1

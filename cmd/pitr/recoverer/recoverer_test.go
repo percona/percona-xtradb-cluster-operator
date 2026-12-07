@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"path"
+	"strings"
 	"testing"
 
+	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage/mock"
 	"github.com/stretchr/testify/assert"
@@ -390,4 +393,40 @@ func TestSelectBinlogCandidates(t *testing.T) {
 	assert.Equal(t, candidates[0].objectName, "binlog_0005")
 	assert.Equal(t, candidates[1].objectName, "binlog_0010")
 	assert.Equal(t, candidates[2].objectName, "binlog_0001")
+}
+
+func TestGetContainerAndPrefixFromContainerPathWithPrefix(t *testing.T) {
+	tests := map[string]struct {
+		spec           api.BackupStorageAzureSpec
+		expectedPrefix string
+	}{
+		"explicit prefix": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "cluster-a"},
+			expectedPrefix: "cluster-a/",
+		},
+		"container path and explicit prefix": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups/daily/", Prefix: "cluster-a/"},
+			expectedPrefix: "daily/cluster-a/",
+		},
+		"explicit prefix with leading slash": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups", Prefix: "/cluster-a"},
+			expectedPrefix: "/cluster-a/",
+		},
+		"container path with trailing slash and prefix with leading slash": {
+			spec:           api.BackupStorageAzureSpec{ContainerPath: "backups/daily/", Prefix: "/cluster-a"},
+			expectedPrefix: "daily/cluster-a/",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			containerPath := tt.spec.ContainerPathWithPrefix()
+
+			container, prefix := getContainerAndPrefix(containerPath)
+			assert.Equal(t, "backups", container)
+			assert.Equal(t, tt.expectedPrefix, prefix)
+
+			_, collectorPrefix, _ := strings.Cut(containerPath, "/")
+			assert.Equal(t, path.Clean(collectorPrefix+"/")+"/", prefix)
+		})
+	}
 }

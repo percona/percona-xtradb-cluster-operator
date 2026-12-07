@@ -299,7 +299,11 @@ func createOrUpdateConfigmap(ctx context.Context, cl client.Client, configMap *c
 
 	if k8serrors.IsNotFound(err) {
 		log.V(1).Info("Creating object", "object", configMap.Name, "kind", configMap.GetObjectKind())
-		return controllerutil.OperationResultCreated, cl.Create(ctx, configMap)
+		err := cl.Create(ctx, configMap)
+		if k8serrors.IsAlreadyExists(err) {
+			return controllerutil.OperationResultCreated, nil
+		}
+		return controllerutil.OperationResultCreated, err
 	}
 
 	if !reflect.DeepEqual(currMap.Data, configMap.Data) {

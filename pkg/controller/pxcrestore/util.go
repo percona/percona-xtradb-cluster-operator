@@ -26,6 +26,7 @@ func getBackupFromBackupSource(cr *api.PerconaXtraDBClusterRestore) (*api.Percon
 	status.State = api.BackupSucceeded
 	status.CompletedAt = nil
 	status.LastScheduled = nil
+	addMissingDestinationPrefix(status)
 
 	if status.Type == "" && status.Destination.IsIncremental() {
 		status.Type = api.BackupTypeIncremental
@@ -56,6 +57,23 @@ func getBackupFromBackupSource(cr *api.PerconaXtraDBClusterRestore) (*api.Percon
 		Status: *status,
 	}, nil
 
+}
+
+// addMissingDestinationPrefix adds the s3:// or azure:// prefix to a backupSource
+// destination that has none, using the storage section set in backupSource.
+// The restorer is chosen by the destination prefix, so without it the restore
+// fails with "unknown backup storage type".
+func addMissingDestinationPrefix(status *api.PXCBackupStatus) {
+	if status.Destination.StorageTypePrefix() != "" {
+		return
+	}
+
+	switch status.GetStorageType(nil) {
+	case api.BackupStorageS3:
+		status.Destination = api.PXCBackupDestination(api.AwsBlobStoragePrefix + status.Destination.String())
+	case api.BackupStorageAzure:
+		status.Destination = api.PXCBackupDestination(api.AzureBlobStoragePrefix + status.Destination.String())
+	}
 }
 
 func getBackup(ctx context.Context, cl client.Client, cr *api.PerconaXtraDBClusterRestore) (*api.PerconaXtraDBClusterBackup, error) {

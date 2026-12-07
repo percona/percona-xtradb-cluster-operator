@@ -371,3 +371,18 @@ func TestRestoreJobEnvsIncrementals(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreJobPITRWithoutPITRSpec(t *testing.T) {
+	cr := &pxcv1.PerconaXtraDBClusterRestore{
+		ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "test-ns"},
+		Spec:       pxcv1.PerconaXtraDBClusterRestoreSpec{PXCCluster: "test-cluster"},
+	}
+
+	assert.NotPanics(t, func() {
+		job, err := RestoreJob(t.Context(), cr, &pxcv1.PerconaXtraDBClusterBackup{},
+			&pxcv1.PerconaXtraDBCluster{}, "",
+			nil, pxcv1.PXCBackupDestination(""), nil, true)
+		assert.Nil(t, job)
+		assert.ErrorContains(t, err, "spec.pitr is not set")
+	})
+}

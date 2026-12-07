@@ -2,9 +2,11 @@ package binlogcollector
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -272,6 +274,58 @@ func TestGetBufferSize(t *testing.T) {
 				},
 			}
 			assert.Equal(t, tt.expected, getBufferSize(spec))
+		})
+	}
+}
+
+func TestGetStorageEnvsAzureContainerPath(t *testing.T) {
+	tests := map[string]struct {
+		crVersion string
+		azure     api.BackupStorageAzureSpec
+		expected  string
+	}{
+		"no prefix": {
+			crVersion: version.Version(),
+			azure:     api.BackupStorageAzureSpec{ContainerPath: "pxc", CredentialsSecret: "s"},
+			expected:  "pxc",
+		},
+		"prefix is appended to the container": {
+			crVersion: version.Version(),
+			azure:     api.BackupStorageAzureSpec{ContainerPath: "pxc", Prefix: "p3", CredentialsSecret: "s"},
+			expected:  "pxc/p3",
+		},
+		"prefix is appended to the container path": {
+			crVersion: version.Version(),
+			azure:     api.BackupStorageAzureSpec{ContainerPath: "pxc/data", Prefix: "p3/", CredentialsSecret: "s"},
+			expected:  "pxc/data/p3",
+		},
+		"prefix is ignored before 1.21.0": {
+			crVersion: "1.20.0",
+			azure:     api.BackupStorageAzureSpec{ContainerPath: "pxc/data", Prefix: "p3", CredentialsSecret: "s"},
+			expected:  "pxc/data",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			azure := tt.azure
+			cr := &api.PerconaXtraDBCluster{
+				Spec: api.PerconaXtraDBClusterSpec{
+					CRVersion: tt.crVersion,
+					Backup: &api.BackupSpec{
+						PITR: api.PITRSpec{StorageName: "st"},
+						Storages: map[string]*api.BackupStorageSpec{
+							"st": {Type: api.BackupStorageAzure, Azure: &azure},
+						},
+					},
+				},
+			}
+
+			envs, err := getStorageEnvs(cr)
+			require.NoError(t, err)
+
+			idx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "AZURE_CONTAINER_PATH" })
+			require.NotEqual(t, -1, idx)
+			assert.Equal(t, tt.expected, envs[idx].Value)
 		})
 	}
 }

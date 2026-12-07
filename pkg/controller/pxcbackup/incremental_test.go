@@ -900,6 +900,19 @@ func TestIncrementalPredecessorDestination(t *testing.T) {
 			},
 			expected: "prefix/" + incrBaseLeaf + ".incr/cluster1-2026-11-03-11:00:00-incr",
 		},
+		"a chain whose newest member is being deleted is refused": {
+			cr: incrBackup("incr-3",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(3)),
+				withState(api.BackupStarting),
+			),
+			chain: []client.Object{
+				incrementalBackup("incr-1", api.BackupSucceeded, 1),
+				incrementalBackup("incr-2", api.BackupSucceeded, 2, withDeletionTimestamp()),
+			},
+			expectedErr: "is being deleted",
+		},
 		"a chain of only failed incrementals starts from the base": {
 			cr: incrBackup("incr-2",
 				withBackupType(api.BackupTypeIncremental),
@@ -1050,6 +1063,14 @@ func TestCanDeleteIncrementalBackup(t *testing.T) {
 				incrementalBackup("incr-2", api.BackupRunning, 0, withoutCompletedAt(), withCreatedAt(2)),
 			},
 			expected: true,
+		},
+		"a member being deleted still blocks the one underneath it": {
+			target: "incr-1",
+			chain: []client.Object{
+				incrementalBackup("incr-1", api.BackupSucceeded, 1),
+				incrementalBackup("incr-2", api.BackupSucceeded, 2, withDeletionTimestamp()),
+			},
+			expected: false,
 		},
 		"the only member of a chain is deletable": {
 			target: "incr-1",

@@ -465,13 +465,13 @@ func TestRestorerValidateIncremental(t *testing.T) {
 		{
 			name:    "an incremental destination typed full is refused",
 			bcp:     newBackup("s3://my-bucket/pfx/"+baseName+".incr/"+incrName, api.BackupTypeFull),
-			wantErr: "refusing to restore a delta as a whole backup",
+			wantErr: "has the incremental destination",
 		},
 		{
 			name:    "an incremental destination typed full is refused on azure too",
 			bcp:     newBackup("azure://my-container/pfx/"+baseName+".incr/"+incrName, api.BackupTypeFull),
 			azure:   true,
-			wantErr: "refusing to restore a delta as a whole backup",
+			wantErr: "has the incremental destination",
 		},
 		{
 			name:           "full backup with an empty status type is unaffected",

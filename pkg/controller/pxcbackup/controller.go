@@ -611,6 +611,12 @@ func (r *ReconcilePerconaXtraDBClusterBackup) incrementalPredecessorDestination(
 		return "", errors.Wrap(err, "get latest incremental backup in chain")
 	}
 
+	if !last.DeletionTimestamp.IsZero() {
+		return "", errors.Errorf(
+			"the newest backup in this chain, %s/%s, is being deleted; wait for it to go or take a full backup to start a new chain",
+			last.GetNamespace(), last.GetName())
+	}
+
 	if last.Status.Destination == "" {
 		return "", errors.Errorf("backup %s/%s succeeded but has no destination recorded", last.GetNamespace(), last.GetName())
 	}

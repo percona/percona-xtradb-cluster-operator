@@ -329,11 +329,16 @@ func (opts *restorerOptions) cloudRestoreJob(ctx context.Context) (*batchv1.Job,
 }
 
 func (opts *restorerOptions) validateIncrementalRestore() error {
+	dest := opts.bcp.Status.Destination
+
 	if opts.bcp.GetType() != api.BackupTypeIncremental {
+		if dest.IsIncremental() {
+			return errors.Errorf(
+				"backup %s has the incremental destination %q but is typed %q, refusing restore",
+				opts.bcp.Name, dest, opts.bcp.GetType())
+		}
 		return nil
 	}
-
-	dest := opts.bcp.Status.Destination
 
 	switch dest.StorageTypePrefix() {
 	case api.AwsBlobStoragePrefix, api.AzureBlobStoragePrefix:

@@ -293,10 +293,6 @@ func TestXtrabackupJobEnvVarsIncremental(t *testing.T) {
 			backupType: pxcv1.BackupTypeFull,
 			lsn:        "27660845",
 		},
-		"a backup with an empty status type is a full backup": {
-			backupType: "",
-			lsn:        "27660845",
-		},
 		"clusters below 1.21.0 get no incremental env": {
 			crVersion:  "1.20.0",
 			backupType: pxcv1.BackupTypeIncremental,

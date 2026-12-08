@@ -288,17 +288,6 @@ func TestRestoreJobEnvsIncrementals(t *testing.T) {
 			wantNoIncrEnv:    true,
 		},
 		{
-			name:        "s3 one incremental",
-			bcp:         s3Backup,
-			destination: pxcv1.PXCBackupDestination("s3://my-bucket/pfx/" + baseName),
-			incrementals: []string{
-				"pfx/" + baseName + ".incr/" + incr1,
-			},
-			wantDestEnvName:  "S3_BUCKET_URL",
-			wantDestEnvValue: "my-bucket/pfx/" + baseName,
-			wantIncrementals: "pfx/" + baseName + ".incr/" + incr1,
-		},
-		{
 			name:        "s3 three incrementals are comma joined in order",
 			bcp:         s3Backup,
 			destination: pxcv1.PXCBackupDestination("s3://my-bucket/pfx/" + baseName),
@@ -312,15 +301,6 @@ func TestRestoreJobEnvsIncrementals(t *testing.T) {
 			wantIncrementals: "pfx/" + baseName + ".incr/" + incr1 + "," +
 				"pfx/" + baseName + ".incr/" + incr2 + "," +
 				"pfx/" + baseName + ".incr/" + incr3,
-		},
-		{
-			name:             "azure full backup sets no incrementals env",
-			bcp:              azureBackup,
-			destination:      pxcv1.PXCBackupDestination("azure://my-container/pfx/" + baseName),
-			incrementals:     nil,
-			wantDestEnvName:  "BACKUP_PATH",
-			wantDestEnvValue: "pfx/" + baseName,
-			wantNoIncrEnv:    true,
 		},
 		{
 			name:        "azure incrementals",

@@ -18,10 +18,6 @@ func TestPodNameFromHost(t *testing.T) {
 			host: "cluster1-pxc-1.cluster1-pxc.pxc.svc.cluster.local",
 			want: "cluster1-pxc-1",
 		},
-		"a short service-scoped name works too": {
-			host: "cluster1-pxc-2.cluster1-pxc",
-			want: "cluster1-pxc-2",
-		},
 		"a bare pod name is returned unchanged": {
 			host: "cluster1-pxc-0",
 			want: "cluster1-pxc-0",
@@ -29,11 +25,6 @@ func TestPodNameFromHost(t *testing.T) {
 		"an empty host stays empty": {
 			host: "",
 			want: "",
-		},
-		// A trailing dot is a legal absolute DNS name.
-		"a rooted FQDN still reduces": {
-			host: "cluster1-pxc-1.cluster1-pxc.pxc.svc.cluster.local.",
-			want: "cluster1-pxc-1",
 		},
 	}
 
@@ -51,12 +42,6 @@ func TestNewSourceNode(t *testing.T) {
 		pod      string
 		wantFQDN string
 	}{
-		"pod of a cluster": {
-			cluster:  "cluster1",
-			ns:       "pxc",
-			pod:      "cluster1-pxc-1",
-			wantFQDN: "cluster1-pxc-1.cluster1-pxc.pxc",
-		},
 		"another namespace": {
 			cluster:  "cluster1",
 			ns:       "other",

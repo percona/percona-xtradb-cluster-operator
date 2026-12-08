@@ -54,6 +54,9 @@ func TestAcquireLeaseEvictsStaleHolder(t *testing.T) {
 		existing   *coordv1.Lease
 		isStale    k8s.IsHolderStaleFunc
 		wantHolder string
+		// wantAskedAbout is the holder isStale should be asked about; empty
+		// means the check is not expected to run.
+		wantAskedAbout string
 	}{
 		"no lease yet, so it is created for us": {
 			existing:   nil,
@@ -66,14 +69,19 @@ func TestAcquireLeaseEvictsStaleHolder(t *testing.T) {
 			wantHolder: leaseSelf,
 		},
 		"a live holder keeps it": {
-			existing:   heldLease(leaseOther),
-			isStale:    func(context.Context, string) (bool, error) { return false, nil },
-			wantHolder: leaseOther,
+			existing:       heldLease(leaseOther),
+			isStale:        func(context.Context, string) (bool, error) { return false, nil },
+			wantHolder:     leaseOther,
+			wantAskedAbout: leaseOther,
 		},
 		"a stale holder is evicted and we take over": {
 			existing:   heldLease(leaseOther),
 			isStale:    func(context.Context, string) (bool, error) { return true, nil },
 			wantHolder: leaseSelf,
+			// Staleness is a question about whoever holds the lease now. Asking
+			// about ourselves instead would answer for the wrong pod and evict
+			// a live holder.
+			wantAskedAbout: leaseOther,
 		},
 		"without a staleness check nothing is ever evicted": {
 			existing:   heldLease(leaseOther),
@@ -90,9 +98,20 @@ func TestAcquireLeaseEvictsStaleHolder(t *testing.T) {
 			}
 			cl := builder.Build()
 
+			askedAbout := ""
+			isStale := tt.isStale
+			if isStale != nil {
+				isStale = func(ctx context.Context, holder string) (bool, error) {
+					askedAbout = holder
+					return tt.isStale(ctx, holder)
+				}
+			}
+
 			lease, err := k8s.AcquireLease(context.Background(), cl,
-				leaseName, leaseNamespace, leaseSelf, tt.isStale)
+				leaseName, leaseNamespace, leaseSelf, isStale)
 			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantAskedAbout, askedAbout, "holder the staleness check was asked about")
 
 			require.NotNil(t, lease.Spec.HolderIdentity)
 			assert.Equal(t, tt.wantHolder, *lease.Spec.HolderIdentity, "holder reported to the caller")

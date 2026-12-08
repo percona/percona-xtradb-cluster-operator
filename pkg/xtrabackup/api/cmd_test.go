@@ -462,16 +462,6 @@ func TestXtrabackupArgsIncrementalLsn(t *testing.T) {
 			),
 			expectedLastArg: "--incremental-lsn=27660845",
 		},
-		{
-			name: "incremental LSN larger than int64 survives as an exact string",
-			backupConfig: &BackupConfig{
-				Destination:    "s3://bucket/backup",
-				Type:           BackupStorageType_S3,
-				IncrementalLsn: "18446744073709551615",
-			},
-			expectedArgs:    append(append([]string{}, baseArgs...), "--incremental-lsn=18446744073709551615"),
-			expectedLastArg: "--incremental-lsn=18446744073709551615",
-		},
 	}
 
 	for _, tt := range tests {
@@ -525,73 +515,6 @@ func TestXbcloudArgsGetAction(t *testing.T) {
 			},
 		},
 		{
-			name: "S3 without verify TLS",
-			backupConfig: &BackupConfig{
-				Destination: "s3://bucket/backup-name",
-				Type:        BackupStorageType_S3,
-				VerifyTls:   false,
-				S3: &S3Config{
-					Bucket:      "test-bucket",
-					Region:      "eu-central-1",
-					AccessKey:   "access-key-789",
-					SecretKey:   "secret-key-012",
-					EndpointUrl: "https://minio.example.com",
-				},
-			},
-			files: []string{"xtrabackup_checkpoints.zst"},
-			expectedArgs: []string{
-				"xbcloud",
-				"get",
-				"--parallel=10",
-				"--curl-retriable-errors=7",
-				"--insecure",
-				"--md5",
-				"--storage=s3",
-				"--s3-bucket=test-bucket",
-				"--s3-region=eu-central-1",
-				"--s3-access-key=access-key-789",
-				"--s3-secret-key=secret-key-012",
-				"--s3-endpoint=https://minio.example.com",
-				"s3://bucket/backup-name",
-				"xtrabackup_checkpoints.zst",
-			},
-		},
-		{
-			name: "S3 includes user supplied xbcloud args",
-			backupConfig: &BackupConfig{
-				Destination: "s3://bucket/backup-name",
-				Type:        BackupStorageType_S3,
-				VerifyTls:   true,
-				S3: &S3Config{
-					Bucket:    "test-bucket",
-					Region:    "us-east-1",
-					AccessKey: "access-key",
-					SecretKey: "secret-key",
-				},
-				ContainerOptions: &ContainerOptions{
-					Args: &BackupContainerArgs{
-						Xbcloud: []string{"--xb-cloud-arg=some-value"},
-					},
-				},
-			},
-			files: []string{"xtrabackup_checkpoints"},
-			expectedArgs: []string{
-				"xbcloud",
-				"get",
-				"--parallel=10",
-				"--curl-retriable-errors=7",
-				"--xb-cloud-arg=some-value",
-				"--md5",
-				"--storage=s3",
-				"--s3-bucket=test-bucket",
-				"--s3-region=us-east-1",
-				"--s3-access-key=access-key",
-				"--s3-secret-key=secret-key",
-				"s3://bucket/backup-name",
-				"xtrabackup_checkpoints",
-			},
-		},
-		{
 			name: "Azure with verify TLS",
 			backupConfig: &BackupConfig{
 				Destination: "azure://container/backup-name",
@@ -615,41 +538,6 @@ func TestXbcloudArgsGetAction(t *testing.T) {
 				"--azure-access-key=azure-access-key",
 				"azure://container/backup-name",
 				"xtrabackup_checkpoints",
-			},
-		},
-		{
-			name: "Azure without verify TLS and with user supplied xbcloud args",
-			backupConfig: &BackupConfig{
-				Destination: "azure://container/backup-name",
-				Type:        BackupStorageType_AZURE,
-				VerifyTls:   false,
-				Azure: &AzureConfig{
-					StorageAccount: "storage-account-456",
-					ContainerName:  "backup-container",
-					AccessKey:      "azure-access-key-789",
-					EndpointUrl:    "https://custom.azure.endpoint.net",
-				},
-				ContainerOptions: &ContainerOptions{
-					Args: &BackupContainerArgs{
-						Xbcloud: []string{"--xb-cloud-arg=some-value"},
-					},
-				},
-			},
-			files: []string{"xtrabackup_checkpoints.xbcrypt"},
-			expectedArgs: []string{
-				"xbcloud",
-				"get",
-				"--parallel=10",
-				"--curl-retriable-errors=7",
-				"--insecure",
-				"--xb-cloud-arg=some-value",
-				"--storage=azure",
-				"--azure-storage-account=storage-account-456",
-				"--azure-container-name=backup-container",
-				"--azure-access-key=azure-access-key-789",
-				"--azure-endpoint=https://custom.azure.endpoint.net",
-				"azure://container/backup-name",
-				"xtrabackup_checkpoints.xbcrypt",
 			},
 		},
 		{

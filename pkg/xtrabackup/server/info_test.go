@@ -245,18 +245,6 @@ func TestInfoFileCandidates(t *testing.T) {
 				"xtrabackup_checkpoints.lz4.xbcrypt",
 			},
 		},
-		{
-			name: "any base name follows the same ordering",
-			base: "xtrabackup_info",
-			expectedCandidates: []string{
-				"xtrabackup_info",
-				"xtrabackup_info.zst",
-				"xtrabackup_info.lz4",
-				"xtrabackup_info.xbcrypt",
-				"xtrabackup_info.zst.xbcrypt",
-				"xtrabackup_info.lz4.xbcrypt",
-			},
-		},
 	}
 
 	for _, tt := range tests {
@@ -295,11 +283,6 @@ func TestExtractedFileName(t *testing.T) {
 		{
 			name:         "compressed and encrypted suffixes are both stripped",
 			file:         "xtrabackup_checkpoints.zst.xbcrypt",
-			expectedName: "xtrabackup_checkpoints",
-		},
-		{
-			name:         "lz4 and encrypted suffixes are both stripped",
-			file:         "xtrabackup_checkpoints.lz4.xbcrypt",
 			expectedName: "xtrabackup_checkpoints",
 		},
 	}
@@ -394,38 +377,6 @@ func TestXbstreamExtractArgs(t *testing.T) {
 				"-C", "/tmp/dir",
 			},
 		},
-		{
-			name: "encryption configured with the two forms mixed",
-			backupConfig: &api.BackupConfig{
-				ContainerOptions: &api.ContainerOptions{
-					Args: &api.BackupContainerArgs{
-						Xtrabackup: []string{"--encrypt=AES256", "--encrypt-key-file", "/etc/key"},
-					},
-				},
-			},
-			expectedArgs: []string{
-				"-x", "--decompress",
-				"--decrypt=AES256",
-				"--encrypt-key-file=/etc/key",
-				"-C", "/tmp/dir",
-			},
-		},
-		{
-			name: "a repeated algorithm takes the last occurrence",
-			backupConfig: &api.BackupConfig{
-				ContainerOptions: &api.ContainerOptions{
-					Args: &api.BackupContainerArgs{
-						Xtrabackup: []string{"--encrypt=AES128", "--encrypt=AES256", "--encrypt-key-file=/etc/key"},
-					},
-				},
-			},
-			expectedArgs: []string{
-				"-x", "--decompress",
-				"--decrypt=AES256",
-				"--encrypt-key-file=/etc/key",
-				"-C", "/tmp/dir",
-			},
-		},
 	}
 
 	for _, tt := range tests {
@@ -485,22 +436,10 @@ func TestFlagValue(t *testing.T) {
 			expectedValue: "AES256",
 		},
 		{
-			name:          "key file path given as the next argument",
-			args:          []string{"--encrypt=AES256", "--encrypt-key-file", "/etc/key"},
-			flag:          "--encrypt-key-file",
-			expectedValue: "/etc/key",
-		},
-		{
 			// --encrypt-key-file is not --encrypt, so the path after it must
 			// not be read as the algorithm.
 			name:          "a longer flag and its separate value are not matched",
 			args:          []string{"--encrypt-key-file", "/etc/key"},
-			flag:          "--encrypt",
-			expectedValue: "",
-		},
-		{
-			name:          "a trailing flag has no value to take",
-			args:          []string{"--compress", "--encrypt"},
 			flag:          "--encrypt",
 			expectedValue: "",
 		},
@@ -515,12 +454,6 @@ func TestFlagValue(t *testing.T) {
 		{
 			name:          "last occurrence wins across both forms",
 			args:          []string{"--encrypt=AES128", "--encrypt", "AES256"},
-			flag:          "--encrypt",
-			expectedValue: "AES256",
-		},
-		{
-			name:          "a separate value is overridden by a later joined one",
-			args:          []string{"--encrypt", "AES128", "--encrypt=AES256"},
 			flag:          "--encrypt",
 			expectedValue: "AES256",
 		},

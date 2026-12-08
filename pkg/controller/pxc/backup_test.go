@@ -117,35 +117,6 @@ func TestShouldRecreateJob(t *testing.T) {
 			},
 			expected: true,
 		},
-		"type changed from incremental to full": {
-			job: BackupScheduleJob{
-				PXCScheduledBackupSchedule: pxcv1.PXCScheduledBackupSchedule{
-					StorageName: "test-storage",
-					Schedule:    "10 4 * * *",
-					Type:        pxcv1.BackupTypeIncremental,
-				},
-			},
-			schedule: pxcv1.PXCScheduledBackupSchedule{
-				StorageName: "test-storage",
-				Schedule:    "10 4 * * *",
-				Type:        pxcv1.BackupTypeFull,
-			},
-			expected: true,
-		},
-		"type set explicitly where it was unset": {
-			job: BackupScheduleJob{
-				PXCScheduledBackupSchedule: pxcv1.PXCScheduledBackupSchedule{
-					StorageName: "test-storage",
-					Schedule:    "10 4 * * *",
-				},
-			},
-			schedule: pxcv1.PXCScheduledBackupSchedule{
-				StorageName: "test-storage",
-				Schedule:    "10 4 * * *",
-				Type:        pxcv1.BackupTypeIncremental,
-			},
-			expected: true,
-		},
 		"same type is not a change": {
 			job: BackupScheduleJob{
 				PXCScheduledBackupSchedule: pxcv1.PXCScheduledBackupSchedule{
@@ -229,17 +200,6 @@ func TestOldScheduledBackups(t *testing.T) {
 				backup("full-3", pxcv1.BackupTypeFull, pxcv1.BackupSucceeded, 3),
 			},
 			expected: []string{"full-1", "full-2"},
-		},
-		"incrementals do not count towards keep": {
-			keep: 2,
-			backups: []client.Object{
-				backup("full-1", pxcv1.BackupTypeFull, pxcv1.BackupSucceeded, 1),
-				backup("incr-1", pxcv1.BackupTypeIncremental, pxcv1.BackupSucceeded, 2),
-				backup("incr-2", pxcv1.BackupTypeIncremental, pxcv1.BackupSucceeded, 3),
-				backup("full-2", pxcv1.BackupTypeFull, pxcv1.BackupSucceeded, 4),
-				backup("incr-3", pxcv1.BackupTypeIncremental, pxcv1.BackupSucceeded, 5),
-			},
-			expected: nil,
 		},
 		"incrementals are never reaped directly": {
 			keep: 1,

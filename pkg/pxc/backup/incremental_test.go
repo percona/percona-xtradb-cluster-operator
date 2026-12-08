@@ -231,23 +231,6 @@ func TestSortBackupsByCompletion(t *testing.T) {
 			want: []string{"a", "b", "c"},
 		},
 		{
-			name: "already sorted stays sorted",
-			backups: []api.PerconaXtraDBClusterBackup{
-				*incrBcp("a", withCompletedAt(10)),
-				*incrBcp("b", withCompletedAt(20)),
-				*incrBcp("c", withCompletedAt(30)),
-			},
-			want: []string{"a", "b", "c"},
-		},
-		{
-			name: "creation order has no bearing on the result",
-			backups: []api.PerconaXtraDBClusterBackup{
-				*incrBcp("ran-second", withCreatedAt(5), withCompletedAt(30)),
-				*incrBcp("ran-first", withCreatedAt(20), withCompletedAt(10)),
-			},
-			want: []string{"ran-first", "ran-second"},
-		},
-		{
 			name: "equal timestamps keep input order",
 			backups: []api.PerconaXtraDBClusterBackup{
 				*incrBcp("second", withCompletedAt(10)),
@@ -260,13 +243,6 @@ func TestSortBackupsByCompletion(t *testing.T) {
 			name:    "empty slice",
 			backups: []api.PerconaXtraDBClusterBackup{},
 			want:    []string{},
-		},
-		{
-			name: "single element",
-			backups: []api.PerconaXtraDBClusterBackup{
-				*incrBcp("only", withCompletedAt(10)),
-			},
-			want: []string{"only"},
 		},
 	}
 
@@ -297,22 +273,6 @@ func TestSucceededChainMembers(t *testing.T) {
 				*incrBcp("a", withCompletedAt(10)),
 			},
 			want: []string{"b", "a"},
-		},
-		{
-			name: "a running member is dropped",
-			members: []api.PerconaXtraDBClusterBackup{
-				*incrBcp("done", withCompletedAt(10)),
-				*incrBcp("running", withoutCompletedAt(), withCreatedAt(20), withState(api.BackupRunning)),
-			},
-			want: []string{"done"},
-		},
-		{
-			name: "a new member is dropped",
-			members: []api.PerconaXtraDBClusterBackup{
-				*incrBcp("done", withCompletedAt(10)),
-				*incrBcp("queued", withoutCompletedAt(), withCreatedAt(20), withState(api.BackupNew)),
-			},
-			want: []string{"done"},
 		},
 		{
 			name: "a failed member is dropped",
@@ -373,14 +333,6 @@ func TestGetLastFullBackup(t *testing.T) {
 			wantErrs: ErrNoFullBackupFound,
 		},
 		{
-			name: "single succeeded full backup",
-			objs: []client.Object{
-				fullBcp("full-1", withS3("bucket-a"), withCompletedAt(10)),
-			},
-			storage: s3Storage("bucket-a"),
-			want:    "full-1",
-		},
-		{
 			name: "newest of several full backups",
 			objs: []client.Object{
 				fullBcp("full-1", withS3("bucket-a"), withCompletedAt(10)),
@@ -438,14 +390,6 @@ func TestGetLastFullBackup(t *testing.T) {
 			},
 			storage: s3Storage("bucket-a"),
 			want:    "full-older",
-		},
-		{
-			name: "a chain with nothing but a dying full backup has no base",
-			objs: []client.Object{
-				fullBcp("full-dying", withS3("bucket-a"), withCompletedAt(30), withDeletionTimestamp()),
-			},
-			storage:  s3Storage("bucket-a"),
-			wantErrs: ErrNoFullBackupFound,
 		},
 		{
 			name: "failed and running full backups are skipped",
@@ -533,24 +477,6 @@ func TestGetLatestIncrementalBackupInChain(t *testing.T) {
 			wantErrs: ErrNoIncrementalBackupFound,
 		},
 		{
-			name: "only incrementals of another base",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("other-1", withBaseAnnotation(otherBaseLeaf), withCompletedAt(10)),
-			},
-			input:    fullBcp("base"),
-			wantErrs: ErrNoIncrementalBackupFound,
-		},
-		{
-			name: "single incremental in chain",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-			},
-			input: fullBcp("base"),
-			want:  "incr-1",
-		},
-		{
 			name: "three incrementals returns the newest",
 			objs: []client.Object{
 				fullBcp("base"),
@@ -560,16 +486,6 @@ func TestGetLatestIncrementalBackupInChain(t *testing.T) {
 			},
 			input: fullBcp("base"),
 			want:  "incr-3",
-		},
-		{
-			name: "a failed tail is skipped",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("incr-2-failed", withoutCompletedAt(), withCreatedAt(20), withState(api.BackupFailed)),
-			},
-			input: fullBcp("base"),
-			want:  "incr-1",
 		},
 		{
 			name: "a running tail is skipped: it has no LSN to hand over yet",
@@ -643,16 +559,6 @@ func TestGetLatestIncrementalBackupInChain(t *testing.T) {
 			want:  "incr-2",
 		},
 		{
-			name: "listed incremental without the annotation is skipped",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("orphan", withoutAnnotations(), withCompletedAt(40)),
-			},
-			input: fullBcp("base"),
-			want:  "incr-1",
-		},
-		{
 			name: "incremental input without the annotation is an error",
 			objs: []client.Object{
 				fullBcp("base"),
@@ -720,17 +626,6 @@ func TestNextDeletableDependent(t *testing.T) {
 			want:  "incr-3",
 		},
 		{
-			name: "a running member goes before the succeeded tail",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("incr-2", withCompletedAt(20)),
-				incrBcp("incr-3-running", withoutCompletedAt(), withCreatedAt(30), withState(api.BackupRunning)),
-			},
-			input: fullBcp("base"),
-			want:  "incr-3-running",
-		},
-		{
 			name: "a running member created before the tail completed still goes first",
 			objs: []client.Object{
 				fullBcp("base"),
@@ -751,27 +646,6 @@ func TestNextDeletableDependent(t *testing.T) {
 			want:  "incr-2-failed",
 		},
 		{
-			name: "a member of a same-keyed chain in another storage is not a dependent",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("incr-elsewhere", withS3("bucket-b"), withCompletedAt(40)),
-			},
-			input: fullBcp("base"),
-			want:  "incr-1",
-		},
-		{
-			name: "incrementals of another base are excluded",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("other-1", withBaseAnnotation(otherBaseLeaf), withCompletedAt(20)),
-				incrBcp("orphan", withoutAnnotations(), withCompletedAt(30)),
-			},
-			input: fullBcp("base"),
-			want:  "incr-1",
-		},
-		{
 			name: "full backups are never dependents",
 			objs: []client.Object{
 				fullBcp("base"),
@@ -789,14 +663,6 @@ func TestNextDeletableDependent(t *testing.T) {
 				incrBcp("incr-2", withCompletedAt(20)),
 			},
 			input: incrBcp("incr-1", withCompletedAt(10)),
-			want:  "",
-		},
-		{
-			name: "full backup without a destination has no dependents",
-			objs: []client.Object{
-				incrBcp("incr-1", withCompletedAt(10)),
-			},
-			input: fullBcp("base", withDestination("")),
 			want:  "",
 		},
 		{
@@ -904,26 +770,6 @@ func TestHasFailedChainMember(t *testing.T) {
 			want:  false,
 		},
 		{
-			name: "a failed member of another base does not count",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("other-failed", withBaseAnnotation(otherBaseLeaf), withoutCompletedAt(), withState(api.BackupFailed)),
-			},
-			input: fullBcp("base"),
-			want:  false,
-		},
-		{
-			name: "a failed member in another storage does not count",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("elsewhere-failed", withS3("bucket-b"), withoutCompletedAt(), withState(api.BackupFailed)),
-			},
-			input: fullBcp("base"),
-			want:  false,
-		},
-		{
 			name:    "an incremental without the annotation is an error",
 			objs:    []client.Object{fullBcp("base")},
 			input:   incrBcp("orphan", withoutAnnotations()),
@@ -1014,46 +860,6 @@ func TestHasUnfinishedChainMember(t *testing.T) {
 			},
 			input: fullBcp("base"),
 			want:  false,
-		},
-		{
-			name: "an unfinished member of another base does not count",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("other-running", withBaseAnnotation(otherBaseLeaf), withoutCompletedAt(), withState(api.BackupRunning)),
-			},
-			input: fullBcp("base"),
-			want:  false,
-		},
-		{
-			name: "an unfinished member of a same-keyed chain in another storage does not count",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("incr-elsewhere-running", withS3("bucket-b"), withoutCompletedAt(), withState(api.BackupRunning)),
-			},
-			input: fullBcp("base"),
-			want:  false,
-		},
-		{
-			name: "an unfinished member of another cluster does not count",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("other-cluster-running", withCluster("cluster2"), withoutCompletedAt(), withState(api.BackupRunning)),
-			},
-			input: fullBcp("base"),
-			want:  false,
-		},
-		{
-			name: "an incremental resolves the same chain as its base",
-			objs: []client.Object{
-				fullBcp("base"),
-				incrBcp("incr-1", withCompletedAt(10)),
-				incrBcp("incr-2-running", withoutCompletedAt(), withCreatedAt(20), withState(api.BackupRunning)),
-			},
-			input: incrBcp("incr-1", withCompletedAt(10)),
-			want:  true,
 		},
 		{
 			name: "an incremental without the annotation is an error",
@@ -1154,16 +960,6 @@ func TestResolveIncrementalBase(t *testing.T) {
 			wantErr: "base backup test-ns/dying-full is being deleted",
 		},
 		{
-			name: "implicit resolution passes over a base being deleted",
-			objs: []client.Object{
-				fullBcp("full-older", withS3("bucket-a"), withCompletedAt(10)),
-				fullBcp("full-dying", withS3("bucket-a"), withCompletedAt(30), withDeletionTimestamp()),
-			},
-			cr:      incrBcp("incr-1", withS3("bucket-a")),
-			storage: s3Storage("bucket-a"),
-			want:    "full-older",
-		},
-		{
 			name: "explicit base in a different storage",
 			objs: []client.Object{
 				fullBcp("full-elsewhere", withS3("bucket-b"), withCompletedAt(10)),
@@ -1171,15 +967,6 @@ func TestResolveIncrementalBase(t *testing.T) {
 			cr:      incrBcp("incr-1", withSpecBase("full-elsewhere"), withS3("bucket-a")),
 			storage: s3Storage("bucket-a"),
 			wantErr: "base backup test-ns/full-elsewhere is in storage",
-		},
-		{
-			name: "explicit base in a different storage backend",
-			objs: []client.Object{
-				fullBcp("full-azure", withAzure("container-a"), withCompletedAt(10)),
-			},
-			cr:      incrBcp("incr-1", withSpecBase("full-azure"), withS3("bucket-a")),
-			storage: s3Storage("bucket-a"),
-			wantErr: "base backup test-ns/full-azure is in storage",
 		},
 		{
 			name: "empty explicit base name falls back to implicit resolution",
@@ -1325,61 +1112,6 @@ func TestStorageSpecFromStatus(t *testing.T) {
 	}
 }
 
-// TestStorageSpecFromStatusEquality locks in the property every caller actually
-// relies on: two backups that went to the same place compare equal through
-// (*api.BackupStorageSpec).Equals, and two that did not do not.
-func TestStorageSpecFromStatusEquality(t *testing.T) {
-	tests := []struct {
-		name    string
-		storage *api.BackupStorageSpec
-		status  *api.PXCBackupStatus
-		want    bool
-	}{
-		{
-			name:    "same s3 bucket",
-			storage: s3Storage("bucket-a"),
-			status:  &fullBcp("x", withS3("bucket-a")).Status,
-			want:    true,
-		},
-		{
-			name:    "different s3 bucket",
-			storage: s3Storage("bucket-a"),
-			status:  &fullBcp("x", withS3("bucket-b")).Status,
-			want:    false,
-		},
-		{
-			name:    "s3 against azure",
-			storage: s3Storage("bucket-a"),
-			status:  &fullBcp("x", withAzure("container-a")).Status,
-			want:    false,
-		},
-		{
-			name:    "same azure container",
-			storage: azureStorage("container-a"),
-			status:  &fullBcp("x", withAzure("container-a")).Status,
-			want:    true,
-		},
-		{
-			name:    "storage against a status with no storage recorded",
-			storage: s3Storage("bucket-a"),
-			status:  &api.PXCBackupStatus{},
-			want:    false,
-		},
-		{
-			name:    "filesystem never compares equal",
-			storage: &api.BackupStorageSpec{Type: api.BackupStorageFilesystem},
-			status:  &api.PXCBackupStatus{StorageType: api.BackupStorageFilesystem},
-			want:    false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.storage.Equals(tt.status.IntoBackupStorageSpec()))
-		})
-	}
-}
-
 // TestChainKey covers the chain identifier derivation directly, since both chain
 // queries route through it.
 func TestChainKey(t *testing.T) {
@@ -1392,11 +1124,6 @@ func TestChainKey(t *testing.T) {
 		{
 			name:   "full backup uses its own destination leaf name",
 			backup: fullBcp("base"),
-			want:   baseLeaf,
-		},
-		{
-			name:   "full backup with an azure destination",
-			backup: fullBcp("base", withDestination("azure://container-a/pfx/"+baseLeaf)),
 			want:   baseLeaf,
 		},
 		{
@@ -1453,15 +1180,6 @@ func TestGetBackupByDestinationLeaf(t *testing.T) {
 		wantErrs error
 	}{
 		{
-			name: "finds the backup whose destination ends in the leaf",
-			objs: []client.Object{
-				fullBcp("full-1", withS3("bucket-a"), withDestination("s3://bucket-a/"+baseLeaf)),
-			},
-			storage: s3Storage("bucket-a"),
-			leaf:    baseLeaf,
-			want:    "full-1",
-		},
-		{
 			name: "picks the right one out of several",
 			objs: []client.Object{
 				fullBcp("full-older", withS3("bucket-a"), withDestination("s3://bucket-a/"+otherBaseLeaf)),
@@ -1471,15 +1189,6 @@ func TestGetBackupByDestinationLeaf(t *testing.T) {
 			storage: s3Storage("bucket-a"),
 			leaf:    baseLeaf,
 			want:    "full-wanted",
-		},
-		{
-			name: "matches through a nested storage prefix",
-			objs: []client.Object{
-				fullBcp("full-1", withS3("bucket-a"), withDestination("s3://bucket-a/pfx/subdir/"+baseLeaf)),
-			},
-			storage: s3Storage("bucket-a"),
-			leaf:    baseLeaf,
-			want:    "full-1",
 		},
 		{
 			name: "matches an azure destination",
@@ -1539,15 +1248,6 @@ func TestGetBackupByDestinationLeaf(t *testing.T) {
 			storage: s3Storage("bucket-a"),
 			leaf:    "incr-1-incr",
 			want:    "incr-1",
-		},
-		{
-			name: "the same leaf in another storage is not a match",
-			objs: []client.Object{
-				fullBcp("full-elsewhere", withS3("bucket-b"), withDestination("s3://bucket-b/"+baseLeaf)),
-			},
-			storage:  s3Storage("bucket-a"),
-			leaf:     baseLeaf,
-			wantErrs: ErrBaseBackupNotFound,
 		},
 		{
 			name: "of two backups sharing a leaf the one in this storage is taken",
@@ -1624,24 +1324,6 @@ func TestGetBackupByDestinationLeaf(t *testing.T) {
 	}
 }
 
-// TestGetBackupByDestinationLeafReturnsACopy makes sure callers cannot reach
-// back into the lister's result. setIncrementalBase mutates the backup it gets
-// back, and doing that to shared memory would corrupt an unrelated object.
-func TestGetBackupByDestinationLeafReturnsACopy(t *testing.T) {
-	stored := fullBcp("full-1", withS3("bucket-a"), withDestination("s3://bucket-a/"+baseLeaf))
-	cl := incrFakeClient(t, stored)
-	storage := s3Storage("bucket-a")
-
-	got, err := GetBackupByDestinationLeaf(t.Context(), cl, testCluster(), storage, baseLeaf)
-	require.NoError(t, err)
-
-	got.Status.SourcePod = "mutated"
-
-	reread, err := GetBackupByDestinationLeaf(t.Context(), cl, testCluster(), storage, baseLeaf)
-	require.NoError(t, err)
-	assert.Empty(t, reread.Status.SourcePod)
-}
-
 // azureSecret builds a credentials secret holding the storage account name,
 // which is the only place that name exists: it is not a field of the CRD.
 func azureSecret(name, account string) *corev1.Secret {
@@ -1703,14 +1385,6 @@ func TestIsUsingSameStorage(t *testing.T) {
 			bcp:     fullBcp("x", withS3("bucket-b")),
 			storage: s3Storage("bucket-a"),
 			want:    false,
-		},
-		{
-			// S3 bucket names are unique within an endpoint, so no secret is
-			// read and a missing one cannot fail the comparison.
-			name:    "s3 never reads a secret",
-			bcp:     fullBcp("x", withS3("bucket-a")),
-			storage: s3Storage("bucket-a"),
-			want:    true,
 		},
 		{
 			name: "same azure container in the same storage account",

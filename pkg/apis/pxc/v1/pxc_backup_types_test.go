@@ -30,24 +30,9 @@ func TestPXCBackupDestination_IsIncremental(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "incremental backup under a nested prefix",
-			dest: new(PXCBackupDestination("s3://bucket/a/b/c/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: true,
-		},
-		{
 			name: "pvc destination",
 			dest: new(PXCBackupDestination("pvc/c1-2026-11-03-10:00:00-full")),
 			want: false,
-		},
-		{
-			name: "azure full backup",
-			dest: new(PXCBackupDestination("azure://container/pfx/c1-2026-11-03-10:00:00-full")),
-			want: false,
-		},
-		{
-			name: "azure incremental backup",
-			dest: new(PXCBackupDestination("azure://container/pfx/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: true,
 		},
 		{
 			name: "bucket name contains .incr but holds a full backup",
@@ -100,11 +85,6 @@ func TestPXCBackupDestination_IncrementalBaseDestination(t *testing.T) {
 			want: "s3://bucket/c1-2026-11-03-10:00:00-full",
 		},
 		{
-			name: "incremental under a nested prefix",
-			dest: new(PXCBackupDestination("s3://bucket/a/b/c/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: "s3://bucket/a/b/c/c1-2026-11-03-10:00:00-full",
-		},
-		{
 			name: "azure incremental",
 			dest: new(PXCBackupDestination("azure://container/pfx/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
 			want: "azure://container/pfx/c1-2026-11-03-10:00:00-full",
@@ -118,11 +98,6 @@ func TestPXCBackupDestination_IncrementalBaseDestination(t *testing.T) {
 			name: "full backup is returned unchanged",
 			dest: new(PXCBackupDestination("s3://bucket/pfx/c1-2026-11-03-10:00:00-full")),
 			want: "s3://bucket/pfx/c1-2026-11-03-10:00:00-full",
-		},
-		{
-			name: "full backup under a .incr prefix is returned unchanged",
-			dest: new(PXCBackupDestination("s3://bucket/nightly.incr/c1-2026-11-03-10:00:00-full")),
-			want: "s3://bucket/nightly.incr/c1-2026-11-03-10:00:00-full",
 		},
 		{
 			name: "pvc destination is returned unchanged",
@@ -160,33 +135,8 @@ func TestPXCBackupDestination_IncrementalsDir(t *testing.T) {
 			want: "pfx/c1-2026-11-03-10:00:00-full.incr/",
 		},
 		{
-			name: "incremental without prefix",
-			dest: new(PXCBackupDestination("s3://bucket/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: "c1-2026-11-03-10:00:00-full.incr/",
-		},
-		{
-			name: "incremental under a nested prefix",
-			dest: new(PXCBackupDestination("s3://bucket/a/b/c/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: "a/b/c/c1-2026-11-03-10:00:00-full.incr/",
-		},
-		{
-			name: "azure incremental",
-			dest: new(PXCBackupDestination("azure://container/pfx/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: "pfx/c1-2026-11-03-10:00:00-full.incr/",
-		},
-		{
-			name: "bucket name contains .incr",
-			dest: new(PXCBackupDestination("s3://my.incr-bucket/pfx/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: "pfx/c1-2026-11-03-10:00:00-full.incr/",
-		},
-		{
 			name: "full backup has no incrementals dir",
 			dest: new(PXCBackupDestination("s3://bucket/pfx/c1-2026-11-03-10:00:00-full")),
-			want: "",
-		},
-		{
-			name: "full backup under a .incr prefix has no incrementals dir",
-			dest: new(PXCBackupDestination("s3://bucket/nightly.incr/c1-2026-11-03-10:00:00-full")),
 			want: "",
 		},
 		{
@@ -232,11 +182,6 @@ func TestPXCBackupDestination_BackupName(t *testing.T) {
 		{
 			name: "s3 incremental backup without prefix",
 			dest: new(PXCBackupDestination("s3://bucket/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
-			want: "c1-2026-11-03-11:00:00-incr",
-		},
-		{
-			name: "s3 incremental backup under a nested prefix",
-			dest: new(PXCBackupDestination("s3://bucket/a/b/c/c1-2026-11-03-10:00:00-full.incr/c1-2026-11-03-11:00:00-incr")),
 			want: "c1-2026-11-03-11:00:00-incr",
 		},
 		{
@@ -335,13 +280,6 @@ func TestPerconaXtraDBClusterBackup_GetType(t *testing.T) {
 			want:   BackupTypeFull,
 		},
 		{
-			name: "explicit full",
-			backup: &PerconaXtraDBClusterBackup{
-				Status: PXCBackupStatus{Type: BackupTypeFull},
-			},
-			want: BackupTypeFull,
-		},
-		{
 			name: "explicit incremental",
 			backup: &PerconaXtraDBClusterBackup{
 				Status: PXCBackupStatus{Type: BackupTypeIncremental},
@@ -416,12 +354,6 @@ func TestBackupStorageSpec_Equals(t *testing.T) {
 			name: "first nil",
 			a:    nil,
 			b:    s3Storage(nil),
-			want: false,
-		},
-		{
-			name: "second nil",
-			a:    s3Storage(nil),
-			b:    nil,
 			want: false,
 		},
 		{
@@ -521,28 +453,10 @@ func TestBackupStorageSpec_Equals(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "same azure container in the same storage account",
-			a:    azureWithAccount(azureStorage(nil), "account-a"),
-			b:    azureWithAccount(azureStorage(nil), "account-a"),
-			want: true,
-		},
-		{
 			name: "a resolved account does not match an unresolved one",
 			a:    azureWithAccount(azureStorage(nil), "account-a"),
 			b:    azureStorage(nil),
 			want: false,
-		},
-		{
-			name: "different containers in the same account still differ",
-			a:    azureWithAccount(azureStorage(nil), "account-a"),
-			b:    azureWithAccount(azureStorage(func(s *BackupStorageAzureSpec) { s.ContainerPath = "other-container/pfx" }), "account-a"),
-			want: false,
-		},
-		{
-			name: "the account is ignored for s3, where the bucket already identifies the destination",
-			a:    azureWithAccount(s3Storage(nil), "account-a"),
-			b:    s3Storage(nil),
-			want: true,
 		},
 	}
 

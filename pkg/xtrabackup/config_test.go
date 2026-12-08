@@ -117,9 +117,12 @@ func TestBackupConfigForDestination(t *testing.T) {
 					cfg.ContainerOptions.Args.Xtrabackup)
 			},
 		},
-		"a backup with no recorded storage cannot be asked about": {
+		// Rejected by GetOptionsFromBackup before the storage switch here is
+		// reached - it only ever yields S3 or Azure options, so this function's
+		// own default arm is unreachable and stays as a guard.
+		"a backup with no recorded storage is rejected upstream": {
 			backup:  backup(pxcv1.PXCBackupStatus{StorageType: pxcv1.BackupStorageFilesystem}),
-			wantErr: "unknown storage type",
+			wantErr: "get storage options",
 		},
 	}
 

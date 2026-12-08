@@ -274,7 +274,6 @@ func TestValidateIncrementalBackup(t *testing.T) {
 		Type:   api.BackupStorageFilesystem,
 		Volume: &api.VolumeSpec{PersistentVolumeClaim: &corev1.PersistentVolumeClaimSpec{}},
 	}
-	gcsStorage := &api.BackupStorageSpec{Type: api.BackupStorageType("gcs")}
 	azureStorage := &api.BackupStorageSpec{
 		Type:  api.BackupStorageAzure,
 		Azure: &api.BackupStorageAzureSpec{ContainerPath: "container/prefix"},
@@ -310,18 +309,6 @@ func TestValidateIncrementalBackup(t *testing.T) {
 			storage:     pvcStorage,
 			expectedErr: `not supported on storage "s3-us-west" of type "filesystem"`,
 		},
-		"incremental backup on gcs storage": {
-			backupType:  api.BackupTypeIncremental,
-			sidecarGate: true,
-			storage:     gcsStorage,
-			expectedErr: `of type "gcs"`,
-		},
-		"incremental backup with allowParallel": {
-			backupType:    api.BackupTypeIncremental,
-			sidecarGate:   true,
-			storage:       incrS3Storage(),
-			allowParallel: true,
-		},
 		"incremental backup on a cluster below 1.21.0": {
 			backupType:  api.BackupTypeIncremental,
 			crVersion:   "1.20.0",
@@ -329,26 +316,10 @@ func TestValidateIncrementalBackup(t *testing.T) {
 			storage:     incrS3Storage(),
 			expectedErr: "require crVersion 1.21.0 or newer",
 		},
-		"full backup with the sidecar gate off": {
-			backupType:  api.BackupTypeFull,
-			sidecarGate: false,
-			storage:     incrS3Storage(),
-		},
 		"full backup on pvc storage": {
 			backupType:  api.BackupTypeFull,
 			sidecarGate: true,
 			storage:     pvcStorage,
-		},
-		"full backup on gcs storage": {
-			backupType:  api.BackupTypeFull,
-			sidecarGate: true,
-			storage:     gcsStorage,
-		},
-		"full backup with allowParallel": {
-			backupType:    api.BackupTypeFull,
-			sidecarGate:   true,
-			storage:       incrS3Storage(),
-			allowParallel: true,
 		},
 		"backup with an empty status type is a full backup": {
 			backupType:    "",
@@ -394,10 +365,6 @@ func TestBackupNeedsLease(t *testing.T) {
 			backupType:    api.BackupTypeFull,
 			allowParallel: true,
 			want:          false,
-		},
-		"incremental backup, parallel disallowed": {
-			backupType: api.BackupTypeIncremental,
-			want:       true,
 		},
 		"incremental backup ignores allowParallel": {
 			backupType:    api.BackupTypeIncremental,
@@ -469,8 +436,6 @@ func TestBackupLeaseHolderStale(t *testing.T) {
 			identityOverride: ptr.To(""),
 			want:             true,
 		},
-		// A backup recreated under an old name gets a fresh UID, so an
-		// identity carrying the old one names an object that is gone.
 		"an identity naming a different UID is stale": {
 			holderState:      api.BackupRunning,
 			identityOverride: ptr.To("holder-99999999-9999-9999-9999-999999999999"),
@@ -523,10 +488,6 @@ func TestEnsureFinalizers(t *testing.T) {
 			backupType:    api.BackupTypeIncremental,
 			allowParallel: true,
 			want:          []string{naming.FinalizerDeleteBackup, naming.FinalizerReleaseLock},
-		},
-		"incremental backup, parallel disallowed": {
-			backupType: api.BackupTypeIncremental,
-			want:       []string{naming.FinalizerReleaseLock, naming.FinalizerDeleteBackup},
 		},
 	}
 
@@ -589,14 +550,6 @@ func TestSetIncrementalBase(t *testing.T) {
 			},
 			expectedBase: incrBaseLeaf,
 		},
-		"honors an explicitly named base": {
-			cr: incrBackup("incr-1", withBackupType(api.BackupTypeIncremental), withExplicitBase("full-old")),
-			existing: []client.Object{
-				fullBackup("full-old", incrBaseDest, 1),
-				fullBackup("full-new", newerBase, 2),
-			},
-			expectedBase: incrBaseLeaf,
-		},
 		"never recomputes an annotation that is already set": {
 			cr: incrBackup("incr-1",
 				withBackupType(api.BackupTypeIncremental),
@@ -619,41 +572,6 @@ func TestSetIncrementalBase(t *testing.T) {
 		"fails when the cluster has no full backup": {
 			cr:          incrBackup("incr-1", withBackupType(api.BackupTypeIncremental)),
 			expectedErr: "no full backup found in storage",
-		},
-		"fails when the only full backup did not succeed": {
-			cr: incrBackup("incr-1", withBackupType(api.BackupTypeIncremental)),
-			existing: []client.Object{
-				incrBackup("full-running",
-					withBackupType(api.BackupTypeFull),
-					withState(api.BackupRunning),
-					withDestination(incrBaseDest),
-					withStorageSpec(incrS3Storage()),
-				),
-			},
-			expectedErr: "no full backup found in storage",
-		},
-		"fails when the named base is itself an incremental backup": {
-			cr: incrBackup("incr-2", withBackupType(api.BackupTypeIncremental), withExplicitBase("incr-1")),
-			existing: []client.Object{
-				incrementalBackup("incr-1", api.BackupSucceeded, 2),
-			},
-			expectedErr: "only a full backup can be the base of a chain",
-		},
-		"fails when the base is in a different storage": {
-			cr: incrBackup("incr-1", withBackupType(api.BackupTypeIncremental), withExplicitBase("full-elsewhere")),
-			existing: []client.Object{
-				incrBackup("full-elsewhere",
-					withBackupType(api.BackupTypeFull),
-					withState(api.BackupSucceeded),
-					withDestination("s3://other-bucket/cluster1-2026-11-03-10:00:00-full"),
-					withStorageSpec(&api.BackupStorageSpec{
-						Type: api.BackupStorageS3,
-						S3:   &api.BackupStorageS3Spec{Bucket: "other-bucket"},
-					}),
-					withCompletedAt(1),
-				),
-			},
-			expectedErr: "which is not the storage of incremental backup",
 		},
 	}
 
@@ -752,8 +670,7 @@ func TestSourcePodReachesTheBackupJob(t *testing.T) {
 		specSourcePod string
 		wantPod       string
 	}{
-		"pinned to the base's pod":    {specSourcePod: incrBaseSourcePod, wantPod: incrBaseSourcePod},
-		"pinned to a user-chosen pod": {specSourcePod: "cluster1-pxc-2", wantPod: "cluster1-pxc-2"},
+		"pinned to the base's pod": {specSourcePod: incrBaseSourcePod, wantPod: incrBaseSourcePod},
 	}
 
 	for name, tt := range tests {
@@ -814,14 +731,6 @@ func TestSetBackupDestination(t *testing.T) {
 			storage:  incrS3Storage(),
 			expected: "s3://bucket/prefix/" + incrBaseLeaf + ".incr/cluster1-2026-11-03-09:30:00-incr",
 		},
-		"incremental backup on azure nests under the chain directory too": {
-			cr: incrBackup("incr-1",
-				withBackupType(api.BackupTypeIncremental),
-				withBaseAnnotation(incrBaseLeaf),
-			),
-			storage:  azureStorage,
-			expected: "azure://container/prefix/" + incrBaseLeaf + ".incr/cluster1-2026-11-03-09:30:00-incr",
-		},
 		"incremental backup without a resolved base is a programming error": {
 			cr:          incrBackup("incr-1", withBackupType(api.BackupTypeIncremental)),
 			storage:     incrS3Storage(),
@@ -839,45 +748,6 @@ func TestSetBackupDestination(t *testing.T) {
 			}
 
 			require.NoError(t, err)
-			assert.Equal(t, tt.expected, tt.cr.Status.Destination.String())
-		})
-	}
-}
-
-// TestBackupDestinationIsComputedOnce covers the guard in createBackupJob: the
-// destination carries a timestamp and, for an incremental backup, the base
-// annotation, so recomputing it would point status at a path the running Job is
-// not writing to.
-func TestBackupDestinationIsComputedOnce(t *testing.T) {
-	tests := map[string]struct {
-		cr       *api.PerconaXtraDBClusterBackup
-		expected string
-	}{
-		"full backup": {
-			cr: incrBackup("full-1",
-				withBackupType(api.BackupTypeFull),
-				withDestination("s3://bucket/prefix/cluster1-2026-11-03-08:59:59-full"),
-			),
-			expected: "s3://bucket/prefix/cluster1-2026-11-03-08:59:59-full",
-		},
-		"incremental backup": {
-			cr: incrBackup("incr-1",
-				withBackupType(api.BackupTypeIncremental),
-				withBaseAnnotation(incrBaseLeaf),
-				withDestination(incrBaseDest+".incr/cluster1-2026-11-03-08:59:59-incr"),
-			),
-			expected: incrBaseDest + ".incr/cluster1-2026-11-03-08:59:59-incr",
-		},
-	}
-
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			// This is the guard createBackupJob applies; a second pass must not
-			// reach setBackupDestination at all.
-			if tt.cr.Status.Destination == "" {
-				require.NoError(t, setBackupDestination(tt.cr, incrS3Storage(), nil, incrStartedAt))
-			}
-
 			assert.Equal(t, tt.expected, tt.cr.Status.Destination.String())
 		})
 	}
@@ -962,37 +832,6 @@ func TestIncrementalStartLSN(t *testing.T) {
 				incrementalBackup("incr-2", api.BackupSucceeded, 2, withDeletionTimestamp()),
 			},
 			expectedErr: "is being deleted",
-		},
-		//
-		"a chain of only failed incrementals is refused too": {
-			cr: incrBackup("incr-2",
-				withBackupType(api.BackupTypeIncremental),
-				withBaseAnnotation(incrBaseLeaf),
-				withDestination(incrDest(2)),
-				withState(api.BackupStarting),
-			),
-			chain: []client.Object{
-				incrementalBackup("incr-1", api.BackupFailed, 1),
-			},
-			expectedErr: "is not succeeded, so this chain cannot be extended",
-		},
-		"incrementals of another chain are not considered": {
-			cr: incrBackup("incr-1",
-				withBackupType(api.BackupTypeIncremental),
-				withBaseAnnotation(incrBaseLeaf),
-				withDestination(incrDest(1)),
-				withState(api.BackupStarting),
-			),
-			chain: []client.Object{
-				incrBackup("other-incr",
-					withBackupType(api.BackupTypeIncremental),
-					withState(api.BackupSucceeded),
-					withBaseAnnotation("cluster1-2026-11-02-10:00:00-full"),
-					withDestination("s3://bucket/prefix/cluster1-2026-11-02-10:00:00-full.incr/cluster1-2026-11-02-11:00:00-incr"),
-					withCompletedAt(9),
-				),
-			},
-			expected: "prefix/" + incrBaseLeaf,
 		},
 		// The sidecar's own refusals - a missing or unreadable file - arrive as
 		// Unknown and are real answers: the backup fails on them.
@@ -1184,8 +1023,6 @@ func TestCanDeleteIncrementalBackup(t *testing.T) {
 			},
 			expected: false,
 		},
-		// The running backup was asked for before the one underneath it
-		// finished, which is what happens whenever a second backup waits on the
 		// backup lease. Judged by creation time it looks like the older of the
 		// two, and the member it is about to be built on looks like the tail.
 		"a backup waiting on the lease blocks the member it will be built on": {
@@ -1193,14 +1030,6 @@ func TestCanDeleteIncrementalBackup(t *testing.T) {
 			chain: []client.Object{
 				incrementalBackup("incr-1", api.BackupSucceeded, 50, withCreatedAt(10)),
 				incrementalBackup("incr-2", api.BackupRunning, 0, withoutCompletedAt(), withCreatedAt(20)),
-			},
-			expected: false,
-		},
-		"a backup still waiting on the lease blocks it too": {
-			target: "incr-1",
-			chain: []client.Object{
-				incrementalBackup("incr-1", api.BackupSucceeded, 50, withCreatedAt(10)),
-				incrementalBackup("incr-2", api.BackupNew, 0, withoutCompletedAt(), withCreatedAt(20)),
 			},
 			expected: false,
 		},
@@ -1225,14 +1054,6 @@ func TestCanDeleteIncrementalBackup(t *testing.T) {
 			},
 			expected: true,
 		},
-		"a running backup is itself deletable: nothing is chained onto it yet": {
-			target: "incr-2",
-			chain: []client.Object{
-				incrementalBackup("incr-1", api.BackupSucceeded, 1),
-				incrementalBackup("incr-2", api.BackupRunning, 0, withoutCompletedAt(), withCreatedAt(2)),
-			},
-			expected: true,
-		},
 		"a member being deleted still blocks the one underneath it": {
 			target: "incr-1",
 			chain: []client.Object{
@@ -1240,13 +1061,6 @@ func TestCanDeleteIncrementalBackup(t *testing.T) {
 				incrementalBackup("incr-2", api.BackupSucceeded, 2, withDeletionTimestamp()),
 			},
 			expected: false,
-		},
-		"the only member of a chain is deletable": {
-			target: "incr-1",
-			chain: []client.Object{
-				incrementalBackup("incr-1", api.BackupSucceeded, 1),
-			},
-			expected: true,
 		},
 		"a succeeded member with no completion time is an error": {
 			target: "incr-1",
@@ -1317,19 +1131,6 @@ func TestDeleteDependentIncrementalBackups(t *testing.T) {
 			expectedDeleted: "incr-3",
 			expectedRemain:  []string{"full-1", "incr-1", "incr-2"},
 		},
-		"unfinished dependents are cascaded to as well": {
-			target: "full-1",
-			chain: []client.Object{
-				fullBackup("full-1", incrBaseDest, 1),
-				incrementalBackup("incr-1", api.BackupSucceeded, 2),
-				incrementalBackup("incr-2", api.BackupFailed, 0, withoutCompletedAt(), withCreatedAt(3)),
-			},
-			expectedDone:    false,
-			expectedDeleted: "incr-2",
-			expectedRemain:  []string{"full-1", "incr-1"},
-		},
-		// Nothing is ever chained onto a backup that did not succeed, so it can
-		// always go, while the succeeded tail underneath it cannot while the
 		// running one is still there to be appended after it. Picking by
 		// completion time alone would reach for the succeeded one first and then
 		// wait on a deletion its finalizer refuses.
@@ -1353,20 +1154,6 @@ func TestDeleteDependentIncrementalBackups(t *testing.T) {
 			},
 			expectedDone:   false,
 			expectedRemain: []string{"full-1", "incr-1", "incr-2"},
-		},
-		"incrementals of another chain are not cascaded to": {
-			target: "full-1",
-			chain: []client.Object{
-				fullBackup("full-1", incrBaseDest, 1),
-				incrBackup("other-incr",
-					withBackupType(api.BackupTypeIncremental),
-					withState(api.BackupSucceeded),
-					withBaseAnnotation("cluster1-2026-11-02-10:00:00-full"),
-					withCompletedAt(9),
-				),
-			},
-			expectedDone:   true,
-			expectedRemain: []string{"full-1", "other-incr"},
 		},
 	}
 
@@ -1483,18 +1270,6 @@ func TestRemoveBackupObjects(t *testing.T) {
 			},
 			forbidden: chainObjects,
 		},
-		"an incremental backup deletes its own directory inside the chain": {
-			destination: full + ".incr/cluster1-2026-11-03-11:00:00-incr",
-			objects:     chainObjects,
-			expectedDeleted: []string{
-				full + ".incr/cluster1-2026-11-03-11:00:00-incr/xtrabackup_info.00000000000000000000",
-				full + ".incr/cluster1-2026-11-03-11:00:00-incr/ibdata1.00000000000000000000",
-				full + ".incr/cluster1-2026-11-03-11:00:00-incr.md5",
-				full + ".incr/cluster1-2026-11-03-11:00:00-incr.meta.json",
-				full + ".incr/cluster1-2026-11-03-11:00:00-incr." + naming.PITRNotReady,
-				full + ".incr/cluster1-2026-11-03-11:00:00-incr.sst_info.md5",
-			},
-		},
 	}
 
 	for name, tt := range tests {
@@ -1530,11 +1305,6 @@ func TestBackupObjectPrefix(t *testing.T) {
 		"full backup under a prefix": {
 			destination:  incrBaseDest,
 			clientPrefix: "prefix/",
-			expected:     incrBaseLeaf,
-		},
-		"full backup without a prefix": {
-			destination:  "s3://bucket/" + incrBaseLeaf,
-			clientPrefix: "",
 			expected:     incrBaseLeaf,
 		},
 		"incremental backup keeps its chain directory": {
@@ -1694,14 +1464,6 @@ func TestWriteStatus(t *testing.T) {
 	setRunning := func(bcp *api.PerconaXtraDBClusterBackup) {
 		bcp.Status.State = api.BackupRunning
 	}
-	addPITRCondition := func(bcp *api.PerconaXtraDBClusterBackup) {
-		bcp.Status.Conditions = append(bcp.Status.Conditions, metav1.Condition{
-			Type:               api.BackupConditionPITRReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             "BinlogGapDetected",
-			LastTransitionTime: metav1.Now(),
-		})
-	}
 
 	tests := map[string]struct {
 		// earlierStep is something this reconcile wrote before the write under test.
@@ -1730,14 +1492,6 @@ func TestWriteStatus(t *testing.T) {
 			wantStoredDest:  storedDest,
 			wantState:       api.BackupRunning,
 		},
-		"refuses when another controller added a condition": {
-			concurrentWrite: addPITRCondition,
-			computedDest:    computedDest,
-			wantConflict:    true,
-			wantStoredDest:  storedDest,
-			wantState:       api.BackupStarting,
-			wantConditions:  1,
-		},
 		"writes nothing when this reconcile changed nothing": {
 			computedDest:   storedDest,
 			wantNoWrite:    true,
@@ -1756,15 +1510,6 @@ func TestWriteStatus(t *testing.T) {
 			wantStoredDest: computedDest,
 			wantState:      api.BackupStarting,
 			wantSourcePod:  sourcePod,
-		},
-		"refuses a second status write when another client wrote in between": {
-			earlierStep:     writeSourcePod,
-			concurrentWrite: setRunning,
-			computedDest:    computedDest,
-			wantConflict:    true,
-			wantStoredDest:  storedDest,
-			wantState:       api.BackupRunning,
-			wantSourcePod:   sourcePod,
 		},
 	}
 

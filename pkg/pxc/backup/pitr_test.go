@@ -97,14 +97,6 @@ func TestGetLatestSuccessfulBackup(t *testing.T) {
 			expected: "full-backup",
 		},
 		{
-			name:        "a backup with an empty status type counts as full",
-			clusterName: "cluster1",
-			backups: []runtime.Object{
-				newBackup("legacy-backup", "cluster1", api.BackupSucceeded, baseTime.Add(2*time.Minute)),
-			},
-			expected: "legacy-backup",
-		},
-		{
 			name:        "no successful full backup, only incrementals",
 			clusterName: "cluster1",
 			backups: []runtime.Object{

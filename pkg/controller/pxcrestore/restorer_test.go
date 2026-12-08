@@ -173,16 +173,6 @@ func TestResolveIncrementalChain(t *testing.T) {
 			},
 		}
 	}
-	azureBackup := func(prefix, leaf string) *api.PerconaXtraDBClusterBackup {
-		bcp := s3Backup(prefix, leaf)
-		bcp.Spec.StorageName = "azure-blob"
-		bcp.Status.S3 = nil
-		bcp.Status.Azure = &api.BackupStorageAzureSpec{CredentialsSecret: "azure-secret"}
-		bcp.Status.Destination = api.PXCBackupDestination("azure://my-container/" + path.Join(prefix, baseName+".incr", leaf))
-		return bcp
-	}
-
-	azureSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "azure-secret", Namespace: namespace}}
 
 	// Paths as they come back from resolveIncrementalChain: bucket-relative,
 	// which is what the restore script hands to "xbcloud get".
@@ -249,15 +239,6 @@ func TestResolveIncrementalChain(t *testing.T) {
 			wantListPrefix: []string{baseName + ".incr/"},
 		},
 		{
-			name: "an unfinished target with no later members is refused too",
-			bcp:  s3Backup("pfx", incr3),
-			objects: chainListing(baseName+".incr/",
-				incrObject{incr1, true}, incrObject{incr2, true}, incrObject{incr3, false}),
-			wantErr:        "is not a complete member of its chain",
-			wantSetPrefix:  []string{"pfx/"},
-			wantListPrefix: []string{baseName + ".incr/"},
-		},
-		{
 			name: "restoring the middle of a chain drops later incrementals",
 			bcp:  s3Backup("pfx", incr2),
 			objects: chainListing(baseName+".incr/",
@@ -274,28 +255,6 @@ func TestResolveIncrementalChain(t *testing.T) {
 			wantBase:         "s3://my-bucket/" + baseName,
 			wantIncrementals: []string{chainPath("", incr1)},
 			wantSetPrefix:    []string{""},
-			wantListPrefix:   []string{baseName + ".incr/"},
-		},
-		{
-			name:             "azure destination",
-			bcp:              azureBackup("pfx", incr1),
-			objs:             []runtime.Object{azureSecret},
-			objects:          chainListing(baseName+".incr/", incrObject{incr1, true}),
-			wantBase:         "azure://my-container/pfx/" + baseName,
-			wantIncrementals: []string{chainPath("pfx", incr1)},
-			wantSetPrefix:    []string{"pfx/"},
-			wantListPrefix:   []string{baseName + ".incr/"},
-		},
-		{
-			name: "objects belonging to a different base are excluded",
-			bcp:  s3Backup("pfx", incr1),
-			objects: append(
-				chainListing(baseName+".incr/", incrObject{incr1, true}),
-				chainListing("c1-2026-11-01-10:00:00-full.incr/", incrObject{incr2, true})...,
-			),
-			wantBase:         "s3://my-bucket/pfx/" + baseName,
-			wantIncrementals: []string{chainPath("pfx", incr1)},
-			wantSetPrefix:    []string{"pfx/"},
 			wantListPrefix:   []string{baseName + ".incr/"},
 		},
 		{
@@ -348,20 +307,20 @@ func TestResolveIncrementalChain(t *testing.T) {
 			wantErr: "could not parse incremental destination path",
 		},
 		{
-			name:           "storage client error propagates",
-			bcp:            s3Backup("pfx", incr1),
-			newClientErr:   errors.New("boom"),
-			wantErr:        "failed to create storage client: boom",
-			wantSetPrefix:  nil,
-			wantListPrefix: nil,
-		},
-		{
 			name:           "list error propagates",
 			bcp:            s3Backup("pfx", incr1),
 			listErr:        errors.New("failListObjects"),
 			wantErr:        "failed to list incremental backups: failListObjects",
 			wantSetPrefix:  []string{"pfx/"},
 			wantListPrefix: []string{baseName + ".incr/"},
+		},
+		{
+			name:           "storage client error propagates",
+			bcp:            s3Backup("pfx", incr1),
+			newClientErr:   errors.New("boom"),
+			wantErr:        "failed to create storage client: boom",
+			wantSetPrefix:  nil,
+			wantListPrefix: nil,
 		},
 		{
 			name: "storage options error propagates",

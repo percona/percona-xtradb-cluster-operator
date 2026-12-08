@@ -13,6 +13,7 @@ import (
 
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/test"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
@@ -186,6 +187,8 @@ func TestPrepareJob(t *testing.T) {
 		},
 	}
 	assert.ElementsMatch(t, job.Spec.Template.Spec.Containers[0].VolumeMounts, expectedVolumeMounts)
+
+	assert.Equal(t, []corev1.EnvVar{{Name: "XTRABACKUP_REDUCED_GRANTS", Value: "true"}}, job.Spec.Template.Spec.Containers[0].Env)
 }
 
 func TestAzureEnvsPITRBinlogContainerPath(t *testing.T) {
@@ -276,4 +279,95 @@ func TestRestoreJobPITRWithoutPITRSpec(t *testing.T) {
 		assert.Nil(t, job)
 		assert.ErrorContains(t, err, "spec.pitr is not set")
 	})
+}
+
+func TestRestoreJobEnvsPXCUser(t *testing.T) {
+	tests := map[string]struct {
+		crVersion string
+		pitr      bool
+		wantUser  string
+	}{
+		"pitr restore uses operator user": {
+			crVersion: "1.21.0",
+			pitr:      true,
+			wantUser:  users.Operator,
+		},
+		"pitr restore before 1.21.0 uses xtrabackup user": {
+			crVersion: "1.20.0",
+			pitr:      true,
+			wantUser:  users.Xtrabackup,
+		},
+		"full restore uses xtrabackup user": {
+			crVersion: "1.21.0",
+			wantUser:  users.Xtrabackup,
+		},
+		"full restore before 1.21.0 uses xtrabackup user": {
+			crVersion: "1.20.0",
+			wantUser:  users.Xtrabackup,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cluster := &pxcv1.PerconaXtraDBCluster{
+				Spec: pxcv1.PerconaXtraDBClusterSpec{
+					CRVersion:   tt.crVersion,
+					SecretsName: "my-secrets",
+					Backup:      &pxcv1.BackupSpec{},
+				},
+			}
+			cr := &pxcv1.PerconaXtraDBClusterRestore{
+				Spec: pxcv1.PerconaXtraDBClusterRestoreSpec{PXCCluster: "test-cluster"},
+			}
+			if tt.pitr {
+				cr.Spec.PITR = &pxcv1.PITR{
+					Type: "latest",
+					BackupSource: &pxcv1.PXCBackupStatus{
+						S3: &pxcv1.BackupStorageS3Spec{Bucket: "binlogs", CredentialsSecret: "s3-secret"},
+					},
+				}
+			}
+			bcp := &pxcv1.PerconaXtraDBClusterBackup{
+				Status: pxcv1.PXCBackupStatus{
+					S3: &pxcv1.BackupStorageS3Spec{Bucket: "backups", CredentialsSecret: "s3-secret"},
+				},
+			}
+
+			envs, err := restoreJobEnvs(t.Context(), bcp, cr, cluster, pxcv1.PXCBackupDestination("s3://backups/backup"), tt.pitr)
+			require.NoError(t, err)
+
+			userIdx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "PXC_USER" })
+			require.NotEqual(t, -1, userIdx)
+			assert.Equal(t, tt.wantUser, envs[userIdx].Value)
+
+			passIdx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "PXC_PASS" })
+			require.NotEqual(t, -1, passIdx)
+			require.NotNil(t, envs[passIdx].ValueFrom)
+			require.NotNil(t, envs[passIdx].ValueFrom.SecretKeyRef)
+			assert.Equal(t, "my-secrets", envs[passIdx].ValueFrom.SecretKeyRef.Name)
+			assert.Equal(t, tt.wantUser, envs[passIdx].ValueFrom.SecretKeyRef.Key)
+		})
+	}
+}
+
+func TestPrepareJobEnvs(t *testing.T) {
+	tests := map[string]struct {
+		crVersion string
+		want      []corev1.EnvVar
+	}{
+		"reduced xtrabackup grants since 1.21.0": {
+			crVersion: "1.21.0",
+			want:      []corev1.EnvVar{{Name: "XTRABACKUP_REDUCED_GRANTS", Value: "true"}},
+		},
+		"no envs before 1.21.0": {
+			crVersion: "1.20.0",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cluster := &pxcv1.PerconaXtraDBCluster{
+				Spec: pxcv1.PerconaXtraDBClusterSpec{CRVersion: tt.crVersion},
+			}
+			assert.Equal(t, tt.want, prepareJobEnvs(cluster))
+		})
+	}
 }

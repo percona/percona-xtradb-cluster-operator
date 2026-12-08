@@ -1,6 +1,7 @@
 package statefulset
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -133,6 +134,7 @@ func TestAppContainer(t *testing.T) {
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
 				c.Image = "percona/percona-xtradb-cluster:8.4.32"
+				c.Env = withoutEnv(c.Env, "XTRABACKUP_REDUCED_GRANTS")
 				c.Env = append(c.Env, corev1.EnvVar{Name: "LD_PRELOAD", Value: "/usr/lib64/libjemalloc.so.2"})
 				return c
 			},
@@ -224,6 +226,7 @@ func TestAppContainer(t *testing.T) {
 			},
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
+				c.Env = withoutEnv(c.Env, "XTRABACKUP_REDUCED_GRANTS")
 				c.Env[9].Value = "mysql_native_password"
 				return c
 			},
@@ -293,7 +296,7 @@ func TestAppContainer(t *testing.T) {
 			},
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
-				idx := len(c.Env) - 3
+				idx := len(c.Env) - 4
 				c.Env = append(c.Env[:idx], append([]corev1.EnvVar{{
 					Name:  "PXC_SST_RETRY_COUNT",
 					Value: "3",
@@ -737,7 +740,6 @@ func TestLogCollectorContainer(t *testing.T) {
 	}
 }
 
-
 func TestJemallocPathForPXCImage(t *testing.T) {
 	tests := []struct {
 		image string
@@ -760,6 +762,10 @@ func TestJemallocPathForPXCImage(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func withoutEnv(envs []corev1.EnvVar, name string) []corev1.EnvVar {
+	return slices.DeleteFunc(slices.Clone(envs), func(e corev1.EnvVar) bool { return e.Name == name })
 }
 
 func defaultExpectedContainer() corev1.Container {
@@ -809,6 +815,7 @@ func defaultExpectedContainer() corev1.Container {
 			{Name: "DEFAULT_AUTHENTICATION_PLUGIN", Value: "caching_sha2_password"},
 			{Name: "MYSQL_NOTIFY_SOCKET", Value: "/var/lib/mysql/notify.sock"},
 			{Name: "MYSQL_STATE_FILE", Value: "/var/lib/mysql/mysql.state"},
+			{Name: "XTRABACKUP_REDUCED_GRANTS", Value: "true"},
 		},
 		EnvFrom: []corev1.EnvFromSource{
 			{

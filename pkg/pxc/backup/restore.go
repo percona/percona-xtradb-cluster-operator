@@ -437,6 +437,9 @@ func restoreJobEnvs(
 		), nil
 	}
 	pxcUser := users.Xtrabackup
+	if pitr && cluster.CompareVersionWith("1.21.0") >= 0 {
+		pxcUser = users.Operator
+	}
 	verifyTLS := true
 	if cluster.Spec.Backup != nil && len(cluster.Spec.Backup.Storages) > 0 {
 		storage, ok := cluster.Spec.Backup.Storages[bcp.Spec.StorageName]
@@ -829,6 +832,18 @@ func xtrabackupContainer(cr *api.PerconaXtraDBClusterRestore, cluster *api.Perco
 	return container
 }
 
+func prepareJobEnvs(cluster *api.PerconaXtraDBCluster) []corev1.EnvVar {
+	if cluster.CompareVersionWith("1.21.0") < 0 {
+		return nil
+	}
+	return []corev1.EnvVar{
+		{
+			Name:  "XTRABACKUP_REDUCED_GRANTS",
+			Value: "true",
+		},
+	}
+}
+
 func xbMemoryUse(res corev1.ResourceRequirements) string {
 	var k8sQuantity resource.Quantity
 	if _, ok := res.Requests[corev1.ResourceMemory]; ok {
@@ -940,7 +955,7 @@ func PrepareJob(
 							Command:         []string{"/var/lib/mysql/prepare_restored_cluster.sh"},
 							SecurityContext: cluster.Spec.PXC.ContainerSecurityContext,
 							VolumeMounts:    volumeMounts,
-							Env:             []corev1.EnvVar{},
+							Env:             prepareJobEnvs(cluster),
 							Resources:       cluster.Spec.PXC.Resources,
 						},
 					},

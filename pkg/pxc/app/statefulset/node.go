@@ -287,6 +287,13 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 		}...)
 	}
 
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		appc.Env = append(appc.Env, corev1.EnvVar{
+			Name:  "XTRABACKUP_REDUCED_GRANTS",
+			Value: "true",
+		})
+	}
+
 	if cr.CompareVersionWith("1.19.0") >= 0 {
 		setLDPreloadEnv(ctx, cl, cr, &appc)
 

@@ -251,16 +251,35 @@ func (u *Manager) Update160MonitorUserGrant(pass string) (err error) {
 	return nil
 }
 
-// Update1150XtrabackupUser grants all needed rights to the xtrabackup user
-func (u *Manager) Update1150XtrabackupUser(pass string) (err error) {
+func XtrabackupLegacyGrants() []string {
+	return []string{
+		"GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION",
+	}
+}
+
+func XtrabackupGrants() []string {
+	return []string{
+		"GRANT RELOAD, PROCESS, LOCK TABLES, REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'xtrabackup'@'%'",
+		"/*!80000 GRANT BACKUP_ADMIN, SERVICE_CONNECTION_ADMIN ON *.* TO 'xtrabackup'@'%' */",
+		"/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.component TO 'xtrabackup'@'%' */",
+		"/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.func TO 'xtrabackup'@'%' */",
+		"/*!80000 GRANT SELECT ON performance_schema.log_status TO 'xtrabackup'@'%' */",
+		"/*!80024 GRANT SELECT ON performance_schema.keyring_component_status TO 'xtrabackup'@'%' */",
+		"/*!80000 GRANT SELECT ON performance_schema.replication_group_members TO 'xtrabackup'@'%' */",
+	}
+}
+
+// Update1150XtrabackupUser creates the xtrabackup user and applies the given grants
+func (u *Manager) Update1150XtrabackupUser(pass string, grants []string) (err error) {
 	_, err = u.db.Exec("CREATE USER IF NOT EXISTS 'xtrabackup'@'%' IDENTIFIED BY ?", pass)
 	if err != nil {
 		return errors.Wrap(err, "create operator user")
 	}
 
-	_, err = u.db.Exec("GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION")
-	if err != nil {
-		return errors.Wrapf(err, "grant privileges to user xtrabackup")
+	for _, grant := range grants {
+		if _, err := u.db.Exec(grant); err != nil {
+			return errors.Wrapf(err, "grant privileges to user xtrabackup")
+		}
 	}
 
 	return nil

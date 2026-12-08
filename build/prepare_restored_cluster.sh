@@ -37,6 +37,19 @@ mysqld --skip-grant-tables --skip-networking &
 # TODO: Is there a better way?
 sleep 60
 
+XTRABACKUP_GRANTS="GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION;"
+if [[ ${XTRABACKUP_REDUCED_GRANTS:-} == "true" ]]; then
+	read -r -d '' XTRABACKUP_GRANTS <<-EOSQL || true
+		GRANT RELOAD, PROCESS, LOCK TABLES, REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'xtrabackup'@'%';
+		/*!80000 GRANT BACKUP_ADMIN, SERVICE_CONNECTION_ADMIN ON *.* TO 'xtrabackup'@'%' */;
+		/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.component TO 'xtrabackup'@'%' */;
+		/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.func TO 'xtrabackup'@'%' */;
+		/*!80000 GRANT SELECT ON performance_schema.log_status TO 'xtrabackup'@'%' */;
+		/*!80024 GRANT SELECT ON performance_schema.keyring_component_status TO 'xtrabackup'@'%' */;
+		/*!80000 GRANT SELECT ON performance_schema.replication_group_members TO 'xtrabackup'@'%' */;
+	EOSQL
+fi
+
 mysql <<EOF
 SET @@SESSION.SQL_LOG_BIN=0;
 
@@ -60,7 +73,7 @@ GRANT REPLICATION SLAVE ON *.* to 'replication'@'%';
 
 ALTER USER IF EXISTS 'xtrabackup'@'%' IDENTIFIED BY '$(get_password xtrabackup)';
 CREATE USER IF NOT EXISTS 'xtrabackup'@'%' IDENTIFIED BY '$(get_password xtrabackup)' PASSWORD EXPIRE NEVER;
-GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION;
+${XTRABACKUP_GRANTS}
 
 ALTER USER IF EXISTS 'monitor'@'%' IDENTIFIED BY '$(get_password monitor)';
 CREATE USER IF NOT EXISTS 'monitor'@'%' IDENTIFIED BY '$(get_password monitor)' WITH MAX_USER_CONNECTIONS 100 PASSWORD EXPIRE NEVER;

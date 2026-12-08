@@ -661,7 +661,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateXtrabackupUserGrant(ctx context.Co
 		}
 	}()
 
-	err = um.Update1150XtrabackupUser(string(secrets.Data[users.Xtrabackup]))
+	err = um.Update1150XtrabackupUser(string(secrets.Data[users.Xtrabackup]), xtrabackupGrants(cr))
 	if err != nil {
 		return errors.Wrap(err, "update xtrabackup grant")
 	}
@@ -678,6 +678,13 @@ func (r *ReconcilePerconaXtraDBCluster) updateXtrabackupUserGrant(ctx context.Co
 
 	log.Info("User xtrabackup: granted privileges")
 	return nil
+}
+
+func xtrabackupGrants(cr *api.PerconaXtraDBCluster) []string {
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		return users.XtrabackupGrants()
+	}
+	return users.XtrabackupLegacyGrants()
 }
 
 func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Context, cr *api.PerconaXtraDBCluster, secrets, internalSecrets *corev1.Secret, actions *userUpdateActions) error {

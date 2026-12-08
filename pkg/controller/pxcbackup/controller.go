@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
@@ -38,6 +40,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
+	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
 
 // Add creates a new PerconaXtraDBClusterBackup Controller and adds it to the Manager. The Manager will set fields on the Controller
@@ -76,12 +79,13 @@ func newReconciler(ctx context.Context, mgr manager.Manager) (reconcile.Reconcil
 	}
 
 	return &ReconcilePerconaXtraDBClusterBackup{
-		client:              mgr.GetClient(),
-		scheme:              mgr.GetScheme(),
-		serverVersion:       sv,
-		clientcmd:           cli,
-		chLimit:             make(chan struct{}, limit),
-		bcpDeleteInProgress: new(sync.Map),
+		client:                  mgr.GetClient(),
+		scheme:                  mgr.GetScheme(),
+		serverVersion:           sv,
+		clientcmd:               cli,
+		chLimit:                 make(chan struct{}, limit),
+		bcpDeleteInProgress:     new(sync.Map),
+		newXtrabackupClientFunc: xtrabackup.NewClient,
 	}, nil
 }
 
@@ -102,10 +106,11 @@ type ReconcilePerconaXtraDBClusterBackup struct {
 	client client.Client
 	scheme *runtime.Scheme
 
-	serverVersion       *version.ServerVersion
-	clientcmd           clientcmd.Client
-	chLimit             chan struct{}
-	bcpDeleteInProgress *sync.Map
+	serverVersion           *version.ServerVersion
+	clientcmd               clientcmd.Client
+	chLimit                 chan struct{}
+	bcpDeleteInProgress     *sync.Map
+	newXtrabackupClientFunc xtrabackup.NewClientFunc
 }
 
 // Reconcile reads that state of the cluster for a PerconaXtraDBClusterBackup object and makes changes based on the state read
@@ -293,10 +298,14 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 	var job *batchv1.Job
 	job, err = r.createBackupJob(ctx, cr, cluster, storage)
 	if err != nil {
+		// A incremental backup blocks the whole chain, so retry where necessary.
+		if errors.Is(err, errTransient) {
+			log.Info("Could not prepare the backup job, retrying", "reason", err.Error())
+			return rr, nil
+		}
+
 		err = errors.Wrap(err, "create backup job")
-
 		setFailedStatus(cr, err)
-
 		return reconcile.Result{}, err
 	}
 
@@ -381,9 +390,9 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 		pvc.Spec = *storage.Volume.PersistentVolumeClaim
 	}
 
-	incrementalBaseDest, err := r.incrementalPredecessorDestination(ctx, cr)
+	incrementalLSN, err := r.incrementalStartLSN(ctx, cr, cluster)
 	if err != nil {
-		return nil, errors.Wrap(err, "resolve the predecessor of the incremental backup")
+		return nil, errors.Wrap(err, "resolve where the incremental backup starts")
 	}
 
 	xtrabackupEnabled := features.Enabled(ctx, features.XtrabackupSidecar)
@@ -395,7 +404,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 				return batchv1.JobSpec{}, errors.Wrap(err, "failed to get primary pod dns name")
 			}
 
-			return xtrabackup.JobSpec(cr, cluster, job, initImage, node.FQDN, incrementalBaseDest)
+			return xtrabackup.JobSpec(cr, cluster, job, initImage, node.FQDN, incrementalLSN)
 		}
 		return bcp.JobSpec(cr.Spec, cluster, job, initImage)
 	}
@@ -587,11 +596,13 @@ func (r *ReconcilePerconaXtraDBClusterBackup) setIncrementalBase(
 	return nil
 }
 
-// incrementalPredecessorDestination returns the bucket-relative destination of
-// the backup cr is a delta against, or "" when cr is a full backup.
-func (r *ReconcilePerconaXtraDBClusterBackup) incrementalPredecessorDestination(
+var errTransient = errors.New("could not be reached")
+
+// resolves the starting LSN for an incremental backup based on its predecessor in the backup chain.
+func (r *ReconcilePerconaXtraDBClusterBackup) incrementalStartLSN(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterBackup,
+	cluster *api.PerconaXtraDBCluster,
 ) (string, error) {
 	if cr.GetType() != api.BackupTypeIncremental {
 		return "", nil
@@ -619,24 +630,76 @@ func (r *ReconcilePerconaXtraDBClusterBackup) incrementalPredecessorDestination(
 	}
 
 	last, err := backup.GetLatestIncrementalBackupInChain(ctx, r.client, cr)
-	if errors.Is(err, backup.ErrNoIncrementalBackupFound) {
-		return predecessor, nil
-	} else if err != nil {
+	switch {
+	case errors.Is(err, backup.ErrNoIncrementalBackupFound):
+		// The chain is still empty, so the delta starts from the base.
+	case err != nil:
 		return "", errors.Wrap(err, "get latest incremental backup in chain")
+	default:
+		if !last.DeletionTimestamp.IsZero() {
+			return "", errors.Errorf(
+				"the newest backup in this chain, %s/%s, is being deleted; wait for it to go or take a full backup to start a new chain",
+				last.GetNamespace(), last.GetName())
+		}
+
+		if last.Status.Destination == "" {
+			return "", errors.Errorf("backup %s/%s succeeded but has no destination recorded",
+				last.GetNamespace(), last.GetName())
+		}
+
+		predecessor = last.Status.Destination.PathWithoutBucket()
 	}
 
-	if !last.DeletionTimestamp.IsZero() {
-		return "", errors.Errorf(
-			"the newest backup in this chain, %s/%s, is being deleted; wait for it to go or take a full backup to start a new chain",
-			last.GetNamespace(), last.GetName())
+	info, err := r.getBackupInfo(ctx, cr, cluster, predecessor)
+	if err != nil {
+		return "", errors.Wrap(err, "get backup info for predecessor")
 	}
 
-	if last.Status.Destination == "" {
-		return "", errors.Errorf("backup %s/%s succeeded but has no destination recorded", last.GetNamespace(), last.GetName())
-	}
-	predecessor = last.Status.Destination.PathWithoutBucket()
+	return info.GetToLsn(), nil
+}
 
-	return predecessor, nil
+func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
+	ctx context.Context,
+	cr *api.PerconaXtraDBClusterBackup,
+	cluster *api.PerconaXtraDBCluster,
+	dest string,
+) (*xbscapi.BackupInfo, error) {
+	node, err := backup.GetNodeForBackup(ctx, r.client, cluster, cr)
+	if err != nil {
+		return nil, errors.Wrap(err, "resolve the backup source node")
+	}
+
+	cfg, err := xtrabackup.BackupConfigForDestination(ctx, r.client, cluster, cr, dest)
+	if err != nil {
+		return nil, errors.Wrap(err, "build the sidecar config for the predecessor")
+	}
+
+	client, closeConn, err := r.newXtrabackupClientFunc(ctx, node.FQDN)
+	if err != nil {
+		return nil, errors.Wrapf(errTransient, "connect to the xtrabackup sidecar on %s: %v", node.FQDN, err)
+	}
+	defer closeConn() //nolint:errcheck
+
+	info, err := client.GetBackupInfo(ctx, &xbscapi.GetBackupInfoRequest{BackupConfig: cfg})
+	if err != nil {
+		if transientRPC(err) {
+			return nil, errors.Wrapf(errTransient, "ask the xtrabackup sidecar on %s about %s: %v", node.FQDN, dest, err)
+		}
+		return nil, errors.Wrapf(err, "ask the xtrabackup sidecar on %s about %s", node.FQDN, dest)
+	}
+	return info, nil
+}
+
+// transientRPC reports whether a call failed on the way out rather than on its
+// merits. The sidecar's own refusals arrive as Unknown, so only the transport
+// codes count.
+func transientRPC(err error) bool {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.ResourceExhausted:
+		return true
+	default:
+		return false
+	}
 }
 
 func setBackupDestination(cr *api.PerconaXtraDBClusterBackup, storage *api.BackupStorageSpec, pvc *corev1.PersistentVolumeClaim, startedAt time.Time) error {

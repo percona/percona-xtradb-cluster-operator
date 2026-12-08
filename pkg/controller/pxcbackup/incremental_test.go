@@ -11,6 +11,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,6 +29,8 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
+	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
 
 const (
@@ -189,6 +194,29 @@ func incrementalBackup(name string, state api.PXCBackupState, completedAt int, o
 		withCompletedAt(completedAt),
 	}
 	return incrBackup(name, append(base, opts...)...)
+}
+
+// stubSidecar stands in for the xtrabackup sidecar on a PXC node. toLSN is what
+// GetBackupInfo answers with; err is what it fails with instead.
+type stubSidecar struct {
+	toLSN string
+	err   error
+	// seen records the destinations it was asked about.
+	seen []string
+}
+
+func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfoRequest, _ ...grpc.CallOption) (*xbscapi.BackupInfo, error) {
+	s.seen = append(s.seen, in.GetBackupConfig().GetDestination())
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &xbscapi.BackupInfo{ToLsn: s.toLSN}, nil
+}
+
+func stubSidecarFunc(stub *stubSidecar) xtrabackup.NewClientFunc {
+	return func(_ context.Context, _ string) (xtrabackup.Client, func() error, error) {
+		return stub, func() error { return nil }, nil
+	}
 }
 
 // incrReconciler builds a reconciler over a fake client that carries the
@@ -850,14 +878,21 @@ func TestBackupDestinationIsComputedOnce(t *testing.T) {
 // predecessor selection
 // ---------------------------------------------------------------------------
 
-func TestIncrementalPredecessorDestination(t *testing.T) {
+const defaultStubLSN = "27660845"
+
+func TestIncrementalStartLSN(t *testing.T) {
 	incrDest := func(hour int) string {
 		return incrBaseDest + ".incr/cluster1-2026-11-03-1" + string(rune('0'+hour%10)) + ":00:00-incr"
 	}
 
 	tests := map[string]struct {
-		cr          *api.PerconaXtraDBClusterBackup
-		chain       []client.Object
+		cr    *api.PerconaXtraDBClusterBackup
+		chain []client.Object
+		// sidecar overrides the stub; nil means one that answers normally.
+		sidecar         *stubSidecar
+		expectTransient bool
+		// expected is the predecessor the sidecar should be asked about;
+		// empty means no predecessor, so no LSN and no call at all.
 		expected    string
 		expectedErr string
 	}{
@@ -944,6 +979,55 @@ func TestIncrementalPredecessorDestination(t *testing.T) {
 			},
 			expected: "prefix/" + incrBaseLeaf,
 		},
+		// The sidecar's own refusals - a predecessor from another node, a
+		// missing file - arrive as Unknown and are real answers: the backup
+		// fails on them.
+		"a refusal from the sidecar fails the backup": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar:     &stubSidecar{err: status.Error(codes.Unknown, "was taken from server_uuid aaa but this node is bbb")},
+			expectedErr: "was taken from server_uuid",
+		},
+		// Not reaching the sidecar says nothing about the chain, and failing
+		// here would close it. The starting deadline still bounds the retries.
+		"an unreachable sidecar is retried, not failed": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar:         &stubSidecar{err: status.Error(codes.Unavailable, "connection refused")},
+			expectTransient: true,
+			expectedErr:     "could not be reached",
+		},
+		"a sidecar that times out is retried too": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar:         &stubSidecar{err: status.Error(codes.DeadlineExceeded, "context deadline exceeded")},
+			expectTransient: true,
+			expectedErr:     "could not be reached",
+		},
+		// An answer, but not a usable one: better to say so than hand
+		// xtrabackup an empty --incremental-lsn.
+		"an empty to_lsn fails the backup": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar:     &stubSidecar{toLSN: ""},
+			expectedErr: "reported an empty to_lsn",
+		},
 		"an incremental without a destination cannot be placed": {
 			cr: incrBackup("incr-1",
 				withBackupType(api.BackupTypeIncremental),
@@ -955,18 +1039,54 @@ func TestIncrementalPredecessorDestination(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			objs := append([]client.Object{tt.cr}, tt.chain...)
+			cluster := incrCluster("1.21.0", true)
+
+			// The base always exists in practice: setIncrementalBase resolved
+			// it before writing the annotation these backups carry.
+			objs := []client.Object{tt.cr, cluster, fullBackup("base-full", incrBaseDest, 0)}
+			objs = append(objs, tt.chain...)
+
+			// prepareStatus pins the source node before the job is built, so by
+			// the time this runs there is always one.
+			if tt.cr.GetType() == api.BackupTypeIncremental && tt.cr.Status.SourcePod == "" {
+				withSourcePod(incrBaseSourcePod)(tt.cr)
+			}
+
 			r := incrReconciler(t, objs...)
 
-			got, err := r.incrementalPredecessorDestination(t.Context(), tt.cr)
+			sidecar := tt.sidecar
+			if sidecar == nil {
+				sidecar = &stubSidecar{toLSN: defaultStubLSN}
+			}
+			r.newXtrabackupClientFunc = stubSidecarFunc(sidecar)
+
+			lsn, err := r.incrementalStartLSN(t.Context(), tt.cr, cluster)
 			if tt.expectedErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectedErr)
+				if tt.expectTransient {
+					assert.ErrorIs(t, err, errTransient,
+						"an unreachable sidecar must not fail the backup, since a failed member closes the chain")
+				} else {
+					assert.NotErrorIs(t, err, errTransient)
+				}
 				return
 			}
 
 			require.NoError(t, err)
-			assert.Equal(t, tt.expected, got)
+
+			if tt.expected == "" {
+				// A full backup continues nothing, so the sidecar is not asked.
+				assert.Empty(t, lsn)
+				assert.Empty(t, sidecar.seen)
+				return
+			}
+
+			assert.Equal(t, defaultStubLSN, lsn)
+
+			// The LSN must come from the backup being continued, not from some
+			// other member of the chain.
+			assert.Equal(t, []string{tt.expected}, sidecar.seen)
 		})
 	}
 }

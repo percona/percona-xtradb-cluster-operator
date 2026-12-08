@@ -238,11 +238,12 @@ func TestJobSpec(t *testing.T) {
 	assert.Equal(t, "custom-value", envMap["CUSTOM_ENV"])
 }
 
-// TestXtrabackupJobEnvVarsIncremental covers INCREMENTAL_BASE_DEST, the only
-// thing that tells the backup Job to take an incremental backup: run-backup
-// reads the predecessor's to_lsn from that destination and passes it to
-// xtrabackup as --incremental-lsn. A full backup's environment must be
-// untouched.
+// TestXtrabackupJobEnvVarsIncremental covers INCREMENTAL_LSN, the only thing
+// that tells the backup Job to take an incremental backup. The operator
+// resolves the starting LSN from the predecessor and hands it over, so an
+// incremental that reaches the Job without one is a bug worth failing on:
+// xtrabackup without --incremental-lsn quietly takes a full backup and stores
+// it where a delta belongs. A full backup's environment must be untouched.
 func TestXtrabackupJobEnvVarsIncremental(t *testing.T) {
 	const storageName = "s3-storage"
 
@@ -271,39 +272,35 @@ func TestXtrabackupJobEnvVarsIncremental(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		crVersion   string
-		backupType  pxcv1.PXCBackupType
-		baseDest    string
-		expectedEnv string
+		crVersion  string
+		backupType pxcv1.PXCBackupType
+		lsn        string
+		// expectedLSN is the INCREMENTAL_LSN the Job should be handed; empty
+		// means the variable must not be set at all.
+		expectedLSN string
 		expectedErr string
 	}{
-		"incremental backup carries the predecessor destination": {
+		"an incremental carries the starting LSN the operator resolved": {
 			backupType:  pxcv1.BackupTypeIncremental,
-			baseDest:    "prefix/cluster1-2026-11-03-10:00:00-full",
-			expectedEnv: "prefix/cluster1-2026-11-03-10:00:00-full",
+			lsn:         "27660845",
+			expectedLSN: "27660845",
 		},
-		"incremental backup chained onto another incremental": {
+		"an incremental without a starting LSN is an error": {
 			backupType:  pxcv1.BackupTypeIncremental,
-			baseDest:    "prefix/cluster1-2026-11-03-10:00:00-full.incr/cluster1-2026-11-03-11:00:00-incr",
-			expectedEnv: "prefix/cluster1-2026-11-03-10:00:00-full.incr/cluster1-2026-11-03-11:00:00-incr",
+			expectedErr: "has no starting LSN",
 		},
-		"full backup gets no incremental env even when a destination is passed": {
+		"a full backup gets no LSN even when one is passed": {
 			backupType: pxcv1.BackupTypeFull,
-			baseDest:   "prefix/cluster1-2026-11-03-10:00:00-full",
+			lsn:        "27660845",
 		},
-		"backup with an empty status type is a full backup": {
+		"a backup with an empty status type is a full backup": {
 			backupType: "",
-			baseDest:   "prefix/cluster1-2026-11-03-10:00:00-full",
-		},
-		"incremental backup without a predecessor is an error": {
-			backupType:  pxcv1.BackupTypeIncremental,
-			baseDest:    "",
-			expectedErr: "no predecessor destination",
+			lsn:        "27660845",
 		},
 		"clusters below 1.21.0 get no incremental env": {
 			crVersion:  "1.20.0",
 			backupType: pxcv1.BackupTypeIncremental,
-			baseDest:   "prefix/cluster1-2026-11-03-10:00:00-full",
+			lsn:        "27660845",
 		},
 	}
 
@@ -314,7 +311,7 @@ func TestXtrabackupJobEnvVarsIncremental(t *testing.T) {
 				crVersion = version.Version()
 			}
 
-			envs, err := xtrabackupJobEnvVars(cluster(crVersion), backup(tt.backupType), storage, "cluster1-pxc-0", tt.baseDest)
+			envs, err := xtrabackupJobEnvVars(cluster(crVersion), backup(tt.backupType), storage, "cluster1-pxc-0", tt.lsn)
 			if tt.expectedErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectedErr)
@@ -327,11 +324,12 @@ func TestXtrabackupJobEnvVarsIncremental(t *testing.T) {
 				envMap[env.Name] = env.Value
 			}
 
-			if tt.expectedEnv == "" {
-				assert.NotContains(t, envMap, "INCREMENTAL_BASE_DEST")
+			if tt.expectedLSN == "" {
+				assert.NotContains(t, envMap, "INCREMENTAL_LSN",
+					"only an incremental backup may be given a starting LSN")
 				return
 			}
-			assert.Equal(t, tt.expectedEnv, envMap["INCREMENTAL_BASE_DEST"])
+			assert.Equal(t, tt.expectedLSN, envMap["INCREMENTAL_LSN"])
 		})
 	}
 }

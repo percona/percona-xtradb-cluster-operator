@@ -29,6 +29,8 @@ type fakeCluster struct {
 	notActive     map[string]bool
 	failFilter    map[string]bool
 	failUser      map[string]bool
+	setFilterErr  error
+	setUserErr    map[string]error
 	failRemove    map[string]bool
 	failSession   map[string]bool
 	failRotate    map[string]bool
@@ -53,6 +55,7 @@ func newFake(pods ...string) *fakeCluster {
 		notActive:   make(map[string]bool),
 		failFilter:  make(map[string]bool),
 		failUser:    make(map[string]bool),
+		setUserErr:  make(map[string]error),
 		failRemove:  make(map[string]bool),
 		failSession: make(map[string]bool),
 		failRotate:  make(map[string]bool),
@@ -208,8 +211,11 @@ func (n *fakeNode) rules() []queries.AuditRule {
 
 func (n *fakeNode) AuditSetFilter(_ context.Context, name, _ string) error {
 	n.write(fmt.Sprintf("set_filter(%s)", name))
+	if n.f.setFilterErr != nil {
+		return n.f.setFilterErr
+	}
 	if n.f.failFilter[name] {
-		return errors.New("ERROR: JSON parsing error.")
+		return &queries.AuditRefusedError{Call: "audit_log_filter_set_filter(" + name + ")", Answer: "ERROR: JSON parsing error."}
 	}
 	n.f.addFilter(name)
 	return nil
@@ -223,8 +229,11 @@ func (n *fakeNode) AuditRemoveFilter(_ context.Context, name string) error {
 
 func (n *fakeNode) AuditSetUser(_ context.Context, account, filter string) error {
 	n.write(fmt.Sprintf("set_user(%s,%s)", account, filter))
+	if err := n.f.setUserErr[account]; err != nil {
+		return err
+	}
 	if n.f.failUser[account] {
-		return errors.New("ERROR: Wrong argument format.")
+		return &queries.AuditRefusedError{Call: "audit_log_filter_set_user(" + account + ", " + filter + ")", Answer: "ERROR: Wrong argument format."}
 	}
 	n.f.rules[account] = filter
 	n.f.mem[n.pod][account] = filter
@@ -938,6 +947,48 @@ func TestApply_RefusedUserOnFirstEnableLeavesNoRule(t *testing.T) {
 	require.True(t, errors.As(err, &ruleErr))
 	assert.Empty(t, f.rules)
 	assert.Empty(t, f.mem["p0"])
+}
+
+func TestApply_FilterCallThatFailedWithoutAnAnswerIsNotADefinitionError(t *testing.T) {
+	ctx := t.Context()
+	f := newFake("p0", "p1", "p2")
+	f.setFilterErr = errors.New("invalid connection")
+
+	_, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
+	require.ErrorContains(t, err, "invalid connection")
+	var defErr *DefinitionError
+	assert.False(t, errors.As(err, &defErr))
+}
+
+func TestApply_UserCallThatFailedWithoutAnAnswerIsNotARuleError(t *testing.T) {
+	ctx := t.Context()
+	old := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":true}}`})
+	f, rec := enabledFake(t, old)
+	wanted := specRules(t, &api.AuditLogSpec{
+		Filter:      `{"filter":{"log":false}}`,
+		UserFilters: []api.AuditLogUserFilter{{User: "app@localhost", Filter: `{"filter":{"log":true}}`}},
+	})
+	f.setUserErr["app@localhost"] = errors.New("invalid connection")
+
+	_, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: wanted, Recorded: rec, Account: "operator@%", BeforeAssign: noopBeforeAssign})
+	require.ErrorContains(t, err, "invalid connection")
+	var ruleErr *RuleError
+	assert.False(t, errors.As(err, &ruleErr))
+	assert.Equal(t, map[string]string{"%": old[0].Filter}, f.rules)
+}
+
+func TestApply_UserCallThatFailedWithoutAnAnswerAndAFailedRollbackIsNotARuleError(t *testing.T) {
+	ctx := t.Context()
+	f := newFake("p0", "p1", "p2")
+	wanted := specRules(t, &api.AuditLogSpec{UserFilters: []api.AuditLogUserFilter{{User: "app@localhost", Filter: `{"filter":{"log":true}}`}}})
+	f.setUserErr["app@localhost"] = errors.New("invalid connection")
+	f.failRemove["%"] = true
+
+	_, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: wanted, Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
+	require.ErrorContains(t, err, "invalid connection")
+	assert.Contains(t, err.Error(), "roll back")
+	var ruleErr *RuleError
+	assert.False(t, errors.As(err, &ruleErr))
 }
 
 func TestApply_ReplacedIsReturnedWhenRemovalFails(t *testing.T) {

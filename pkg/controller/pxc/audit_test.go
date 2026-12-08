@@ -240,6 +240,7 @@ type fakeExec struct {
 	stderr   string
 	err      error
 	onExec   func()
+	logs     []string
 }
 
 func (e *fakeExec) Exec(pod *corev1.Pod, container string, command []string, _ io.Reader, _, stderr io.Writer, _ bool) error {
@@ -255,7 +256,7 @@ func (e *fakeExec) Exec(pod *corev1.Pod, container string, command []string, _ i
 }
 
 func (e *fakeExec) PodLogs(context.Context, string, string, *corev1.PodLogOptions) ([]string, error) {
-	return nil, nil
+	return e.logs, nil
 }
 
 func (e *fakeExec) IsPodRunning(context.Context, string, string) (bool, error) { return true, nil }
@@ -271,6 +272,7 @@ func auditCR() *api.PerconaXtraDBCluster {
 	cr.Spec.LogCollector = &api.LogCollectorSpec{Enabled: true}
 	cr.Spec.PXC.AuditLog = &api.AuditLogSpec{Enabled: true}
 	cr.Status.PXC.Version = "8.0.46"
+	cr.Status.PXC.Ready = 3
 	return cr
 }
 
@@ -1363,10 +1365,12 @@ func TestReconcileAuditLog_CallThatFailedWithoutAnAnswerIsRepeated(t *testing.T)
 	fa.setFilterErr = errors.New("invalid connection")
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
 
-	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
-	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+	require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "invalid connection")
+	require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "invalid connection")
 
-	assert.Equal(t, api.AuditLogStateError, cr.Status.AuditLog.State)
+	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
+	assert.Contains(t, cr.Status.AuditLog.Message, "invalid connection")
+	assert.Empty(t, r.recorder.(*record.FakeRecorder).Events)
 	assert.Equal(t, 2, fa.count(":set_filter("+audit.DefaultFilterName+")"))
 }
 
@@ -1528,7 +1532,7 @@ func TestReconcileAuditLog_DisableWaitsForAllPods(t *testing.T) {
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 2)...)...)
 
 	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
-	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
+	assert.Equal(t, api.AuditLogStateDisabling, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "waiting for all pods to be ready")
 	assert.Empty(t, fa.log)
 	assert.Equal(t, 0, fa.connects)
@@ -1545,6 +1549,25 @@ func TestReconcileAuditLog_DisableWaitsForAllPods(t *testing.T) {
 	assert.Equal(t, "false", value)
 }
 
+func TestReconcileAuditLog_EnabledAgainWhileWaitingToDisable(t *testing.T) {
+	cr := auditCR()
+	fa, wanted := enabledFakeAudit(t, cr)
+	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
+	cr.Status.AuditLog.State = api.AuditLogStateEnabling
+	cr.Status.AuditLog.Ready = 2
+	cr.Spec.PXC.AuditLog.Enabled = false
+	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 2)...)...)
+
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+	require.Equal(t, api.AuditLogStateDisabling, cr.Status.AuditLog.State)
+
+	cr.Spec.PXC.AuditLog.Enabled = true
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+	assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
+	assert.EqualValues(t, 2, cr.Status.AuditLog.Ready)
+	assert.NotContains(t, cr.Status.AuditLog.Message, "remove the operator's audit rules")
+}
+
 func TestReconcileAuditLog_DisableIgnoresPodsAboveSize(t *testing.T) {
 	cr := auditCR()
 	fa, wanted := enabledFakeAudit(t, cr)
@@ -1555,7 +1578,7 @@ func TestReconcileAuditLog_DisableIgnoresPodsAboveSize(t *testing.T) {
 	setAuditPodNotReady(t, r.client, cr, cr.Name+"-pxc-1")
 
 	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
-	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
+	assert.Equal(t, api.AuditLogStateDisabling, cr.Status.AuditLog.State)
 	assert.Contains(t, cr.Status.AuditLog.Message, "waiting for all pods to be ready")
 	assert.Equal(t, 0, fa.connects)
 	value, _ := flagValue(t, r.client, cr)
@@ -1615,6 +1638,7 @@ func TestReconcileAuditLog_DisableIsRepeatedUntilEveryPodIsFlushed(t *testing.T)
 
 func TestReconcileAuditLog_WaitingStatusCountsNoReadyPods(t *testing.T) {
 	cr := auditCR()
+	cr.Status.PXC.Ready = 0
 	fa, wanted := enabledFakeAudit(t, cr)
 	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 0)...)...)
@@ -1624,6 +1648,79 @@ func TestReconcileAuditLog_WaitingStatusCountsNoReadyPods(t *testing.T) {
 	assert.Equal(t, "waiting for a ready pod", cr.Status.AuditLog.Message)
 	assert.EqualValues(t, 0, cr.Status.AuditLog.Ready)
 	assert.Len(t, cr.Status.AuditLog.Pods, 3)
+}
+
+func TestReconcileAuditLog_PodsThatWaitForCrashRecoveryAreNotAsked(t *testing.T) {
+	waiting := func(cr *api.PerconaXtraDBCluster) *fakeExec {
+		return &fakeExec{logs: []string{logPrefix + ":" + cr.Name + "-pxc-0:6f1b3a52-8c0d-11f0-9b53-0a58a9feac02:7:"}}
+	}
+
+	t.Run("audit enabled", func(t *testing.T) {
+		cr := auditCR()
+		cr.Status.PXC.Ready = 0
+		fa, wanted := enabledFakeAudit(t, cr)
+		cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Hour))
+		r := auditReconciler(t, fa, waiting(cr), append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+		assert.Equal(t, 0, fa.connects)
+		assert.Equal(t, api.AuditLogStateEnabling, cr.Status.AuditLog.State)
+		assert.Equal(t, "waiting for a ready pod", cr.Status.AuditLog.Message)
+	})
+
+	t.Run("audit switched off", func(t *testing.T) {
+		cr := auditCR()
+		cr.Status.PXC.Ready = 0
+		fa, wanted := enabledFakeAudit(t, cr)
+		cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
+		cr.Spec.PXC.AuditLog.Enabled = false
+		r := auditReconciler(t, fa, waiting(cr), append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+		assert.Equal(t, 0, fa.connects)
+		assert.Equal(t, api.AuditLogStateDisabling, cr.Status.AuditLog.State)
+		assert.Contains(t, cr.Status.AuditLog.Message, "waiting for all pods to be ready")
+	})
+
+	t.Run("audit not managed", func(t *testing.T) {
+		cr := auditCR()
+		cr.Status.PXC.Ready = 0
+		cr.Spec.PXC.AuditLog = nil
+		checked := metav1.NewTime(auditPodStart.Add(-time.Hour))
+		cr.Status.AuditLog = &api.AuditLogStatus{State: api.AuditLogStateDisabled, Size: 3, LastChecked: &checked}
+		fa := newFakeAuditCluster()
+		r := auditReconciler(t, fa, waiting(cr), append([]runtime.Object{cr}, auditPods(cr, 3)...)...)
+
+		require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+		assert.Equal(t, 0, fa.connects)
+		assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
+	})
+}
+
+func TestReconcileAuditLog_PodsThatServeWhileNoneCountsAsReadyAreAsked(t *testing.T) {
+	cr := auditCR()
+	cr.Status.PXC.Ready = 0
+	fa, wanted := enabledFakeAudit(t, cr)
+	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Minute))
+	cr.Spec.PXC.AuditLog.Enabled = false
+	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+	require.NoError(t, r.reconcileAuditLog(t.Context(), cr))
+	assert.Equal(t, api.AuditLogStateDisabled, cr.Status.AuditLog.State)
+	assert.Empty(t, fa.rules)
+}
+
+func TestReconcileAuditLog_PodsAreNotAskedWhenTheCrashRecoveryCheckFails(t *testing.T) {
+	cr := auditCR()
+	cr.Status.PXC.Ready = 0
+	fa, wanted := enabledFakeAudit(t, cr)
+	cr.Status.AuditLog = enabledStatus(cr, wanted, time.Now().Add(-time.Hour))
+	exec := &fakeExec{logs: []string{logPrefix + ":bad"}}
+	r := auditReconciler(t, fa, exec, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
+
+	require.ErrorContains(t, r.reconcileAuditLog(t.Context(), cr), "check crash recovery")
+	assert.Equal(t, 0, fa.connects)
+	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 }
 
 func TestReconcileAuditLog_ReplicaClusterIsNotWritten(t *testing.T) {

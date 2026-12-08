@@ -456,10 +456,11 @@ type PerconaXtraDBClusterStatus struct {
 type AuditLogState string
 
 const (
-	AuditLogStateDisabled AuditLogState = "disabled"
-	AuditLogStateEnabling AuditLogState = "enabling"
-	AuditLogStateEnabled  AuditLogState = "enabled"
-	AuditLogStateError    AuditLogState = "error"
+	AuditLogStateDisabled  AuditLogState = "disabled"
+	AuditLogStateEnabling  AuditLogState = "enabling"
+	AuditLogStateEnabled   AuditLogState = "enabled"
+	AuditLogStateDisabling AuditLogState = "disabling"
+	AuditLogStateError     AuditLogState = "error"
 )
 
 type AuditLogStatus struct {

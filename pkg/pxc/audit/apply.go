@@ -360,11 +360,19 @@ func createFilters(ctx context.Context, n Node, existing map[string]uint64, want
 			continue
 		}
 		if err := n.AuditSetFilter(ctx, r.Filter, r.Definition); err != nil {
-			return &DefinitionError{Entry: entryOf(r), Err: err}
+			if refused(err) {
+				return &DefinitionError{Entry: entryOf(r), Err: err}
+			}
+			return err
 		}
 		existing[r.Filter] = 0
 	}
 	return nil
+}
+
+func refused(err error) bool {
+	var r *queries.AuditRefusedError
+	return errors.As(err, &r)
 }
 
 func assign(ctx context.Context, n Node, current []queries.AuditRule, wanted []Rule) ([]string, error) {
@@ -380,10 +388,14 @@ func assign(ctx context.Context, n Node, current []queries.AuditRule, wanted []R
 			continue
 		}
 		if err := n.AuditSetUser(ctx, r.User, r.Filter); err != nil {
+			wrongRule := refused(err)
 			if rbErr := rollback(ctx, n, changed, have); rbErr != nil {
-				return nil, &RuleError{User: r.User, Err: errors.Errorf("%v; roll back: %v", err, rbErr)}
+				err = errors.Errorf("%v; roll back: %v", err, rbErr)
 			}
-			return nil, &RuleError{User: r.User, Err: err}
+			if wrongRule {
+				return nil, &RuleError{User: r.User, Err: err}
+			}
+			return nil, err
 		}
 		changed = append(changed, r.User)
 	}

@@ -395,12 +395,15 @@ func auditPodsStartedAfter(pods []audit.Pod, t *metav1.Time) bool {
 }
 
 func (r *ReconcilePerconaXtraDBCluster) removeAuditRules(ctx context.Context, cr *api.PerconaXtraDBCluster, ready []audit.Pod) ([]string, bool, error) {
+	needRemove := cr.Status.AuditLog != nil && cr.Status.AuditLog.RulesHash != ""
 	if len(ready) == 0 {
+		if needRemove {
+			setAuditDisabling(cr)
+		}
 		return nil, false, nil
 	}
 
 	cluster := r.newAuditClusterFunc(r.client, cr)
-	needRemove := cr.Status.AuditLog != nil && cr.Status.AuditLog.RulesHash != ""
 	if !needRemove || int32(len(ready)) >= cr.Spec.PXC.Size {
 		node, err := cluster.Connect(ctx, ready[0].Name)
 		if err != nil {
@@ -416,9 +419,7 @@ func (r *ReconcilePerconaXtraDBCluster) removeAuditRules(ctx context.Context, cr
 	var foreign []string
 	if needRemove {
 		if int32(len(ready)) < cr.Spec.PXC.Size {
-			if cr.Status.AuditLog != nil {
-				cr.Status.AuditLog.Message = "waiting for all pods to be ready to remove the operator's audit rules"
-			}
+			setAuditDisabling(cr)
 			return nil, false, nil
 		}
 		var err error
@@ -438,6 +439,14 @@ func (r *ReconcilePerconaXtraDBCluster) removeAuditRules(ctx context.Context, cr
 		}
 	}
 	return foreign, true, nil
+}
+
+func setAuditDisabling(cr *api.PerconaXtraDBCluster) {
+	if cr.Status.AuditLog == nil {
+		return
+	}
+	cr.Status.AuditLog.State = api.AuditLogStateDisabling
+	cr.Status.AuditLog.Message = "waiting for all pods to be ready to remove the operator's audit rules"
 }
 
 func (r *ReconcilePerconaXtraDBCluster) reportReplacedAuditRules(ctx context.Context, cr *api.PerconaXtraDBCluster, replaced []string) {
@@ -557,6 +566,17 @@ func (r *ReconcilePerconaXtraDBCluster) readyAuditPods(ctx context.Context, cr *
 		pods = append(pods, p)
 	}
 	sort.Slice(pods, func(i, j int) bool { return pods[i].Name < pods[j].Name })
+
+	if cr.Status.PXC.Ready > 0 || len(pods) == 0 {
+		return pods, nil
+	}
+	waiting, _, _, err := r.isPodWaitingForRecovery(ctx, cr.Namespace, pods[0].Name)
+	if err != nil {
+		return nil, errors.Wrap(err, "check crash recovery")
+	}
+	if waiting {
+		return nil, nil
+	}
 	return pods, nil
 }
 

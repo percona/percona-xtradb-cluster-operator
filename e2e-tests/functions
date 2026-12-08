@@ -1745,7 +1745,7 @@ run_recovery_check() {
 			| $sed -e "s#<destination>#${dest}#g"
 	)
 
-	if [[ $IMAGE_PXC =~ 5\.7 ]] && [[ ${backup} == "on-demand-backup-aws-s3" ]]; then
+	if [[ $IMAGE_PXC =~ 5\.7 && $MODIFIED_YAML == *--innodb-undo-directory=./undo* ]]; then
 		FINAL_YAML=$(
 			echo "$MODIFIED_YAML" \
 				| yq e '(.spec.containerOptions.args.xtrabackup[] | select(. == "--innodb-undo-directory=./undo")) = "--parallel=3"' -

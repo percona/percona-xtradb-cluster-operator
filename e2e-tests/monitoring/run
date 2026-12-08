@@ -298,8 +298,8 @@ kubectl_bin exec ${cluster}-proxysql-0 -c pmm-client -- pmm-admin status --json 
 	| jq -e '[.pmm_agent_status.agents[] | select(.agent_type | ascii_downcase | contains("proxysql")) | .status | ascii_downcase] | any(. == "running")'
 
 desc 'check proxysql metrics'
-get_metric_values_pmm3 proxysql_connection_pool_conn_used pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
-get_metric_values_pmm3 proxysql_connection_pool_status pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
+get_metric_values proxysql_connection_pool_conn_used pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
+get_metric_values proxysql_connection_pool_status pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
 
 desc 'check QAN data'
 get_qan20_values $cluster-pxc-0 $NEW_TOKEN
@@ -317,8 +317,8 @@ sleep 60
 kubectl_bin exec ${cluster}-proxysql-0 -c pmm-client -- pmm-admin status --json \
 	| jq -e '[.pmm_agent_status.agents[] | select(.agent_type | ascii_downcase | contains("proxysql")) | .status | ascii_downcase] | any(. == "running")'
 
-get_metric_values_pmm3 proxysql_connection_pool_conn_used pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
-get_metric_values_pmm3 proxysql_connection_pool_status pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
+get_metric_values proxysql_connection_pool_conn_used pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
+get_metric_values proxysql_connection_pool_status pxc-prefix-$namespace-$cluster-proxysql-0 $NEW_TOKEN
 
 nodeList=($(get_node_id_from_pmm))
 nodeList_from_pmm=($(does_node_id_exists "${nodeList[@]}"))

@@ -99,6 +99,10 @@ spec:
               value: --dsn $(MONITOR_USER):$(MONITOR_PASSWORD)@tcp(localhost:6032)/
             - name: DB_PORT
               value: "6032"
+          envFrom:
+            - secretRef:
+                name: no-limits-env-vars-proxysql
+                optional: true
           imagePullPolicy: IfNotPresent
           lifecycle:
             preStop:

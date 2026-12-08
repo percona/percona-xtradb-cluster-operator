@@ -102,8 +102,8 @@ func GetLatestIncrementalBackupInChain(
 	return succeeded[len(succeeded)-1].DeepCopy(), nil
 }
 
-// HasFailedChainMember reports whether any member of the chain that the given
-// backup belongs to finished unsuccessfully.
+// HasFailedChainMember reports whether any member of the chain (other than itself)
+// that the given backup belongs to finished unsuccessfully.
 func HasFailedChainMember(
 	ctx context.Context,
 	cl client.Client,
@@ -115,6 +115,10 @@ func HasFailedChainMember(
 	}
 
 	for i := range members {
+		if members[i].GetName() == backup.GetName() {
+			continue
+		}
+
 		if members[i].Status.State == api.BackupFailed {
 			return true, nil
 		}

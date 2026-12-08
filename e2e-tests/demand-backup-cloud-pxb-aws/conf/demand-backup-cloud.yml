@@ -81,6 +81,7 @@ spec:
         containerOptions:
           args:
             xtrabackup:
+            - '--defaults-file=/tmp/backup-options.cnf'
             - '--parallel=4'
             xbstream:
             - '--parallel=3'

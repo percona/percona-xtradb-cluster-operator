@@ -83,10 +83,10 @@ fi
 # This fixes the issue where --defaults-file must be the first argument for xtrabackup and innobackupex
 DEFAULTS_FILE=""
 REMAINING_XB_ARGS=""
-if [[ "$XB_EXTRA_ARGS" =~ --defaults-file=([^[:space:]]+) ]]; then
+if [[ $XB_EXTRA_ARGS =~ --defaults-file=([^[:space:]]+) ]]; then
 	defaults_file_path="${BASH_REMATCH[1]}"
 	# If the path is relative (doesn't start with /), prepend $tmp directory
-	if [[ "$defaults_file_path" != /* ]]; then
+	if [[ $defaults_file_path != /* ]]; then
 		# Remove leading ./ if present
 		defaults_file_path="${defaults_file_path#./}"
 		defaults_file_path="$tmp/$defaults_file_path"
@@ -100,13 +100,22 @@ fi
 if ! check_for_version "$XTRABACKUP_VERSION" '8.0.0' \
 	&& ! check_for_version "$XTRABACKUP_VERSION" '8.4.0'; then
 	# shellcheck disable=SC2086
-	innobackupex $DEFAULTS_FILE ${XB_USE_MEMORY+--use-memory=$XB_USE_MEMORY} --parallel="$(grep -c processor /proc/cpuinfo)" $REMAINING_XB_ARGS --decompress "$tmp"
+	innobackupex ${XB_USE_MEMORY+--use-memory=$XB_USE_MEMORY} --parallel="$(grep -c processor /proc/cpuinfo)" $REMAINING_XB_ARGS --decompress "$tmp"
 	XB_EXTRA_ARGS="$XB_EXTRA_ARGS --binlog-info=ON"
+fi
+
+if [[ -n $DEFAULTS_FILE ]]; then
+	# --print-defaults can report a broken !include on stderr and still exit 0.
+	if ! preflight=$(xtrabackup "$DEFAULTS_FILE" --print-defaults 2>&1 >/dev/null) \
+		|| [[ $preflight == *'[ERROR]'* ]]; then
+		echo "ERROR: preflight defaults file ${DEFAULTS_FILE#--defaults-file=}: $preflight" >&2
+		exit 1
+	fi
 fi
 
 echo "+ xtrabackup $DEFAULTS_FILE ${XB_USE_MEMORY+--use-memory=$XB_USE_MEMORY} \
 	--prepare $REMAINING_XB_ARGS --xtrabackup-plugin-dir=/usr/lib64/xtrabackup/plugin \
-	--target-dir=$tmp ${PXB_VAULT_PREPARE_ARG}"
+	--target-dir=$tmp ${PXB_VAULT_PREPARE_ARGS}"
 
 # shellcheck disable=SC2086
 xtrabackup $DEFAULTS_FILE ${XB_USE_MEMORY+--use-memory=$XB_USE_MEMORY} \

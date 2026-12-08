@@ -7,6 +7,7 @@ import (
 
 	goversion "github.com/hashicorp/go-version"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewXtrabackupCmd(t *testing.T) {
@@ -48,9 +49,10 @@ func TestNewXtrabackupCmd(t *testing.T) {
 
 	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("test case %d", i), func(t *testing.T) {
-			cmd := tc.backupConfig.NewXtrabackupCmd(
-				context.Background(),
-				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false)
+			cmd, err := tc.backupConfig.NewXtrabackupCmd(
+				t.Context(),
+				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false, "")
+			require.NoError(t, err)
 			assert.Equal(t, tc.expectedArgs, cmd.Args)
 		})
 	}

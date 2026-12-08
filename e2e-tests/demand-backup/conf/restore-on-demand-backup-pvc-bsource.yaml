@@ -7,6 +7,10 @@ spec:
   backupSource:
     destination: <destination>
     storageName: pvc
+  containerOptions:
+    args:
+      xtrabackup:
+      - "--defaults-file=./backup-my.cnf"
   resources:
     requests:
       memory: 0.5G

@@ -1,18 +1,27 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 
 	goversion "github.com/hashicorp/go-version"
+	"github.com/pkg/errors"
 )
 
 const (
 	xtrabackupCmd = "xtrabackup"
 	xbcloudCmd    = "xbcloud"
+
+	defaultsFilePrefix      = "--defaults-file="
+	defaultsExtraFilePrefix = "--defaults-extra-file="
+
+	mergedDefaultsFile = "/tmp/xtrabackup-defaults.cnf"
 )
 
 type XBCloudAction string
@@ -28,10 +37,88 @@ func (cfg *BackupConfig) NewXtrabackupCmd(
 	user,
 	password string,
 	mysqlVersion *goversion.Version,
-	withTablespaceEncryption bool) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, xtrabackupCmd, cfg.xtrabackupArgs(user, password, mysqlVersion, withTablespaceEncryption)...)
-	cmd.Env = cfg.envs()
-	return cmd
+	withTablespaceEncryption bool,
+	configDir string,
+) (*exec.Cmd, error) {
+	args, userFile := withoutDefaultsFile(cfg.xtrabackupArgs(user, password, mysqlVersion, withTablespaceEncryption))
+	env := cfg.envs()
+	defaultsArg, err := mergeDefaultsFiles(ctx, env, configDir, userFile)
+	if err != nil {
+		return nil, err
+	}
+	if defaultsArg != "" {
+		// xtrabackup accepts a --defaults-file= or --defaults-extra-file= only as the first argument
+		args = append([]string{defaultsArg}, args...)
+	}
+	cmd := exec.CommandContext(ctx, xtrabackupCmd, args...)
+	cmd.Env = env
+	return cmd, nil
+}
+
+func withoutDefaultsFile(args []string) ([]string, string) {
+	var rest []string
+	var path string
+	for _, arg := range args {
+		if p, ok := strings.CutPrefix(arg, defaultsFilePrefix); ok {
+			if path == "" {
+				path = p
+			}
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	return rest, path
+}
+
+// mergeDefaultsFiles merges the cluster configuration files and the file provided in --defaults-file.
+func mergeDefaultsFiles(ctx context.Context, env []string, configDir, userFile string) (string, error) {
+	var paths []string
+	if configDir != "" {
+		configFiles, err := filepath.Glob(filepath.Join(configDir, "*.cnf"))
+		if err != nil {
+			return "", errors.Wrap(err, "list cluster configuration files")
+		}
+		paths = configFiles
+	}
+	flag := defaultsExtraFilePrefix
+	if userFile != "" {
+		path, err := filepath.Abs(userFile)
+		if err != nil {
+			return "", errors.Wrap(err, "resolve defaults file path")
+		}
+		paths = append(paths, path)
+		flag = defaultsFilePrefix
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+
+	var merged strings.Builder
+	for _, path := range paths {
+		if userFile != "" {
+			if err := preflightDefaultsFile(ctx, env, path); err != nil {
+				return "", err
+			}
+		}
+		fmt.Fprintf(&merged, "!include %s\n", path)
+	}
+	if err := os.WriteFile(mergedDefaultsFile, []byte(merged.String()), 0o600); err != nil {
+		return "", errors.Wrap(err, "write merged defaults file")
+	}
+	return flag + mergedDefaultsFile, nil
+}
+
+func preflightDefaultsFile(ctx context.Context, env []string, path string) error {
+	cmd := exec.CommandContext(ctx, xtrabackupCmd, defaultsFilePrefix+path, "--print-defaults")
+	cmd.Env = env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	output := strings.TrimSpace(stderr.String())
+	if err == nil && strings.Contains(output, "[ERROR]") {
+		err = errors.New("reported an error")
+	}
+	return errors.Wrapf(err, "preflight defaults file %q: %s", path, output)
 }
 
 // NewXbcloudCmd creates a new xbcloud command

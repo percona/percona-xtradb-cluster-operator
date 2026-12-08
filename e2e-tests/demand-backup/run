@@ -70,10 +70,55 @@ main() {
 
 	run_backup "$cluster" "on-demand-backup-pvc-bsource"
 	run_recovery_check "$cluster" "on-demand-backup-pvc-bsource"
+	check_optins_in_restore_pod on-demand-backup-pvc-bsource "$cluster"
 	compare_kubectl job/restore-job-on-demand-backup-pvc-bsource-demand-backup
+
+	desc "Reject unsupported option-file arguments before the restore starts"
+	check_restore_options_rejected "$cluster" defaults-file-empty-path \
+		"--defaults-file=" "--defaults-file must use --defaults-file=<path> syntax"
+	check_restore_options_rejected "$cluster" defaults-extra-file \
+		"--defaults-extra-file=backup-my.cnf" "--defaults-extra-file is not supported"
+
+	# The restore job wipes the datadir before the preflight check, so this runs last.
+	desc "Reject a missing option file before PVC restore prepare"
+	yq '
+		.metadata.name = "missing-restore-defaults" |
+		del(.spec.backupSource) |
+		.spec.backupName = "on-demand-backup-pvc-bsource" |
+		.spec.containerOptions.args.xtrabackup = ["--defaults-file=missing.cnf"]
+	' "$test_dir/conf/restore-on-demand-backup-pvc-bsource.yaml" | kubectl_bin apply -f -
+	wait_backup_restore missing-restore-defaults Failed
+	kubectl_bin logs "job/restore-job-missing-restore-defaults-${cluster}" \
+		| grep -F "ERROR: preflight defaults file" | grep -F missing.cnf
 
 	destroy $namespace
 	desc "test passed"
+}
+
+check_restore_options_rejected() {
+	local cluster=$1 restore=$2 arg=$3 message=$4
+	RESTORE=$restore ARG=$arg yq '
+		.metadata.name = strenv(RESTORE) |
+		del(.spec.backupSource) |
+		.spec.backupName = "on-demand-backup-pvc-bsource" |
+		.spec.containerOptions.args.xtrabackup = [strenv(ARG)]
+	' "$test_dir/conf/restore-on-demand-backup-pvc-bsource.yaml" | kubectl_bin apply -f -
+	wait_backup_restore "$restore" Failed
+
+	local comments
+	comments=$(kubectl_bin get pxc-restore "$restore" -o jsonpath='{.status.comments}')
+	if [[ $comments != *"$message"* ]]; then
+		echo "pxc-restore/$restore failed with unexpected comments: $comments"
+		exit 1
+	fi
+	if kubectl_bin get job "restore-job-${restore}-${cluster}" >/dev/null 2>&1; then
+		echo "restore job was created for rejected pxc-restore/$restore"
+		exit 1
+	fi
+	if [[ $(kubectl_bin get pxc "$cluster" -o jsonpath='{.spec.pause}') == "true" ]]; then
+		echo "cluster $cluster was paused by rejected pxc-restore/$restore"
+		exit 1
+	fi
 }
 
 main

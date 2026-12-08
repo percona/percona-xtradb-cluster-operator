@@ -27,25 +27,42 @@ main() {
 	cluster="demand-backup-cloud"
 	spinup_pxc "$cluster" "$test_dir/conf/$cluster.yml"
 
+	for pod in "$cluster"-pxc-{0,1,2}; do
+		kubectl_bin exec "$pod" -c xtrabackup -- bash -c '
+			printf "[xtrabackup]\nparallel=3\n" > /tmp/backup-options.cnf
+			# Option files for the preflight failure checks.
+			rm -f /tmp/defaults-missing.cnf
+			printf "!include /tmp/defaults-missing.cnf\n" > /tmp/defaults-include-missing.cnf
+		'
+	done
+
 	backup_name_aws="on-demand-backup-aws-s3"
 
 	desc "Run backup ${backup_name_aws} for $cluster cluster"
 	run_backup_with_delete "${backup_name_aws}"
-	check_backup_container_options "${backup_name_aws}" "$cluster"
+	check_backup_container_options "${backup_name_aws}"
+
+	desc "Check that XtraBackup reads the cluster configuration and the user option file"
+	check_sidecar_option_files "${backup_name_aws}"
 
 	desc "Run recovery from s3 for $cluster cluster"
 	run_recovery_check "$cluster" "${backup_name_aws}"
 
 	desc "Check correct order for custom options"
+	check_optins_in_restore_pod "${backup_name_aws}" "$cluster"
+
+	local restore_options
+	restore_options=$(get_container_options "$backup_name_aws" "$cluster" \
+		| jq -c '.args.xtrabackup |= map(select(. != "--defaults-file=/tmp/backup-options.cnf"))')
 
 	desc "Run recovery from s3 source with default options"
-	run_recovery_from_source
+	run_recovery_from_source 's3' "${backup_name_aws}" '' '' "$restore_options"
 
 	desc 'Run recovery from s3 source without s3:// prefix in destination'
-	run_recovery_from_source 's3' "${backup_name_aws}" '' 'remove_prefix_from_destination'
+	run_recovery_from_source 's3' "${backup_name_aws}" '' 'remove_prefix_from_destination' "$restore_options"
 
 	desc 'Run recovery from s3 source without bucket option'
-	run_recovery_from_source 's3' "${backup_name_aws}" 'remove_bucket_name'
+	run_recovery_from_source 's3' "${backup_name_aws}" 'remove_bucket_name' '' "$restore_options"
 
 	backup_dest_aws=$(kubectl_bin get pxc-backup "$backup_name_aws" -o jsonpath='{.status.destination}' | sed -e 's/.json$//' | cut -c 6-)
 
@@ -58,6 +75,19 @@ main() {
 	setup_aws_credentials
 	check_backup_existence_aws "$backup_dest_aws" "$dest_file"
 
+	desc "Reject missing option files during sidecar backup preflight"
+	check_sidecar_backup_preflight_failure missing-defaults-file /tmp/defaults-missing.cnf
+	check_sidecar_backup_preflight_failure include-missing-defaults-file /tmp/defaults-include-missing.cnf /tmp/defaults-missing.cnf
+
+	desc "Reject a malformed option file before cloud restore prepare"
+	yq '
+		.metadata.name = "malformed-restore-defaults" |
+		.spec.containerOptions.args.xtrabackup = ["--defaults-file=/etc/hosts"]
+	' "$test_dir/conf/restore-${backup_name_aws}.yaml" | kubectl_bin apply -f -
+	wait_backup_restore malformed-restore-defaults Failed
+	kubectl_bin logs "job/restore-job-malformed-restore-defaults-${cluster}" \
+		| grep -F "ERROR: preflight defaults file" | grep -F /etc/hosts
+
 	kubectl_bin delete pxc-backup --all
 
 	desc "Check backup deletion"
@@ -66,4 +96,41 @@ main() {
 	destroy $namespace
 	desc "test passed"
 }
+
+check_sidecar_option_files() {
+	local pxc_pod recognized
+	pxc_pod=$(kubectl_bin get job "xb-$1" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="HOST")].value}')
+	pxc_pod=${pxc_pod%%.*}
+	recognized=$(kubectl_bin logs "$pxc_pod" -c xtrabackup | grep -E 'recognized (server|client) arguments:')
+	if ! grep -qE -- '--compress(=| )lz4' <<<"$recognized"; then
+		echo "XtraBackup in $pxc_pod did not read the cluster configuration"
+		exit 1
+	fi
+	if ! grep -qE -- '--parallel(=| )3' <<<"$recognized"; then
+		echo "XtraBackup in $pxc_pod did not read /tmp/backup-options.cnf"
+		exit 1
+	fi
+}
+
+check_sidecar_backup_preflight_failure() {
+	local name=$1 path=$2 included=${3:-}
+	NAME=$name ARG="--defaults-file=$path" yq '
+		.metadata.name = strenv(NAME) |
+		del(.metadata.finalizers) |
+		.spec.containerOptions.args.xtrabackup = [strenv(ARG)]
+	' "$test_dir/conf/${backup_name_aws}.yml" | kubectl_bin apply -f -
+	wait_backup "$name" Failed
+
+	local logs
+	logs=$(kubectl_bin logs "job/xb-$name")
+	if ! grep -qF "preflight defaults file \"$path\"" <<<"$logs"; then
+		echo "Backup $name did not report a preflight failure for $path"
+		exit 1
+	fi
+	if [[ -n $included ]] && ! { grep -qF '[ERROR]' <<<"$logs" && grep -qF "$included" <<<"$logs"; }; then
+		echo "Backup $name did not report the error in included file $included"
+		exit 1
+	fi
+}
+
 main

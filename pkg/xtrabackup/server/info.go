@@ -22,14 +22,19 @@ import (
 const (
 	xbstreamCmd     = "xbstream"
 	checkpointsFile = "xtrabackup_checkpoints"
+	// backupMyCnfFile holds the configuration of the server the backup was
+	// taken from, including its server_uuid.
+	backupMyCnfFile = "backup-my.cnf"
 )
 
 // compressExtensions lists the file extensions produced by the compression
 // algorithms xtrabackup supports.
 var compressExtensions = []string{".zst", ".lz4"}
 
-// GetBackupInfo reads the xtrabackup_checkpoints file of an already uploaded
-// backup and returns its LSN values.
+// GetBackupInfo reads the bookkeeping files of an already uploaded backup and
+// returns its LSN values, the server_uuid it was taken from, and the
+// server_uuid of this node. It does not judge whether the two match: the caller
+// decides what to do about that.
 func (s *appServer) GetBackupInfo(ctx context.Context, req *api.GetBackupInfoRequest) (*api.BackupInfo, error) {
 	log := s.log.WithName("xtrabackup-server").WithName("GetBackupInfo")
 
@@ -40,31 +45,77 @@ func (s *appServer) GetBackupInfo(ctx context.Context, req *api.GetBackupInfoReq
 
 	log = log.WithValues("namespace", s.namespace, "destination", cfg.Destination, "storage", cfg.Type)
 
-	// With compression or encryption enabled the object is stored under a
-	// suffixed name, so every variant has to be probed.
-	candidates := infoFileCandidates(checkpointsFile)
+	checkpoints, err := s.fetchFirstCandidate(ctx, log, cfg, checkpointsFile)
+	if err != nil {
+		return nil, err
+	}
+
+	info, err := parseBackupInfo(bytes.NewReader(checkpoints))
+	if err != nil {
+		return nil, errors.Wrapf(err, "parse %s from %s", checkpointsFile, cfg.Destination)
+	}
+
+	myCnf, err := s.fetchFirstCandidate(ctx, log, cfg, backupMyCnfFile)
+	if err != nil {
+		return nil, err
+	}
+
+	info.BackupServerUuid, err = parseServerUUID(bytes.NewReader(myCnf))
+	if err != nil {
+		return nil, errors.Wrapf(err, "parse %s from %s", backupMyCnfFile, cfg.Destination)
+	}
+
+	password, err := getUserPassword()
+	if err != nil {
+		return nil, errors.Wrap(err, "get backup user password")
+	}
+
+	// A node whose mysqld cannot be reached could not take a backup either, so
+	// this is reported as transient rather than as an answer about the backup.
+	info.NodeServerUuid, err = readServerUUID(ctx, password)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "read this node's server_uuid: %v", err)
+	}
+
+	log.Info("Read backup info",
+		"toLSN", info.ToLsn,
+		"backupServerUUID", info.BackupServerUuid,
+		"nodeServerUUID", info.NodeServerUuid)
+
+	return info, nil
+}
+
+// fetchFirstCandidate returns the contents of base as stored in the backup.
+// Compression and encryption each add a suffix to the stored name, so every
+// variant is probed and the first that comes back wins.
+func (s *appServer) fetchFirstCandidate(
+	ctx context.Context,
+	log logr.Logger,
+	cfg *api.BackupConfig,
+	base string,
+) ([]byte, error) {
+	candidates := infoFileCandidates(base)
 	probeErrs := make([]error, 0, len(candidates))
 	for _, candidate := range candidates {
-		info, err := s.fetchBackupInfoFile(ctx, log, cfg, candidate)
+		data, err := s.fetchBackupFile(ctx, log, cfg, candidate)
 		if err != nil {
-			log.V(1).Info("Failed to read backup info candidate", "file", candidate, "error", err.Error())
+			log.V(1).Info("Failed to read backup file candidate", "file", candidate, "error", err.Error())
 			probeErrs = append(probeErrs, errors.Wrapf(err, "file %s", candidate))
 			continue
 		}
 
-		log.Info("Read backup info", "file", candidate, "toLSN", info.ToLsn)
-		return info, nil
+		return data, nil
 	}
 
-	return nil, errors.Wrapf(stderrors.Join(probeErrs...), "read %s from %s", checkpointsFile, cfg.Destination)
+	return nil, errors.Wrapf(stderrors.Join(probeErrs...), "read %s from %s", base, cfg.Destination)
 }
 
-func (s *appServer) fetchBackupInfoFile(
+func (s *appServer) fetchBackupFile(
 	ctx context.Context,
 	log logr.Logger,
 	cfg *api.BackupConfig,
 	file string,
-) (*api.BackupInfo, error) {
+) ([]byte, error) {
 	tmpDir, err := os.MkdirTemp("", "xb-info-*")
 	if err != nil {
 		return nil, errors.Wrap(err, "create temp dir")
@@ -95,17 +146,12 @@ func (s *appServer) fetchBackupInfoFile(
 		return nil, err
 	}
 
-	f, err := os.Open(filepath.Join(tmpDir, extractedFileName(file)))
+	data, err := os.ReadFile(filepath.Join(tmpDir, extractedFileName(file)))
 	if err != nil {
-		return nil, errors.Wrap(err, "open extracted file")
+		return nil, errors.Wrap(err, "read extracted file")
 	}
-	defer f.Close() //nolint:errcheck
 
-	info, err := parseBackupInfo(f)
-	if err != nil {
-		return nil, errors.Wrapf(err, "parse %s", file)
-	}
-	return info, nil
+	return data, nil
 }
 
 func infoFileCandidates(base string) []string {
@@ -237,4 +283,40 @@ func parseBackupInfo(r io.Reader) (*api.BackupInfo, error) {
 	}
 
 	return info, nil
+}
+
+// parseServerUUID pulls server_uuid out of backup-my.cnf, which is my.cnf
+// shaped: section headers, comments, and key = value lines. MySQL accepts
+// either spelling of the key and lets a later line win, so this does too.
+func parseServerUUID(r io.Reader) (string, error) {
+	uuid := ""
+
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "[") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if key := strings.TrimSpace(key); key != "server_uuid" && key != "server-uuid" {
+			continue
+		}
+
+		uuid = strings.Trim(strings.TrimSpace(value), `"'`)
+	}
+	if err := scanner.Err(); err != nil {
+		return "", errors.Wrapf(err, "scan %s", backupMyCnfFile)
+	}
+
+	// Refused rather than returned empty: an empty uuid would compare equal to
+	// another empty one and quietly pass the check it exists for.
+	if uuid == "" {
+		return "", errors.Errorf("server_uuid is missing from %s", backupMyCnfFile)
+	}
+
+	return uuid, nil
 }

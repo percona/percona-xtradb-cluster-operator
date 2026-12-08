@@ -200,7 +200,12 @@ func incrementalBackup(name string, state api.PXCBackupState, completedAt int, o
 // GetBackupInfo answers with; err is what it fails with instead.
 type stubSidecar struct {
 	toLSN string
-	err   error
+	// backupUUID and nodeUUID are the server_uuid of the node the backup was
+	// taken from and that of the node answering. The sidecar only reports them;
+	// the operator decides what a mismatch means.
+	backupUUID string
+	nodeUUID   string
+	err        error
 	// seen records the destinations it was asked about.
 	seen []string
 }
@@ -210,7 +215,11 @@ func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfo
 	if s.err != nil {
 		return nil, s.err
 	}
-	return &xbscapi.BackupInfo{ToLsn: s.toLSN}, nil
+	return &xbscapi.BackupInfo{
+		ToLsn:            s.toLSN,
+		BackupServerUuid: s.backupUUID,
+		NodeServerUuid:   s.nodeUUID,
+	}, nil
 }
 
 func stubSidecarFunc(stub *stubSidecar) xtrabackup.NewClientFunc {
@@ -878,7 +887,13 @@ func TestBackupDestinationIsComputedOnce(t *testing.T) {
 // predecessor selection
 // ---------------------------------------------------------------------------
 
-const defaultStubLSN = "27660845"
+const (
+	defaultStubLSN = "27660845"
+	// defaultStubUUID is the server_uuid both sides report when nothing has
+	// been rebuilt, so the usual case compares two real values rather than
+	// passing on two empty ones.
+	defaultStubUUID = "3f7a1c2e-9b4d-11ef-8a1b-0242ac110002"
+)
 
 func TestIncrementalStartLSN(t *testing.T) {
 	incrDest := func(hour int) string {
@@ -979,9 +994,8 @@ func TestIncrementalStartLSN(t *testing.T) {
 			},
 			expected: "prefix/" + incrBaseLeaf,
 		},
-		// The sidecar's own refusals - a predecessor from another node, a
-		// missing file - arrive as Unknown and are real answers: the backup
-		// fails on them.
+		// The sidecar's own refusals - a missing or unreadable file - arrive as
+		// Unknown and are real answers: the backup fails on them.
 		"a refusal from the sidecar fails the backup": {
 			cr: incrBackup("incr-1",
 				withBackupType(api.BackupTypeIncremental),
@@ -989,8 +1003,8 @@ func TestIncrementalStartLSN(t *testing.T) {
 				withDestination(incrDest(1)),
 				withState(api.BackupStarting),
 			),
-			sidecar:     &stubSidecar{err: status.Error(codes.Unknown, "was taken from server_uuid aaa but this node is bbb")},
-			expectedErr: "was taken from server_uuid",
+			sidecar:     &stubSidecar{err: status.Error(codes.Unknown, "read backup-my.cnf: no such object")},
+			expectedErr: "read backup-my.cnf",
 		},
 		// Not reaching the sidecar says nothing about the chain, and failing
 		// here would close it. The starting deadline still bounds the retries.
@@ -1015,6 +1029,36 @@ func TestIncrementalStartLSN(t *testing.T) {
 			sidecar:         &stubSidecar{err: status.Error(codes.DeadlineExceeded, "context deadline exceeded")},
 			expectTransient: true,
 			expectedErr:     "could not be reached",
+		},
+		// The node was rebuilt by an SST since the predecessor was taken, so its
+		// LSNs describe data this node no longer holds. Extending the chain
+		// would produce a delta that cannot be prepared.
+		"a predecessor taken before an SST fails the backup": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar: &stubSidecar{
+				toLSN:      defaultStubLSN,
+				backupUUID: defaultStubUUID,
+				nodeUUID:   "9c2b4d6f-1a3e-11f0-b7c5-0242ac110003",
+			},
+			expectedErr: "has been replaced since",
+		},
+		// A sidecar from an older release reports neither uuid. The check then
+		// compares two empty values and passes, leaving such a cluster as it
+		// behaved before the check existed.
+		"a sidecar that reports no server_uuids is not second-guessed": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar:  &stubSidecar{toLSN: defaultStubLSN},
+			expected: "prefix/" + incrBaseLeaf,
 		},
 		// An answer, but not a usable one: better to say so than hand
 		// xtrabackup an empty --incremental-lsn.
@@ -1056,7 +1100,11 @@ func TestIncrementalStartLSN(t *testing.T) {
 
 			sidecar := tt.sidecar
 			if sidecar == nil {
-				sidecar = &stubSidecar{toLSN: defaultStubLSN}
+				sidecar = &stubSidecar{
+					toLSN:      defaultStubLSN,
+					backupUUID: defaultStubUUID,
+					nodeUUID:   defaultStubUUID,
+				}
 			}
 			r.newXtrabackupClientFunc = stubSidecarFunc(sidecar)
 

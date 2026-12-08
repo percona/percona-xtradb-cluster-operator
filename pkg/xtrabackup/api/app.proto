@@ -45,6 +45,13 @@ message BackupInfo {
     string to_lsn = 2;
     string last_lsn = 3;
     string flushed_lsn = 4;
+    // server_uuid recorded in the backup's backup-my.cnf: the node the backup
+    // was taken from.
+    string backup_server_uuid = 5;
+    // server_uuid of the node answering this call. The caller compares the two
+    // to tell whether that node's datadir has been replaced by an SST since the
+    // backup was taken, which would make its LSNs meaningless here.
+    string node_server_uuid = 6;
 }
 
 enum BackupStorageType {

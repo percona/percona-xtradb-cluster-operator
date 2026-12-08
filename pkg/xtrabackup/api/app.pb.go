@@ -415,13 +415,20 @@ func (x *GetBackupInfoRequest) GetBackupConfig() *BackupConfig {
 }
 
 type BackupInfo struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FromLsn       string                 `protobuf:"bytes,1,opt,name=from_lsn,json=fromLsn,proto3" json:"from_lsn,omitempty"`
-	ToLsn         string                 `protobuf:"bytes,2,opt,name=to_lsn,json=toLsn,proto3" json:"to_lsn,omitempty"`
-	LastLsn       string                 `protobuf:"bytes,3,opt,name=last_lsn,json=lastLsn,proto3" json:"last_lsn,omitempty"`
-	FlushedLsn    string                 `protobuf:"bytes,4,opt,name=flushed_lsn,json=flushedLsn,proto3" json:"flushed_lsn,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	FromLsn    string                 `protobuf:"bytes,1,opt,name=from_lsn,json=fromLsn,proto3" json:"from_lsn,omitempty"`
+	ToLsn      string                 `protobuf:"bytes,2,opt,name=to_lsn,json=toLsn,proto3" json:"to_lsn,omitempty"`
+	LastLsn    string                 `protobuf:"bytes,3,opt,name=last_lsn,json=lastLsn,proto3" json:"last_lsn,omitempty"`
+	FlushedLsn string                 `protobuf:"bytes,4,opt,name=flushed_lsn,json=flushedLsn,proto3" json:"flushed_lsn,omitempty"`
+	// server_uuid recorded in the backup's backup-my.cnf: the node the backup
+	// was taken from.
+	BackupServerUuid string `protobuf:"bytes,5,opt,name=backup_server_uuid,json=backupServerUuid,proto3" json:"backup_server_uuid,omitempty"`
+	// server_uuid of the node answering this call. The caller compares the two
+	// to tell whether that node's datadir has been replaced by an SST since the
+	// backup was taken, which would make its LSNs meaningless here.
+	NodeServerUuid string `protobuf:"bytes,6,opt,name=node_server_uuid,json=nodeServerUuid,proto3" json:"node_server_uuid,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *BackupInfo) Reset() {
@@ -478,6 +485,20 @@ func (x *BackupInfo) GetLastLsn() string {
 func (x *BackupInfo) GetFlushedLsn() string {
 	if x != nil {
 		return x.FlushedLsn
+	}
+	return ""
+}
+
+func (x *BackupInfo) GetBackupServerUuid() string {
+	if x != nil {
+		return x.BackupServerUuid
+	}
+	return ""
+}
+
+func (x *BackupInfo) GetNodeServerUuid() string {
+	if x != nil {
+		return x.NodeServerUuid
 	}
 	return ""
 }
@@ -1029,14 +1050,16 @@ const file_app_proto_rawDesc = "" +
 	"\rbackup_config\x18\x02 \x01(\v2\x11.api.BackupConfigR\fbackupConfig\"\x16\n" +
 	"\x14DeleteBackupResponse\"N\n" +
 	"\x14GetBackupInfoRequest\x126\n" +
-	"\rbackup_config\x18\x01 \x01(\v2\x11.api.BackupConfigR\fbackupConfig\"z\n" +
+	"\rbackup_config\x18\x01 \x01(\v2\x11.api.BackupConfigR\fbackupConfig\"\xd2\x01\n" +
 	"\n" +
 	"BackupInfo\x12\x19\n" +
 	"\bfrom_lsn\x18\x01 \x01(\tR\afromLsn\x12\x15\n" +
 	"\x06to_lsn\x18\x02 \x01(\tR\x05toLsn\x12\x19\n" +
 	"\blast_lsn\x18\x03 \x01(\tR\alastLsn\x12\x1f\n" +
 	"\vflushed_lsn\x18\x04 \x01(\tR\n" +
-	"flushedLsn\"\xf9\x02\n" +
+	"flushedLsn\x12,\n" +
+	"\x12backup_server_uuid\x18\x05 \x01(\tR\x10backupServerUuid\x12(\n" +
+	"\x10node_server_uuid\x18\x06 \x01(\tR\x0enodeServerUuid\"\xf9\x02\n" +
 	"\fBackupConfig\x12 \n" +
 	"\vdestination\x18\x01 \x01(\tR\vdestination\x12*\n" +
 	"\x04type\x18\x02 \x01(\x0e2\x16.api.BackupStorageTypeR\x04type\x12\x1d\n" +

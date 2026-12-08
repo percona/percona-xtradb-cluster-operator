@@ -655,6 +655,25 @@ func (r *ReconcilePerconaXtraDBClusterBackup) incrementalStartLSN(
 		return "", errors.Wrap(err, "get backup info for predecessor")
 	}
 
+	if info.GetToLsn() == "" {
+		return "", errors.Errorf("backup %s reported an empty to_lsn", predecessor)
+	}
+
+	// An SST or restore can change the LSN history, so make sure that the
+	// server_uuid is the same as when the backup was taken.
+	if info.GetBackupServerUuid() != info.GetNodeServerUuid() {
+		return "", errors.Errorf(
+			"backup %s was taken from server_uuid %s but %s now reports %s, so that node's data has been replaced since: take a full backup to start a new chain",
+			predecessor, info.GetBackupServerUuid(), cr.Status.SourcePod, info.GetNodeServerUuid())
+	}
+
+	logf.FromContext(ctx).Info("Incremental backup starts from the end of its predecessor",
+		"namespace", cr.GetNamespace(),
+		"name", cr.GetName(),
+		"predecessor", predecessor,
+		"fromLSN", info.GetToLsn(),
+		"sourcePod", cr.Status.SourcePod)
+
 	return info.GetToLsn(), nil
 }
 

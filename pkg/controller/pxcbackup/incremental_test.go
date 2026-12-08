@@ -139,12 +139,6 @@ func withSpecSourcePod(pod string) backupOption {
 	return func(bcp *api.PerconaXtraDBClusterBackup) { bcp.Spec.SourcePod = pod }
 }
 
-func withExplicitBase(name string) backupOption {
-	return func(bcp *api.PerconaXtraDBClusterBackup) {
-		bcp.Spec.IncrementalBaseBackupName = ptr.To(name)
-	}
-}
-
 func incrBackup(name string, opts ...backupOption) *api.PerconaXtraDBClusterBackup {
 	bcp := &api.PerconaXtraDBClusterBackup{
 		ObjectMeta: metav1.ObjectMeta{

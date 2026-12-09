@@ -13,6 +13,10 @@ updates:
       prefix: "CLOUD-727"
     labels:
       - "dependencies"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
   - package-ecosystem: docker
     commit-message:
       prefix: "CLOUD-727"

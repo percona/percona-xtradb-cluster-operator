@@ -1,6 +1,7 @@
 package pxcrestore
 
 import (
+	"path"
 	"testing"
 	"time"
 
@@ -108,6 +109,39 @@ func TestValidatePITRTarget(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestBackupListPathAzurePrefix(t *testing.T) {
+	tests := map[string]struct {
+		azure    api.BackupStorageAzureSpec
+		expected string
+	}{
+		"container only": {
+			azure:    api.BackupStorageAzureSpec{ContainerPath: "backups"},
+			expected: "cluster1-full/",
+		},
+		"container path": {
+			azure:    api.BackupStorageAzureSpec{ContainerPath: "backups/daily/"},
+			expected: "cluster1-full/",
+		},
+		"container path and prefix": {
+			azure:    api.BackupStorageAzureSpec{ContainerPath: "backups/daily", Prefix: "cluster-a"},
+			expected: "cluster1-full/",
+		},
+		"container path with trailing slash and prefix with leading slash": {
+			azure:    api.BackupStorageAzureSpec{ContainerPath: "backups/daily/", Prefix: "/cluster-a"},
+			expected: "cluster1-full/",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			container, prefix := tt.azure.ContainerAndPrefix()
+			var dest api.PXCBackupDestination
+			dest.SetAzureDestination(path.Join(container, prefix), "cluster1-full")
+
+			assert.Equal(t, tt.expected, backupListPath(prefix, dest))
 		})
 	}
 }

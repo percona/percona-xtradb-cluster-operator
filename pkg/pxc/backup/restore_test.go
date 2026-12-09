@@ -1,9 +1,11 @@
 package backup
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -184,4 +186,94 @@ func TestPrepareJob(t *testing.T) {
 		},
 	}
 	assert.ElementsMatch(t, job.Spec.Template.Spec.Containers[0].VolumeMounts, expectedVolumeMounts)
+}
+
+func TestAzureEnvsPITRBinlogContainerPath(t *testing.T) {
+	tests := map[string]struct {
+		crVersion     string
+		clusterAzure  *pxcv1.BackupStorageAzureSpec
+		restoreSource pxcv1.PXCBackupStatus
+		expected      string
+	}{
+		"storage name without prefix": {
+			crVersion:     version.Version(),
+			clusterAzure:  &pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{StorageName: "st"},
+			expected:      "pxc",
+		},
+		"storage name with prefix": {
+			crVersion:     version.Version(),
+			clusterAzure:  &pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc/data", Prefix: "p3/", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{StorageName: "st"},
+			expected:      "pxc/data/p3",
+		},
+		"inline azure source with prefix": {
+			crVersion: version.Version(),
+			restoreSource: pxcv1.PXCBackupStatus{
+				Azure: &pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc", Prefix: "p3", CredentialsSecret: "s"},
+			},
+			expected: "pxc/p3",
+		},
+		"inline azure source overrides storage name": {
+			crVersion:    version.Version(),
+			clusterAzure: &pxcv1.BackupStorageAzureSpec{ContainerPath: "other", Prefix: "x", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{
+				StorageName: "st",
+				Azure:       &pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc", Prefix: "p3", CredentialsSecret: "s"},
+			},
+			expected: "pxc/p3",
+		},
+		"prefix is ignored before 1.21.0": {
+			crVersion:     "1.20.0",
+			clusterAzure:  &pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc/data", Prefix: "p3", CredentialsSecret: "s"},
+			restoreSource: pxcv1.PXCBackupStatus{StorageName: "st"},
+			expected:      "pxc/data",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cluster := &pxcv1.PerconaXtraDBCluster{
+				Spec: pxcv1.PerconaXtraDBClusterSpec{
+					CRVersion: tt.crVersion,
+					Backup:    &pxcv1.BackupSpec{},
+				},
+			}
+			if tt.clusterAzure != nil {
+				cluster.Spec.Backup.Storages = map[string]*pxcv1.BackupStorageSpec{
+					"st": {Type: pxcv1.BackupStorageAzure, Azure: tt.clusterAzure},
+				}
+			}
+			source := tt.restoreSource
+			cr := &pxcv1.PerconaXtraDBClusterRestore{
+				Spec: pxcv1.PerconaXtraDBClusterRestoreSpec{
+					PITR: &pxcv1.PITR{BackupSource: &source},
+				},
+			}
+			bcp := &pxcv1.PerconaXtraDBClusterBackup{
+				Status: pxcv1.PXCBackupStatus{
+					Azure: &pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc", CredentialsSecret: "s"},
+				},
+			}
+
+			envs, err := azureEnvs(cr, bcp, cluster, pxcv1.PXCBackupDestination("azure://pxc/backup"), true)
+			require.NoError(t, err)
+
+			idx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "BINLOG_AZURE_CONTAINER_PATH" })
+			require.NotEqual(t, -1, idx)
+			assert.Equal(t, tt.expected, envs[idx].Value)
+		})
+	}
+}
+
+func TestRestoreJobPITRWithoutPITRSpec(t *testing.T) {
+	cr := &pxcv1.PerconaXtraDBClusterRestore{
+		ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "test-ns"},
+		Spec:       pxcv1.PerconaXtraDBClusterRestoreSpec{PXCCluster: "test-cluster"},
+	}
+
+	assert.NotPanics(t, func() {
+		job, err := RestoreJob(t.Context(), cr, &pxcv1.PerconaXtraDBClusterBackup{}, &pxcv1.PerconaXtraDBCluster{}, "", nil, pxcv1.PXCBackupDestination(""), true)
+		assert.Nil(t, job)
+		assert.ErrorContains(t, err, "spec.pitr is not set")
+	})
 }

@@ -164,13 +164,13 @@ spec:
 #          cpu: 200m
 #    envVarsSecret: my-env-var-secrets
     resources:
-      requests:
-        memory: 1G
-        cpu: 600m
+      limits:
+        cpu: "4"
+        memory: 8Gi
 #        ephemeral-storage: 1G
-#      limits:
-#        memory: 1G
-#        cpu: "1"
+      requests:
+        cpu: "2"
+        memory: 4Gi
 #        ephemeral-storage: 1G
 #    nodeSelector:
 #      disktype: ssd
@@ -215,7 +215,7 @@ spec:
 #          apiGroup: snapshot.storage.k8s.io
         resources:
           requests:
-            storage: 6G
+            storage: 30Gi
     gracePeriod: 600
 #    lifecycle:
 #      preStop:
@@ -819,7 +819,7 @@ spec:
             accessModes: [ "ReadWriteOnce" ]
             resources:
               requests:
-                storage: 6G
+                storage: 30Gi
     schedule:
 #      - name: "sat-night-backup"
 #        schedule: "0 0 * * 6"

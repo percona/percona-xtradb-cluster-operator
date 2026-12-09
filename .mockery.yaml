@@ -1,0 +1,13 @@
+with-expecter: true
+issue-845-fix: true
+resolve-type-alias: false
+disable-version-string: true
+packages:
+  github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage:
+    interfaces:
+      Storage:
+        config:
+          dir: "{{.InterfaceDir}}/mock"
+          filename: "storage.go"
+          outpkg: mock
+          mockname: Storage

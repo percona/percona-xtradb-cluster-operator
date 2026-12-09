@@ -11,6 +11,9 @@ spec:
   pxc:
     size: 3
     sstRetryCount: 2
+    configuration: |
+      [sst]
+      rlimit=1M
     image: -pxc
     imagePullPolicy: IfNotPresent
     resources:

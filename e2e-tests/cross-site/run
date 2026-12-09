@@ -29,6 +29,15 @@ wait_haproxy_primary() {
 	echo "$primary"
 }
 
+# get_errant_gtids prints GTIDs executed on the replica cluster but not on the source cluster
+get_errant_gtids() {
+	local replica_gtids source_gtids
+
+	replica_gtids=$(run_mysql "SELECT REPLACE(@@GLOBAL.gtid_executed, '\\n', '');" "-h $replica_primary_endpoint -uroot -proot_password")
+	source_gtids=$(run_mysql "SELECT REPLACE(@@GLOBAL.gtid_executed, '\\n', '');" "-h $source_primary_endpoint -uroot -proot_password")
+	run_mysql "SELECT GTID_SUBTRACT('${replica_gtids}', '${source_gtids}');" "-h $replica_primary_endpoint -uroot -proot_password"
+}
+
 main() {
 	local source_cluster="cross-site-source"
 	local replica_cluster="cross-site-replica"
@@ -93,6 +102,14 @@ main() {
 		'DELETE FROM myApp.myApp WHERE id=100500' \
 		"-h $replica_primary_endpoint -uroot -proot_password"
 
+	desc "get errant GTIDs on replica cluster before replication is configured"
+	local errant_gtids new_errant_gtids
+	errant_gtids=$(get_errant_gtids)
+	if [[ ! $errant_gtids =~ ^[0-9a-f-]{36}:[0-9-]+$ ]]; then
+		echo "Unexpected errant GTIDs on replica cluster: '${errant_gtids}'"
+		exit 1
+	fi
+
 	desc "patch replica cluster with replicationChannels settings"
 	kubectl_bin patch pxc $replica_cluster --type=merge --patch '{"spec": {"pxc": {"replicationChannels":[{"name": "source_to_replica", "isSource": false, "configuration": {"ssl": true, "sslSkipVerify": true, "ca": "/etc/mysql/ssl-internal/ca.crt"}, "sourcesList": [{"host": "'${source_endpoint0}'", "port": 3306, "weight": 100},{"host": "'${source_endpoint1}'", "port": 3306, "weight": 100},{"host": "'${source_endpoint2}'", "port": 3306, "weight": 100}]}]}}}'
 
@@ -105,6 +122,45 @@ main() {
 	compare_mysql_cmd "select-2" "SELECT * from myApp.testSourceReplica;" "-h $replica_endpoint0 -uroot -proot_password"
 	compare_mysql_cmd "select-2" "SELECT * from myApp.testSourceReplica;" "-h $replica_endpoint1 -uroot -proot_password"
 	compare_mysql_cmd "select-2" "SELECT * from myApp.testSourceReplica;" "-h $replica_endpoint2 -uroot -proot_password"
+
+	desc "Check configuring replication didn't create errant transactions on replica"
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
+
+	desc "change system users passwords on source and replica clusters"
+	for ns in "$namespace" "$replica_namespace"; do
+		kubectl_bin patch secret my-cluster-secrets -n "$ns" -p '{"data":{"operator": "'$(echo -n new_operator_password | base64)'", "monitor": "'$(echo -n new_monitor_password | base64)'"}}'
+	done
+	local retry=0
+	until [[ "$(getSecretData "internal-${replica_cluster}" operator)" == "new_operator_password" && "$(getSecretData "internal-${replica_cluster}" monitor)" == "new_monitor_password" ]]; do
+		[ $retry -ge 60 ] && echo "Passwords are not updated in internal-${replica_cluster} secret after 5 min" && exit 1
+		sleep 5
+		retry=$((retry + 1))
+	done
+	sleep 60
+	wait_cluster_consistency "$replica_cluster" 3 2
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
+
+	desc "change monitor password only on replica cluster"
+	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n replica_only_password | base64)'"}}'
+	sleep 30
+	if [[ "$(getSecretData "internal-${replica_cluster}" monitor)" != "new_monitor_password" ]]; then
+		echo "Replica cluster applied a monitor password which doesn't exist on the source cluster"
+		exit 1
+	fi
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
+	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n new_monitor_password | base64)'"}}'
 
 	run_backup "$replica_cluster" "backup-local-s3-replica"
 

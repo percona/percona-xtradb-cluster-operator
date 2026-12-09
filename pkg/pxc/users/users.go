@@ -77,6 +77,10 @@ func (u *Manager) Close() error {
 	return u.db.Close()
 }
 
+func (u *Manager) Ping(ctx context.Context) error {
+	return u.db.PingContext(ctx)
+}
+
 func (u *Manager) CreateOperatorUser(pass string) error {
 	_, err := u.db.Exec("CREATE USER IF NOT EXISTS 'operator'@'%' IDENTIFIED BY ?", pass)
 	if err != nil {

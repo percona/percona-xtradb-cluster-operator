@@ -28,12 +28,7 @@ main() {
 	spinup_pxc "$cluster" "$test_dir/conf/$cluster.yml"
 
 	for pod in "$cluster"-pxc-{0,1,2}; do
-		kubectl_bin exec "$pod" -c xtrabackup -- bash -c '
-			printf "[xtrabackup]\nparallel=3\n" > /tmp/backup-options.cnf
-			# Option files for the preflight failure checks.
-			rm -f /tmp/defaults-missing.cnf
-			printf "!include /tmp/defaults-missing.cnf\n" > /tmp/defaults-include-missing.cnf
-		'
+		kubectl_bin exec "$pod" -c xtrabackup -- bash -c 'printf "[xtrabackup]\nparallel=3\n" > /tmp/backup-options.cnf'
 	done
 
 	backup_name_aws="on-demand-backup-aws-s3"
@@ -76,6 +71,12 @@ main() {
 	check_backup_existence_aws "$backup_dest_aws" "$dest_file"
 
 	desc "Reject missing option files during sidecar backup preflight"
+	for pod in "$cluster"-pxc-{0,1,2}; do
+		kubectl_bin exec "$pod" -c xtrabackup -- bash -c '
+			rm -f /tmp/defaults-missing.cnf
+			printf "!include /tmp/defaults-missing.cnf\n" > /tmp/defaults-include-missing.cnf
+		'
+	done
 	check_sidecar_backup_preflight_failure missing-defaults-file /tmp/defaults-missing.cnf
 	check_sidecar_backup_preflight_failure include-missing-defaults-file /tmp/defaults-include-missing.cnf /tmp/defaults-missing.cnf
 

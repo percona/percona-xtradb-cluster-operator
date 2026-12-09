@@ -181,9 +181,9 @@ wait_cluster_consistency() {
 			)"
 		fi
 
-		if [[ ${state} == "ready" &&
-			${pxc_ready} == "${pxc_size}" &&
-			${proxy_ready} == "${proxy_size}" ]]; then
+		if [[ ${state} == "ready"
+			&& ${pxc_ready} == "${pxc_size}"
+			&& ${proxy_ready} == "${proxy_size}" ]]; then
 			echo
 			return
 		fi
@@ -423,14 +423,14 @@ create_infra() {
 		kubectl_bin get pxc --all-namespaces \
 			-o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' 2>/dev/null \
 			| while read -r pns name; do
-				[[ -z "$pns" || -z "$name" ]] && continue
+				[[ -z $pns || -z $name ]] && continue
 				kubectl_bin patch pxc -n "$pns" "$name" \
 					--type=merge -p '{"metadata":{"finalizers":[]}}' || :
 			done
 		kubectl_bin get pxc-backup --all-namespaces \
 			-o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' 2>/dev/null \
 			| while read -r pns name; do
-				[[ -z "$pns" || -z "$name" ]] && continue
+				[[ -z $pns || -z $name ]] && continue
 				kubectl_bin patch pxc-backup -n "$pns" "$name" \
 					--type=merge -p '{"metadata":{"finalizers":[]}}' || :
 			done
@@ -824,10 +824,10 @@ check_proxysql_hostgroup() {
 			"SELECT COUNT(*) FROM runtime_mysql_servers WHERE hostgroup_id=${hostgroup_id} AND status='ONLINE';" \
 			"$admin_uri" \
 			"${cluster}-proxysql-${i}" 'proxysql')
-		if [[ "$expected" == "empty" && "$count" -ne 0 ]]; then
+		if [[ $expected == "empty" && $count -ne 0 ]]; then
 			echo "ERROR: ProxySQL pod ${cluster}-proxysql-${i} has ${count} server(s) in hostgroup ${hostgroup_id}, expected 0"
 			exit 1
-		elif [[ "$expected" == "populated" && "$count" -eq 0 ]]; then
+		elif [[ $expected == "populated" && $count -eq 0 ]]; then
 			echo "ERROR: ProxySQL pod ${cluster}-proxysql-${i} has no ONLINE servers in hostgroup ${hostgroup_id}"
 			exit 1
 		fi
@@ -922,7 +922,7 @@ deploy_cert_manager() {
 	kubectl_bin -n cert-manager rollout status deployment/cert-manager-webhook --timeout=120s
 
 	log "waiting for cert-manager webhook caBundle to be injected"
-	local deadline=$(( $(date +%s) + 120 ))
+	local deadline=$(($(date +%s) + 120))
 	until kubectl_bin get validatingwebhookconfigurations cert-manager-webhook \
 		-o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null | grep -q .; do
 		if [[ $(date +%s) -ge $deadline ]]; then
@@ -982,9 +982,9 @@ destroy() {
 	local backup_names
 	backup_names=$(kubectl_bin get pxc-backup --all-namespaces \
 		-o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
-	if [[ -n "$backup_names" ]]; then
+	if [[ -n $backup_names ]]; then
 		timeout 300 kubectl delete pxc-backup --all --all-namespaces --wait=false --ignore-not-found || :
-		local deadline=$(( $(date +%s) + 300 ))
+		local deadline=$(($(date +%s) + 300))
 		until [[ -z "$(kubectl_bin get pxc-backup --all-namespaces -o name --ignore-not-found 2>/dev/null)" ]]; do
 			if [[ $(date +%s) -ge $deadline ]]; then
 				echo "Timeout (5m) waiting for pxc-backup deletion — stripping finalizers and skipping"
@@ -1003,7 +1003,7 @@ destroy() {
 	local pxc_names
 	pxc_names=$(kubectl_bin get pxc --all-namespaces \
 		-o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
-	if [[ -n "$pxc_names" ]]; then
+	if [[ -n $pxc_names ]]; then
 		kubectl_bin get pxc --all-namespaces \
 			-o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' 2>/dev/null \
 			| while read -r pns name; do
@@ -1012,7 +1012,7 @@ destroy() {
 					-p '{"metadata":{"finalizers":["percona.com/delete-pxc-pvc"]}}' 2>/dev/null || :
 			done
 		timeout 300 kubectl delete pxc --all --all-namespaces --ignore-not-found || :
-		local deadline=$(( $(date +%s) + 300 ))
+		local deadline=$(($(date +%s) + 300))
 		until [[ -z "$(kubectl_bin get pxc --all-namespaces -o name --ignore-not-found 2>/dev/null)" ]]; do
 			if [[ $(date +%s) -ge $deadline ]]; then
 				echo "Timeout (5m) waiting for pxc deletion — stripping finalizers and skipping"
@@ -1044,7 +1044,7 @@ destroy() {
 		fi
 	fi
 
-	local deadline=$(( $(date +%s) + 120 ))
+	local deadline=$(($(date +%s) + 120))
 	until [[ -z "$(kubectl_bin get namespace "$namespace" --ignore-not-found -o name 2>/dev/null)" ]]; do
 		if [[ $(date +%s) -ge $deadline ]]; then
 			echo "Warning: timeout waiting for namespace $namespace deletion"
@@ -1053,7 +1053,7 @@ destroy() {
 		sleep 5
 	done
 
-	deadline=$(( $(date +%s) + 120 ))
+	deadline=$(($(date +%s) + 120))
 	until [[ -z "$(kubectl_bin get pv -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}' 2>/dev/null | awk '$2 != ""')" ]]; do
 		if [[ $(date +%s) -ge $deadline ]]; then
 			echo "Warning: timeout waiting for PV detachment"
@@ -1466,7 +1466,6 @@ get_container_options() {
 
 check_backup_container_options() {
 	local backup_name=$1
-	local cluster_name=$2
 	local backup_job="xb-${backup_name}"
 
 	local xbcloud_args
@@ -1505,12 +1504,23 @@ check_backup_container_options() {
 		exit 1
 	fi
 
-	local pxc_pod="${cluster_name}-pxc-0"
-	if ! kubectl_bin logs "${pxc_pod}" -c xtrabackup | grep -E 'xtrabackupCmd.*--parallel=4'; then
+	local pxc_pod
+	pxc_pod=$(kubectl_bin get job "$backup_job" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="HOST")].value}')
+	pxc_pod=${pxc_pod%%.*}
+	local backup_logs
+	backup_logs=$(kubectl_bin logs "${pxc_pod}" -c xtrabackup)
+	local xtrabackup_cmds
+	xtrabackup_cmds=$(grep -E 'xtrabackupCmd.*--parallel=4' <<<"$backup_logs" || true)
+	if ! grep -E 'xtrabackup --defaults-file=/tmp/xtrabackup-defaults\.cnf --backup' <<<"$xtrabackup_cmds" \
+		| awk -F '--defaults-file=' 'NF == 2 { found = 1 } END { exit !found }'; then
 		echo "xtrabackup container options were not reflected in ${pxc_pod} logs for backup ${backup_name}"
 		exit 1
 	fi
-	if ! kubectl_bin logs "${pxc_pod}" -c xtrabackup | grep -E 'xbcloudCmd.*--parallel=2'; then
+	if grep -qF -- '--defaults-extra-file' <<<"$xtrabackup_cmds"; then
+		echo "xtrabackup command in ${pxc_pod} has both --defaults-file and --defaults-extra-file for backup ${backup_name}"
+		exit 1
+	fi
+	if ! grep -E 'xbcloudCmd.*--parallel=2' <<<"$backup_logs"; then
 		echo "xbcloud container options were not reflected in ${pxc_pod} logs for backup ${backup_name}"
 		exit 1
 	fi
@@ -1548,7 +1558,7 @@ run_recovery_from_source() {
 	restore_json=$(jq ".metadata.name=\"$restore_name\"" "$test_dir/conf/restore-from-source-backup.json")
 
 	local container_options
-	container_options=$(get_container_options "$backup_name" "$cluster")
+	container_options=${5-$(get_container_options "$backup_name" "$cluster")}
 	if [[ -n $container_options ]]; then
 		restore_json=$(echo "$restore_json" | jq --argjson opts "$container_options" '.spec.containerOptions=$opts')
 	fi
@@ -1579,7 +1589,7 @@ wait_for_upload_to_start() {
 	local max_attempts=100
 
 	local container_arg=""
-	[[ -n "$container" ]] && container_arg="-c $container"
+	[[ -n $container ]] && container_arg="-c $container"
 
 	local attempts=0
 	until kubectl_bin logs ${pod_name} ${container_arg} 2>/dev/null | grep -qF "$pattern"; do
@@ -1627,7 +1637,7 @@ delete_backup_pod() {
 	kubectl_bin wait --for=jsonpath='{.status.phase}'=Running pod/${backup_pod} --timeout=120s
 
 	echo "Waiting for upload to start"
-	if [[ "$PXCO_FEATURE_GATES" == *"XtrabackupSidecar=true"* ]]; then
+	if [[ $PXCO_FEATURE_GATES == *"XtrabackupSidecar=true"* ]]; then
 		wait_for_upload_to_start "${cluster_name}-pxc-0" "xtrabackup" "successfully uploaded chunk"
 	else
 		wait_for_upload_to_start "${backup_pod}" "" ".ibd."
@@ -1635,7 +1645,7 @@ delete_backup_pod() {
 
 	local pod_phase
 	pod_phase=$(kubectl_bin get pod "${backup_pod}" -o jsonpath='{.status.phase}' 2>/dev/null || echo "NotFound")
-	if [[ "${pod_phase}" != "Running" ]]; then
+	if [[ ${pod_phase} != "Running" ]]; then
 		echo "Backup pod is no longer running (phase: ${pod_phase}). Backup completed before pod could be deleted."
 		return 1
 	fi
@@ -1652,7 +1662,7 @@ check_cloud_storage_cleanup() {
 		return 0
 	fi
 
-	if [[ "$PXCO_FEATURE_GATES" == *"XtrabackupSidecar=true"* ]]; then
+	if [[ $PXCO_FEATURE_GATES == *"XtrabackupSidecar=true"* ]]; then
 		local cluster_name
 		cluster_name=$(kubectl_bin get pxc-backup ${backup_name} -o jsonpath='{.spec.pxcCluster}')
 		if [[ -z $cluster_name ]]; then
@@ -1698,20 +1708,16 @@ check_optins_in_restore_pod() {
 	local restore_name=$1
 	local cluster_name=$2
 
-	echo "Waiting for ${restore_name} pod to become Complete"
-	sleep 1
-	kubectl_bin wait --for=jsonpath='{.status.phase}'=Succeeded pod --selector=percona.com/restore-job-name=restore-job-${restore_name}-${cluster_name} --timeout=200s
-	local restore_pod
-	restore_pod=$(kubectl_bin get pods --selector=percona.com/restore-job-name=restore-job-${restore_name}-${cluster_name} -o jsonpath='{.items[].metadata.name}')
-
-	echo "Grep logs of pod/${restore_pod}"
-	if kubectl logs ${restore_pod} | grep -q 'xtrabackup --defaults-file'; then
-		echo "Custom options are in the correct order for XtraBackup"
-		return 0
-	else
-		echo "Custom options are in the incorrect order for XtraBackup"
-		exit 1
-	fi
+	kubectl_bin logs "job/restore-job-${restore_name}-${cluster_name}" \
+		| awk -F '--defaults-file=' '
+			/^\+ xtrabackup .*[[:space:]]--(prepare|move-back)([[:space:]]|$)/ {
+				if (NF != 2 || $1 != "+ xtrabackup " || $2 !~ /^\/[^ ]+ /) {
+					bad = 1
+				}
+				commands++
+			}
+			END { exit (bad || commands != 2) }
+		'
 }
 
 run_recovery_check() {
@@ -1730,7 +1736,7 @@ run_recovery_check() {
 			| $sed -e "s#<destination>#${dest}#g"
 	)
 
-	if [[ $IMAGE_PXC =~ 5\.7 ]] && [[ ${backup} == "on-demand-backup-aws-s3" ]]; then
+	if [[ $IMAGE_PXC =~ 5\.7 && $MODIFIED_YAML == *--innodb-undo-directory=./undo* ]]; then
 		FINAL_YAML=$(
 			echo "$MODIFIED_YAML" \
 				| yq e '(.spec.containerOptions.args.xtrabackup[] | select(. == "--innodb-undo-directory=./undo")) = "--parallel=3"' -
@@ -2840,7 +2846,7 @@ wait_pitr_pod_ready() {
 	set +o xtrace
 	local pitr_pod
 	local retry=0
-	until [[ -n "$pitr_pod" ]]; do
+	until [[ -n $pitr_pod ]]; do
 		pitr_pod=$(kubectl_bin get pods \
 			--selector="app.kubernetes.io/component=pitr" \
 			-o 'jsonpath={.items[0].metadata.name}' 2>/dev/null || true)
@@ -3114,11 +3120,11 @@ wait_num_backups() {
 	local num="$2"
 	local timer=0
 	echo "Starting to check number $num of backups for $storage"
-	while [[ "$(get_successful_backups_amount "$storage")" -ne "$num" && $timer -le 400 ]]; do
+	while [[ "$(get_successful_backups_amount "$storage")" -ne $num && $timer -le 400 ]]; do
 		sleep 2
 		((timer += 1))
 	done
-	if [[ "$(get_successful_backups_amount "$storage")" -ne "$num" ]]; then
+	if [[ "$(get_successful_backups_amount "$storage")" -ne $num ]]; then
 		echo "Timed out waiting for $num successful backups for $storage"
 		exit 1
 	fi

@@ -263,11 +263,29 @@ func validate(ctx context.Context, restorer Restorer, cr *api.PerconaXtraDBClust
 	return nil
 }
 
+func validateRestoreOptions(cluster *api.PerconaXtraDBCluster, cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBClusterBackup) error {
+	options := cr.Spec.ContainerOptions
+	if options == nil && cluster.Spec.Backup != nil {
+		if storage := cluster.Spec.Backup.Storages[bcp.Spec.StorageName]; storage != nil {
+			options = storage.ContainerOptions
+		}
+	}
+	return options.ValidateDefaultsFile()
+}
+
 func (r *ReconcilePerconaXtraDBClusterRestore) reconcileStateNew(ctx context.Context, restorer Restorer, cr *api.PerconaXtraDBClusterRestore, cluster *api.PerconaXtraDBCluster, bcp *api.PerconaXtraDBClusterBackup) (reconcile.Result, error) {
 	log := logf.FromContext(ctx)
 	rr := reconcile.Result{
 		// TODO: do not depend on the RequeueAfter
 		RequeueAfter: time.Second * 5,
+	}
+
+	if cluster.CompareVersionWith("1.21.0") >= 0 {
+		if err := validateRestoreOptions(cluster, cr, bcp); err != nil {
+			cr.Status.State = api.RestoreFailed
+			cr.Status.Comments = err.Error()
+			return rr, errors.Wrap(err, "validate restore container options")
+		}
 	}
 
 	if cr.Spec.PITR != nil {

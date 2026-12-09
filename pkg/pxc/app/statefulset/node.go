@@ -617,6 +617,13 @@ func (c *Node) XtrabackupContainer(ctx context.Context, cr *api.PerconaXtraDBClu
 			},
 		},
 	}
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+			Name:      "config",
+			MountPath: naming.CustomConfigMountPath,
+			ReadOnly:  true,
+		})
+	}
 	return container, nil
 }
 

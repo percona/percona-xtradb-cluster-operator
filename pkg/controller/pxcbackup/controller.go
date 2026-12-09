@@ -206,6 +206,18 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(ctx context.Context, req
 		return reconcile.Result{}, err
 	}
 
+	if cluster.CompareVersionWith("1.21.0") >= 0 && cr.Status.State == api.BackupNew {
+		if err := validateBackupOptions(cr, storage); err != nil {
+			err = errors.Wrap(err, "validate backup container options")
+
+			if err := r.setFailedStatus(ctx, cr, err); err != nil {
+				return rr, errors.Wrap(err, "update status")
+			}
+
+			return reconcile.Result{}, err
+		}
+	}
+
 	err = r.ensureFinalizers(ctx, cluster, cr)
 	if err != nil {
 		return reconcile.Result{}, errors.Wrap(err, "ensure finalizers")
@@ -807,6 +819,14 @@ func (r *ReconcilePerconaXtraDBClusterBackup) updateStatus(ctx context.Context, 
 
 		return r.client.Status().Update(ctx, localCr)
 	})
+}
+
+func validateBackupOptions(cr *api.PerconaXtraDBClusterBackup, storage *api.BackupStorageSpec) error {
+	options := cr.Spec.ContainerOptions
+	if options == nil {
+		options = storage.ContainerOptions
+	}
+	return options.ValidateDefaultsFile()
 }
 
 func (r *ReconcilePerconaXtraDBClusterBackup) setFailedStatus(

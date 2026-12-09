@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"unicode"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
@@ -932,6 +933,32 @@ func (b *BackupContainerOptions) GetEnvVar(cluster *PerconaXtraDBCluster, storag
 		return nil
 	}
 	return storage.ContainerOptions.GetEnvVar(nil, "")
+}
+
+func (b *BackupContainerOptions) ValidateDefaultsFile() error {
+	if b == nil {
+		return nil
+	}
+	optionName := func(arg string) string {
+		name, _, _ := strings.Cut(arg, "=")
+		if fields := strings.Fields(name); len(fields) > 0 {
+			return fields[0]
+		}
+		return ""
+	}
+	for _, arg := range b.Args.Xtrabackup {
+		arg = strings.TrimSpace(arg)
+		switch optionName(arg) {
+		case "--defaults-extra-file":
+			return errors.New("--defaults-extra-file is not supported, use --defaults-file")
+		case "--defaults-file":
+			path, ok := strings.CutPrefix(arg, "--defaults-file=")
+			if !ok || path == "" || strings.ContainsFunc(path, unicode.IsSpace) {
+				return errors.New("--defaults-file must use --defaults-file=<path> syntax with a non-empty path without whitespace")
+			}
+		}
+	}
+	return nil
 }
 
 type BackupContainerArgs struct {

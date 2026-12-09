@@ -50,8 +50,6 @@ spec:
   backup:
     ttlSecondsAfterFinished: 3600
     activeDeadlineSeconds: 3600
-    # The suite flips this to true for one step to prove that allowParallel and
-    # incremental backups are mutually exclusive, then flips it back.
     allowParallel: false
     backoffLimit: 3
     image: -backup

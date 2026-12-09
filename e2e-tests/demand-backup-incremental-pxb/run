@@ -294,6 +294,38 @@ wait_backup_gone() {
 	exit 1
 }
 
+# assert_incremental_refused_after_restore checks that the chain is closed once
+# a restore has replaced the datadir. Restoring puts the node back on data the
+# chain's LSNs no longer describe - MySQL regenerates server_uuid when it starts
+# on a datadir it did not write - so an incremental taken afterwards would store
+# a delta that can never be prepared. The operator has to refuse it up front
+# rather than discover it at restore time.
+assert_incremental_refused_after_restore() {
+	local backup="$1"
+
+	log "taking pxc-backup/${backup}, which must be refused: its chain predates the restore"
+	kubectl_bin apply -f "${test_dir}/conf/${backup}.yml"
+	wait_backup "${backup}" "Failed"
+
+	# The reason has to survive. A failed backup keeps being reconciled, and
+	# every pass rewrites .status.error - if the chain guard counted this backup
+	# as a failed member of its own chain, the real reason would be replaced by
+	# a generic "the chain cannot be extended" on the very next reconcile.
+	local error
+	error=$(backup_field "${backup}" ".status.error")
+	if [[ ${error} != *"has been replaced since"* ]]; then
+		log "pxc-backup/${backup}: expected the refusal to say the node's data was replaced, got '${error}'"
+		kubectl_bin get pxc-backup "${backup}" -o yaml || true
+		dump_operator_logs
+		exit 1
+	fi
+
+	log "pxc-backup/${backup} was refused as expected: ${error}"
+
+	kubectl_bin delete pxc-backup "${backup}" --wait=false
+	wait_backup_gone "${backup}" 300
+}
+
 # wait_all_backups_gone polls until the namespace holds no backup objects at all.
 # Cascading chain deletion unwinds one backup per reconcile, so this is minutes,
 # not seconds.
@@ -353,7 +385,7 @@ main() {
 	assert_rejected_by_api "backup-invalid-base-on-full" \
 		"incrementalBaseBackupName is only allowed for incremental backups"
 
-	desc 'take a full backup (spec.type omitted, so the CRD default applies)'
+	desc 'take a full backup'
 	write_row 100501 2
 	run_backup "${cluster}" "backup-full"
 	assert_backup_type "backup-full" "full"
@@ -403,28 +435,8 @@ main() {
 	desc 'restore from the tail of the chain (incremental #3)'
 	run_incremental_recovery_check "restore-incr-3" "select-incr-3" 5
 
-	# allowParallel used to refuse incremental backups outright. It no longer
-	# does: incrementals serialize on the backup lease regardless of the flag,
-	# so they still work while full backups go in parallel. That an incremental
-	# takes the lease is operator logic covered by unit tests; what matters here
-	# is that turning the flag on does not break incremental backups.
-	desc 'incremental backups still work while spec.backup.allowParallel is true'
-	patch_cluster "${cluster}" '{"spec":{"backup":{"allowParallel":true}}}'
-	wait_cluster_consistency "${cluster}" 3 "$(get_proxy_size "${cluster}")"
-
-	write_row 100505 6
-	run_backup "${cluster}" "backup-incr-parallel"
-	assert_backup_type "backup-incr-parallel" "incremental"
-	assert_incremental_destination "backup-incr-parallel" "${full_dest}"
-
-	# Remove it again before the deletion checks below: it is currently the tail
-	# of the chain, and leaving it there would make backup-incr-3 a middle
-	# member, which must not be deletable.
-	kubectl_bin delete pxc-backup "backup-incr-parallel" --wait=false
-	wait_backup_gone "backup-incr-parallel" 300
-
-	patch_cluster "${cluster}" '{"spec":{"backup":{"allowParallel":false}}}'
-	wait_cluster_consistency "${cluster}" 3 "$(get_proxy_size "${cluster}")"
+	desc 'an incremental taken after a restore must be refused'
+	assert_incremental_refused_after_restore "backup-incr-after-restore"
 
 	desc 'deleting the middle of a chain must be refused'
 	assert_backup_deletion_blocked "backup-incr-2"

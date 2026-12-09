@@ -1533,7 +1533,16 @@ run_recovery_from_source() {
 	fi
 
 	desc "$storage_type restore with backup source"
+	# Each variant needs its own restore: the restore spec is immutable and a finished
+	# restore is never re-run. Keep the suffixes short: the job name is
+	# restore-job-<restore>-<cluster> and must fit in 63 characters.
 	local restore_name="on-demand-backup-$storage_type"
+	if [ -n "$remove_bucket_or_container_name" ]; then
+		restore_name="${restore_name}-nobkt"
+	fi
+	if [ -n "$remove_prefix_from_destination" ]; then
+		restore_name="${restore_name}-nopfx"
+	fi
 
 	local restore_json
 	restore_json=$(jq ".metadata.name=\"$restore_name\"" "$test_dir/conf/restore-from-source-backup.json")
@@ -1552,6 +1561,7 @@ run_recovery_from_source() {
 		| jq ".spec.backupSource=$backup_source_json" \
 		| kubectl_bin apply -f -
 
+	wait_backup_restore "$restore_name"
 	sleep 30
 	wait_for_running "$cluster-proxysql" 1
 	wait_for_running "$cluster-pxc" 3

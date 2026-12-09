@@ -13078,7 +13078,7 @@ spec:
           value: "10s"
         - name: PXCO_LEADER_ELECTION_RETRY_PERIOD
           value: "2s"
-        image: perconalab/percona-xtradb-cluster-operator:k8spxc-2012-autoconfig-calculator
+        image: perconalab/percona-xtradb-cluster-operator:main
         imagePullPolicy: Always
         resources:
           limits:

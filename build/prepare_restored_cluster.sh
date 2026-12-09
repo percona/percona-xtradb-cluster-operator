@@ -13,7 +13,7 @@ function escape_special() {
 function get_password() {
 	local user=$1
 
-	escape_special $(</etc/mysql/mysql-users-secret/${user})
+	escape_special "$(</etc/mysql/mysql-users-secret/"${user}")"
 }
 
 MYSQL_VERSION=$(mysqld -V | awk '{print $3}' | awk -F'.' '{print $1"."$2}')
@@ -41,9 +41,10 @@ XTRABACKUP_GRANTS="GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION;"
 if [[ ${XTRABACKUP_REDUCED_GRANTS:-} == "true" ]]; then
 	read -r -d '' XTRABACKUP_GRANTS <<-EOSQL || true
 		GRANT RELOAD, PROCESS, LOCK TABLES, REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'xtrabackup'@'%';
-		/*!80000 GRANT BACKUP_ADMIN, SERVICE_CONNECTION_ADMIN ON *.* TO 'xtrabackup'@'%' */;
+		/*!80000 GRANT BACKUP_ADMIN, SERVICE_CONNECTION_ADMIN, SYSTEM_VARIABLES_ADMIN ON *.* TO 'xtrabackup'@'%' */;
 		/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.component TO 'xtrabackup'@'%' */;
 		/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.func TO 'xtrabackup'@'%' */;
+		/*!80000 GRANT EXECUTE ON mysql.* TO 'xtrabackup'@'%' */;
 		/*!80000 GRANT SELECT ON performance_schema.log_status TO 'xtrabackup'@'%' */;
 		/*!80024 GRANT SELECT ON performance_schema.keyring_component_status TO 'xtrabackup'@'%' */;
 		/*!80000 GRANT SELECT ON performance_schema.replication_group_members TO 'xtrabackup'@'%' */;

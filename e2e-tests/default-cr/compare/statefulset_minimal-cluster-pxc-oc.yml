@@ -143,6 +143,8 @@ spec:
               value: /var/lib/mysql/notify.sock
             - name: MYSQL_STATE_FILE
               value: /var/lib/mysql/mysql.state
+            - name: XTRABACKUP_REDUCED_GRANTS
+              value: "true"
           envFrom:
             - secretRef:
                 name: minimal-cluster-env-vars-pxc

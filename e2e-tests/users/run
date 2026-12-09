@@ -17,6 +17,13 @@ newpassencrypted=$(echo -n "$newpass" | base64)
 cluster="some-name"
 spinup_pxc "$cluster" "$conf_dir/$cluster.yml" "" "" "$conf_dir/secrets_one_pass.yml"
 
+if ! [[ $IMAGE_PXC =~ 5\.7 ]]; then
+	desc 'enable password_history/password_reuse_interval/password_require_current/default_password_lifetime (8.0+ only) and make sure operator-managed users are exempt from them'
+	kubectl_bin patch pxc "$cluster" --type=merge -p='{"spec":{"pxc":{"configuration":"[mysqld]\npassword_history=5\npassword_reuse_interval=365\npassword_require_current=ON\ndefault_password_lifetime=90\n"}}}'
+	sleep 15
+	wait_cluster_consistency "$cluster" 3 2
+fi
+
 PROXYSQL_VER=$(kubectl exec -it $cluster-proxysql-0 -- sh -c 'proxysql --version 2>/dev/null' | awk '{print $3}' | cut -d. -f1)
 tables_cmp_file="select-2-proxysql3"
 if [[ $PROXYSQL_VER == 2 ]]; then
@@ -51,11 +58,20 @@ if [[ -n ${empty_pwds[*]} || -n ${wrong_pwds[*]} ]]; then
 fi
 
 desc 'test root'
+origrootpass=$(getSecretData "my-cluster-secrets" "root")
 patch_secret "my-cluster-secrets" "root" "$newpassencrypted"
 sleep 15
 wait_cluster_consistency "$cluster" 3 2
 sleep 15
 compare_mysql_cmd "select-4" "SHOW TABLES;" "-h $cluster-proxysql -uroot -p'$newpass'"
+
+desc 'test root password rotation back to the original password (password_history/password_reuse_interval must not block operator-managed users)'
+origrootpassencrypted=$(echo -n "$origrootpass" | base64)
+patch_secret "my-cluster-secrets" "root" "$origrootpassencrypted"
+sleep 15
+wait_cluster_consistency "$cluster" 3 2
+sleep 15
+compare_mysql_cmd "select-4" "SHOW TABLES;" "-h $cluster-proxysql -uroot -p'$origrootpass'"
 
 desc 'test proxyadmin'
 kubectl_bin patch pxc some-name --type=merge -p="{\"spec\":{\"proxysql\":{\"size\":3}}}"
@@ -142,6 +158,14 @@ if [[ $IMAGE_PXC =~ 5\.7 ]]; then
 	check_generation "3" "haproxy" "${cluster}"
 else
 	check_generation "1" "haproxy" "${cluster}"
+fi
+
+desc 'password_history/password_reuse_interval/password_require_current/default_password_lifetime must not break operator-managed users'
+if kubectl_bin logs ${OPERATOR_NS:+-n $OPERATOR_NS} "$(get_operator_pod)" \
+	| grep "$cluster" \
+	| grep -iE "contradict the password (history|reuse) policy|does not satisfy the current policy|disable password policies for"; then
+	echo "ERROR: operator-managed user password rotation hit a MySQL password policy error, see log line(s) above"
+	exit 1
 fi
 
 destroy "${namespace}"

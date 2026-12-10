@@ -235,11 +235,11 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 		},
 		{
 			Name:  "LIVENESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(spec.LivenessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(spec.LivenessProbe.TimeoutSeconds),
 		},
 		{
 			Name:  "READINESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(spec.ReadinessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(spec.ReadinessProbe.TimeoutSeconds),
 		},
 	}...)
 	if cr.Spec.PXC.SSTRetryCount != nil {
@@ -266,8 +266,8 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 			MountPath: "/etc/mysql/init-file",
 		})
 
-		appc.ReadinessProbe = app.Probe(&cr.Spec.PXC.ReadinessProbes, "/var/lib/mysql/readiness-check.sh")
-		appc.LivenessProbe = app.Probe(&cr.Spec.PXC.LivenessProbes, "/var/lib/mysql/liveness-check.sh")
+		appc.ReadinessProbe = app.Probe(&cr.Spec.PXC.ReadinessProbe, "/var/lib/mysql/readiness-check.sh")
+		appc.LivenessProbe = app.Probe(&cr.Spec.PXC.LivenessProbe, "/var/lib/mysql/liveness-check.sh")
 	}
 
 	if cr.Spec.PXC != nil && (cr.Spec.PXC.Lifecycle.PostStart != nil || cr.Spec.PXC.Lifecycle.PreStop != nil) {

@@ -555,8 +555,18 @@ func (in *PMMSpec) DeepCopyInto(out *PMMSpec) {
 		*out = new(corev1.Probe)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.LivenessProbe != nil {
+		in, out := &in.LivenessProbe, &out.LivenessProbe
+		*out = new(corev1.Probe)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.ReadinessProbes != nil {
 		in, out := &in.ReadinessProbes, &out.ReadinessProbes
+		*out = new(corev1.Probe)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.ReadinessProbe != nil {
+		in, out := &in.ReadinessProbe, &out.ReadinessProbe
 		*out = new(corev1.Probe)
 		(*in).DeepCopyInto(*out)
 	}
@@ -1235,12 +1245,14 @@ func (in *PodSpec) DeepCopyInto(out *PodSpec) {
 		**out = **in
 	}
 	in.ReadinessProbes.DeepCopyInto(&out.ReadinessProbes)
+	in.ReadinessProbe.DeepCopyInto(&out.ReadinessProbe)
 	if in.LivenessInitialDelaySeconds != nil {
 		in, out := &in.LivenessInitialDelaySeconds, &out.LivenessInitialDelaySeconds
 		*out = new(int32)
 		**out = **in
 	}
 	in.LivenessProbes.DeepCopyInto(&out.LivenessProbes)
+	in.LivenessProbe.DeepCopyInto(&out.LivenessProbe)
 	if in.PodSecurityContext != nil {
 		in, out := &in.PodSecurityContext, &out.PodSecurityContext
 		*out = new(corev1.PodSecurityContext)

@@ -40,7 +40,7 @@ spec:
     enabled: true
     size: 3
     image: -haproxy
-    livenessProbes:
+    livenessProbe:
       initialDelaySeconds: 61
       timeoutSeconds: 6
       periodSeconds: 31

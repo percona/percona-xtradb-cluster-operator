@@ -190,8 +190,8 @@ func PMMClient(cr *api.PerconaXtraDBCluster, secret *corev1.Secret, envVarsSecre
 		Resources: pmmSpec.Resources,
 	}
 
-	if pmmSpec.LivenessProbes != nil {
-		container.LivenessProbe = pmmSpec.LivenessProbes
+	if pmmSpec.LivenessProbe != nil {
+		container.LivenessProbe = pmmSpec.LivenessProbe
 		if reflect.DeepEqual(container.LivenessProbe.ProbeHandler, corev1.ProbeHandler{}) {
 			container.LivenessProbe.ProbeHandler.HTTPGet = &corev1.HTTPGetAction{
 				Port: intstr.FromInt32(7777),
@@ -200,8 +200,8 @@ func PMMClient(cr *api.PerconaXtraDBCluster, secret *corev1.Secret, envVarsSecre
 		}
 	}
 
-	if pmmSpec.ReadinessProbes != nil {
-		container.ReadinessProbe = pmmSpec.ReadinessProbes
+	if pmmSpec.ReadinessProbe != nil {
+		container.ReadinessProbe = pmmSpec.ReadinessProbe
 		if reflect.DeepEqual(container.ReadinessProbe.ProbeHandler, corev1.ProbeHandler{}) {
 			container.ReadinessProbe.ProbeHandler.HTTPGet = &corev1.HTTPGetAction{
 				Port: intstr.FromInt32(7777),

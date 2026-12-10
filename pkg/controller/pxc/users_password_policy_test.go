@@ -178,7 +178,7 @@ func TestExemptUserFromPasswordPolicies_UpgradeFromMySQL57To80(t *testing.T) {
 
 	cr := newCR("cr-mock", "pxc")
 	cr.Status.PXC.Version = "8.0.20" // cluster has since been upgraded to 8.0+
-	cr.Spec.PXC.ReadinessProbes.TimeoutSeconds = 1
+	cr.Spec.PXC.ReadinessProbe.TimeoutSeconds = 1
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "internal-" + cr.Name,

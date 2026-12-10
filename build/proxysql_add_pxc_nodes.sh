@@ -36,12 +36,13 @@ function wait_for_mysql() {
 	log "MySQL host ${h} is up and running."
 }
 
-function proxysql_admin_exec() (
-	set +o xtrace
+function proxysql_admin_exec() {
 	local server="$1"
 	local query="$2"
+	set +o xtrace
 	MYSQL_PWD="${PROXY_ADMIN_PASSWORD:-admin}" timeout 600 mysql -h "${server}" -P6032 -u "${PROXY_ADMIN_USER:-admin}" -s -NB -e "${query}"
-)
+	set -o xtrace
+}
 
 function wait_for_proxy() {
 	local h=127.0.0.1

@@ -220,8 +220,14 @@ func RestoreJob(
 	cluster *api.PerconaXtraDBCluster,
 	initImage string,
 	scheme *runtime.Scheme,
-	destination api.PXCBackupDestination, pitr bool,
+	destination api.PXCBackupDestination,
+	incrementals []string,
+	pitr bool,
 ) (*batchv1.Job, error) {
+	if pitr && cr.Spec.PITR == nil {
+		return nil, errors.New("pitr restore job requested but spec.pitr is not set")
+	}
+
 	switch bcp.Status.GetStorageType(cluster) {
 	case api.BackupStorageAzure:
 		if bcp.Status.Azure == nil {
@@ -331,7 +337,7 @@ func RestoreJob(
 		}
 	}
 
-	envs, err := restoreJobEnvs(ctx, bcp, cr, cluster, destination, pitr)
+	envs, err := restoreJobEnvs(ctx, bcp, cr, cluster, destination, incrementals, pitr)
 	if err != nil {
 		return nil, errors.Wrap(err, "restore job envs")
 	}
@@ -419,6 +425,7 @@ func restoreJobEnvs(
 	cr *api.PerconaXtraDBClusterRestore,
 	cluster *api.PerconaXtraDBCluster,
 	destination api.PXCBackupDestination,
+	incrementals []string,
 	pitr bool,
 ) ([]corev1.EnvVar, error) {
 	if bcp.Status.GetStorageType(cluster) == api.BackupStorageFilesystem {
@@ -507,6 +514,13 @@ func restoreJobEnvs(
 		})
 	}
 
+	if len(incrementals) > 0 {
+		envs = append(envs, corev1.EnvVar{
+			Name:  "BACKUP_INCREMENTALS_DEST",
+			Value: strings.Join(incrementals, ","),
+		})
+	}
+
 	switch bcp.Status.GetStorageType(cluster) {
 	case api.BackupStorageAzure:
 		azureEnvs, err := azureEnvs(cr, bcp, cluster, destination, pitr)
@@ -582,6 +596,10 @@ func azureEnvs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBCluste
 		if len(storageAzure.ContainerPath) == 0 {
 			return nil, errors.New("container name is not specified in storage")
 		}
+		binlogContainerPath := storageAzure.ContainerPath
+		if cluster.CompareVersionWith("1.21.0") >= 0 {
+			binlogContainerPath = storageAzure.ContainerPathWithPrefix()
+		}
 		envs = append(envs, []corev1.EnvVar{
 			{
 				Name: "BINLOG_AZURE_STORAGE_ACCOUNT",
@@ -601,7 +619,7 @@ func azureEnvs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBCluste
 			},
 			{
 				Name:  "BINLOG_AZURE_CONTAINER_PATH",
-				Value: storageAzure.ContainerPath,
+				Value: binlogContainerPath,
 			},
 			{
 				Name:  "BINLOG_AZURE_ENDPOINT",

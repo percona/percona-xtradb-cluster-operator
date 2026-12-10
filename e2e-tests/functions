@@ -3149,7 +3149,8 @@ wait_replication_row() {
 	local host=$1
 	local query=$2
 	local retry=0
-	until run_mysql "$query" "-h $host -uroot -proot_password" 2>/dev/null | grep -q .; do
+	until run_mysql "$query" "-h $host -uroot -proot_password" \
+		| grep -qvE '^(ERROR [0-9]+|command terminated with exit code)'; do
 		[ $retry -ge 24 ] && echo "Expected replicated data not visible after 2 min" && exit 1
 		sleep 5
 		retry=$((retry + 1))

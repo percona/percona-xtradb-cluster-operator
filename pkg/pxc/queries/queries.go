@@ -507,17 +507,24 @@ func setGlobalQuery(name, value string) (string, []any) {
 	return fmt.Sprintf("SET GLOBAL %s = ?", name), []any{value}
 }
 
+// server error codes from https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html
+const (
+	errWrongArguments          = 1210 // ER_WRONG_ARGUMENTS
+	errUnknownSystemVariable   = 1193 // ER_UNKNOWN_SYSTEM_VARIABLE
+	errIncorrectGlobalLocalVar = 1238 // ER_INCORRECT_GLOBAL_LOCAL_VAR
+)
+
 func setVariableError(err error) error {
 	var mysqlErr *mysql.MySQLError
 	if !errors.As(err, &mysqlErr) {
 		return err
 	}
 	switch mysqlErr.Number {
-	case 1193:
+	case errUnknownSystemVariable:
 		return fmt.Errorf("%w: %w", ErrUnknownVariable, err)
-	case 1238:
+	case errIncorrectGlobalLocalVar:
 		return fmt.Errorf("%w: %w", ErrReadOnlyVariable, err)
-	case 1210:
+	case errWrongArguments:
 		return fmt.Errorf("%w: %w", ErrIncorrectArguments, err)
 	}
 	return fmt.Errorf("%w: %w", ErrValueRejected, err)

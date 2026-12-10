@@ -8460,6 +8460,7 @@ spec:
                       enabled:
                         type: boolean
                       loadType:
+                        default: someWrites
                         enum:
                         - mostlyReads
                         - someWrites

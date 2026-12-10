@@ -9847,6 +9847,7 @@ spec:
                       enabled:
                         type: boolean
                       loadType:
+                        default: someWrites
                         enum:
                         - mostlyReads
                         - someWrites
@@ -13068,7 +13069,7 @@ spec:
           value: "10s"
         - name: PXCO_LEADER_ELECTION_RETRY_PERIOD
           value: "2s"
-        image: perconalab/percona-xtradb-cluster-operator:main
+        image: perconalab/percona-xtradb-cluster-operator:k8spxc-2012-autoconfig-calculator
         imagePullPolicy: Always
         livenessProbe:
           failureThreshold: 3

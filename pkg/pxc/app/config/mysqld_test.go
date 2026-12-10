@@ -219,6 +219,12 @@ func TestOptionNames(t *testing.T) {
 			wantLoose:      true,
 			wantVariable:   "audit_log_file",
 		},
+		"loose- prefix": {
+			option:         "loose-audit-log-file",
+			wantNormalized: "loose_audit_log_file",
+			wantLoose:      true,
+			wantVariable:   "audit_log_file",
+		},
 		"plain option": {
 			option:         "audit_log_file",
 			wantNormalized: "audit_log_file",
@@ -232,6 +238,8 @@ func TestOptionNames(t *testing.T) {
 			assert.Equal(t, tc.wantNormalized, normalized)
 			assert.Equal(t, tc.wantLoose, IsLooseOption(normalized))
 			assert.Equal(t, tc.wantVariable, VariableName(normalized))
+			assert.Equal(t, tc.wantLoose, IsLooseOption(tc.option), "raw option")
+			assert.Equal(t, tc.wantVariable, VariableName(tc.option), "raw option")
 		})
 	}
 }
@@ -242,17 +250,19 @@ func TestMySQLdConfigSets(t *testing.T) {
 		option string
 		want   bool
 	}{
-		"mysqld group":           {conf: "[mysqld]\nmax_connections=250", option: "max_connections", want: true},
-		"server group":           {conf: "[server]\nmax-connections=250", option: "max_connections", want: true},
-		"no group":               {conf: "max_connections=250", option: "max_connections", want: true},
-		"loose prefix":           {conf: "[mysqld]\nloose-sync-binlog=0", option: "sync_binlog", want: true},
-		"dashed option name":     {conf: "[mysqld]\nwsrep_provider_options=pc.weight=10", option: "wsrep-provider-options", want: true},
-		"versioned mysqld group": {conf: "[mysqld-8.4]\ninnodb_buffer_pool_size=128M", option: "innodb_buffer_pool_size", want: true},
-		"versioned loose option": {conf: "[mysqld-8.4]\nloose_sync_binlog=0", option: "sync_binlog", want: true},
-		"other option":           {conf: "[mysqld]\nlog_error_verbosity=3", option: "max_connections"},
-		"sst group":              {conf: "[sst]\nmax_connections=250", option: "max_connections"},
-		"xtrabackup group":       {conf: "[xtrabackup]\ninnodb_buffer_pool_size=128M", option: "innodb_buffer_pool_size"},
-		"empty configuration":    {option: "max_connections"},
+		"mysqld group":             {conf: "[mysqld]\nmax_connections=250", option: "max_connections", want: true},
+		"server group":             {conf: "[server]\nmax-connections=250", option: "max_connections", want: true},
+		"no group":                 {conf: "max_connections=250", option: "max_connections", want: true},
+		"loose prefix":             {conf: "[mysqld]\nloose-sync-binlog=0", option: "sync_binlog", want: true},
+		"asked with loose- prefix": {conf: "[mysqld]\nsync_binlog=0", option: "loose-sync-binlog", want: true},
+		"versioned loose- option":  {conf: "[mysqld-8.4]\nloose-sync-binlog=0", option: "sync_binlog", want: true},
+		"dashed option name":       {conf: "[mysqld]\nwsrep_provider_options=pc.weight=10", option: "wsrep-provider-options", want: true},
+		"versioned mysqld group":   {conf: "[mysqld-8.4]\ninnodb_buffer_pool_size=128M", option: "innodb_buffer_pool_size", want: true},
+		"versioned loose option":   {conf: "[mysqld-8.4]\nloose_sync_binlog=0", option: "sync_binlog", want: true},
+		"other option":             {conf: "[mysqld]\nlog_error_verbosity=3", option: "max_connections"},
+		"sst group":                {conf: "[sst]\nmax_connections=250", option: "max_connections"},
+		"xtrabackup group":         {conf: "[xtrabackup]\ninnodb_buffer_pool_size=128M", option: "innodb_buffer_pool_size"},
+		"empty configuration":      {option: "max_connections"},
 	}
 
 	for name, tc := range tests {

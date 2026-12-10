@@ -129,12 +129,7 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		return k8serrors.IsAlreadyExists(err) || k8serrors.IsConflict(err)
 	}, func() error {
 		currentSet := sfs.StatefulSet()
-		var reader client.Reader = r.client
-		if isPXC(sfs) {
-			// the cache can miss the restart syncMySQLConfig patched
-			reader = r.apiReader
-		}
-		if err := reader.Get(ctx, client.ObjectKeyFromObject(currentSet), currentSet); client.IgnoreNotFound(err) != nil {
+		if err := r.client.Get(ctx, client.ObjectKeyFromObject(currentSet), currentSet); client.IgnoreNotFound(err) != nil {
 			return errors.Wrap(err, "get statefulset")
 		}
 		if !currentSet.DeletionTimestamp.IsZero() {
@@ -161,6 +156,9 @@ func (r *ReconcilePerconaXtraDBCluster) updatePod(
 		labels = util.MergeMaps(labels, sts.Spec.Template.Labels)
 
 		setHashAnnotations(annotations, hashAnnotations)
+		if isPXC(sfs) {
+			r.keepMySQLConfigRestart(cr, annotations)
+		}
 
 		sts.Spec.Template.Annotations = annotations
 		sts.Spec.Template.Labels = labels
@@ -799,4 +797,14 @@ func (r *ReconcilePerconaXtraDBCluster) getConfigMapHash(ctx context.Context, cr
 	}
 
 	return getCustomConfigHashHex(cm.Data, cm.BinaryData)
+}
+
+// keepMySQLConfigRestart puts back the restart annotation recordMySQLConfig patched,
+// since the cached StatefulSet can lag behind that patch and writing it back would undo the restart.
+func (r *ReconcilePerconaXtraDBCluster) keepMySQLConfigRestart(cr *api.PerconaXtraDBCluster, annotations map[string]string) {
+	restartedAt, ok := r.mysqlConfigRestarts.Load(cr.UID)
+	if !ok {
+		return
+	}
+	annotations[mysqlConfigRestartAnnotation] = restartedAt.(string)
 }

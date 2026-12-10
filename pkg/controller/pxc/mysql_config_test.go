@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"errors"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1815,4 +1816,26 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 			assert.True(t, metav1.IsControlledBy(cm, cr))
 		})
 	}
+}
+
+func TestKeepMySQLConfigRestart(t *testing.T) {
+	cr := newMySQLConfigCR()
+	sts := newMySQLConfigSts(cr)
+	staleTemplate := sts.Spec.Template.DeepCopy()
+	r := newConfigReconciler(t, sts)
+
+	annotations := map[string]string{}
+	r.keepMySQLConfigRestart(cr, annotations)
+	assert.NotContains(t, annotations, mysqlConfigRestartAnnotation, "nothing restarted yet")
+
+	require.NoError(t, r.recordMySQLConfig(t.Context(), cr, sts, config.MySQLdConfig{"max_connections": "200"}, true))
+	patched := sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation]
+	require.NotEmpty(t, patched)
+
+	annotations = maps.Clone(staleTemplate.Annotations)
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	r.keepMySQLConfigRestart(cr, annotations)
+	assert.Equal(t, patched, annotations[mysqlConfigRestartAnnotation], "a template built from the stale cache keeps the restart")
 }

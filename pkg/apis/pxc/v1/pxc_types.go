@@ -246,7 +246,10 @@ const (
 
 type AutoConfigSpec struct {
 	Enabled *bool `json:"enabled,omitempty"`
+	// LoadType is the workload profile the configuration is calculated for.
+	// It is one of mostlyReads, someWrites, equalReadsWrites or heavyWrites and defaults to someWrites.
 	// +kubebuilder:validation:Enum=mostlyReads;someWrites;equalReadsWrites;heavyWrites
+	// +kubebuilder:default=someWrites
 	LoadType AutoConfigLoadType `json:"loadType,omitempty"`
 	// Version is the MySQL version the configuration is calculated for. It does
 	// not change which server is deployed. It must be MAJOR.MINOR.PATCH and is
@@ -1285,10 +1288,6 @@ func (cr *PerconaXtraDBCluster) CheckNSetDefaults(serverVersion *version.ServerV
 
 		if len(c.PXC.ImagePullPolicy) == 0 {
 			c.PXC.ImagePullPolicy = corev1.PullAlways
-		}
-
-		if c.PXC.AutoConfig.IsEnabled() && c.PXC.AutoConfig.LoadType == "" {
-			c.PXC.AutoConfig.LoadType = AutoConfigLoadTypeSomeWrites
 		}
 
 		c.PXC.VaultSecretName = c.VaultSecretName

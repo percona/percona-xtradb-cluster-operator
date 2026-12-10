@@ -171,6 +171,8 @@ type ReconcilePerconaXtraDBCluster struct {
 	warned sync.Map
 	// resourceVersion of each cluster's applied config Secret after our last write or direct read
 	appliedConfigVersions sync.Map
+	// value of mysqlConfigRestartAnnotation from each cluster's last restart patch
+	mysqlConfigRestarts sync.Map
 
 	certWaitPoll       time.Duration
 	certWaitTimeout    time.Duration

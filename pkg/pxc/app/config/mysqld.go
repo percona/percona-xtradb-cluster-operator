@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,9 +15,9 @@ import (
 const (
 	ProviderOptionsVariable = "wsrep_provider_options"
 	OtherGroupsKey          = "[other-groups]"
-)
 
-var loosePrefix = regexp.MustCompile(`^loose_`)
+	loosePrefix = "loose_"
+)
 
 type MySQLdConfig map[string]string
 
@@ -47,7 +46,7 @@ func ParseMySQLd(parts ...string) (MySQLdConfig, error) {
 						continue
 					}
 					name := NormalizeOptionName(k.Name())
-					delete(result, "loose_"+VariableName(name))
+					delete(result, loosePrefix+VariableName(name))
 					delete(result, VariableName(name))
 					result[name] = optionValue(k.Value())
 				}
@@ -151,7 +150,7 @@ func (c MySQLdConfig) Sets(name string) bool {
 	if _, ok := c[name]; ok {
 		return true
 	}
-	if _, ok := c["loose_"+name]; ok {
+	if _, ok := c[loosePrefix+name]; ok {
 		return true
 	}
 
@@ -224,12 +223,15 @@ func NormalizeOptionName(name string) string {
 	return strings.ReplaceAll(strings.TrimSpace(name), "-", "_")
 }
 
+// IsLooseOption reports whether the option has the loose_ or loose- prefix.
 func IsLooseOption(name string) bool {
-	return loosePrefix.MatchString(name)
+	return strings.HasPrefix(NormalizeOptionName(name), loosePrefix)
 }
 
+// VariableName returns the server variable an option sets: the name with
+// dashes turned into underscores and the loose_ or loose- prefix removed.
 func VariableName(name string) string {
-	return loosePrefix.ReplaceAllString(name, "")
+	return strings.TrimPrefix(NormalizeOptionName(name), loosePrefix)
 }
 
 func withMySQLdSection(part string) string {
@@ -257,11 +259,8 @@ func CanonicalValue(value string) string {
 		return expanded
 	}
 
-	switch strings.ToLower(value) {
-	case "true", "on":
-		return "ON"
-	case "false", "off":
-		return "OFF"
+	if b, ok := canonicalBool(value); ok {
+		return b
 	}
 
 	return value
@@ -309,9 +308,9 @@ func parseProviderOptions(value string) map[string]string {
 
 func canonicalBool(value string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "on", "true", "yes", "1":
+	case "on", "true", "1":
 		return "ON", true
-	case "off", "false", "no", "0":
+	case "off", "false", "0":
 		return "OFF", true
 	}
 	return "", false

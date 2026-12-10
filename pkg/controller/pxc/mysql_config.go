@@ -56,6 +56,10 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileMySQLConfig(ctx context.Context
 	}
 }
 
+// warnOnce records a warning event only when the message for this reason changes.
+// The event recorder does not make this redundant: its spam filter allows 25 events
+// and then 1 every 5 minutes per object and event type, not per reason, so a warning
+// repeated every reconcile would take that budget and drop other warnings for the cluster.
 func (r *ReconcilePerconaXtraDBCluster) warnOnce(ctx context.Context, cr *api.PerconaXtraDBCluster, reason, message string) {
 	key := string(cr.UID) + "/" + reason
 	if prev, ok := r.warned.Load(key); ok && prev == message {
@@ -258,10 +262,12 @@ func (r *ReconcilePerconaXtraDBCluster) recordMySQLConfig(
 		if sts.Spec.Template.Annotations == nil {
 			sts.Spec.Template.Annotations = make(map[string]string)
 		}
-		sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+		restartedAt := time.Now().UTC().Format(time.RFC3339Nano)
+		sts.Spec.Template.Annotations[mysqlConfigRestartAnnotation] = restartedAt
 		if err := r.client.Patch(ctx, sts, patch); err != nil {
 			return errors.Wrapf(err, "patch statefulset/%s", sts.Name)
 		}
+		r.mysqlConfigRestarts.Store(cr.UID, restartedAt)
 	}
 	return r.writeAppliedMySQLConfig(ctx, cr, conf)
 }

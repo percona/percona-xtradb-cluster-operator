@@ -2243,6 +2243,15 @@ var _ = Describe("CR validations", Ordered, func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("spec.pxc.autoConfig.loadType"))
 		})
+
+		It("defaults the load type to someWrites", func() {
+			cr := autoConfigCR("autoconfig-default-load-type", corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+			})
+			cr.Spec.PXC.AutoConfig.LoadType = ""
+			Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
+			Expect(cr.Spec.PXC.AutoConfig.LoadType).To(Equal(api.AutoConfigLoadTypeSomeWrites))
+		})
 	})
 })
 

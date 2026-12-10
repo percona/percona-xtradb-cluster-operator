@@ -1,5 +1,6 @@
 audit-log
 audit-log-manual
+auto-config
 auto-tuning
 allocator
 backup-storage-tls
@@ -21,6 +22,7 @@ demand-backup-encrypted-with-tls
 demand-backup-encrypted-with-tls-pxb
 demand-backup-encrypted-with-tls-s3
 demand-backup-local-s3
+demand-backup-incremental-pxb
 demand-backup-without-passwords
 extra-pvc
 haproxy

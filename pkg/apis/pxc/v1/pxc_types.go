@@ -217,8 +217,13 @@ type InitContainerSpec struct {
 	ContainerSecurityContext *corev1.SecurityContext      `json:"containerSecurityContext,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || (has(self.resources) && ((has(self.resources.limits) && 'cpu' in self.resources.limits) || (has(self.resources.requests) && 'cpu' in self.resources.requests)) && ((has(self.resources.limits) && 'memory' in self.resources.limits) || (has(self.resources.requests) && 'memory' in self.resources.requests)))",message="pxc.resources must set cpu and memory (via limits or requests) when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || sign(quantity(string(has(self.resources.limits) && 'cpu' in self.resources.limits ? self.resources.limits['cpu'] : self.resources.requests['cpu']))) == 1",message="pxc.resources cpu must be greater than 0 when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || quantity(string(has(self.resources.limits) && 'memory' in self.resources.limits ? self.resources.limits['memory'] : self.resources.requests['memory'])).compareTo(quantity('12Mi')) >= 0",message="pxc.resources memory must be at least 12Mi when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || (has(self.autoConfig.version) && size(self.autoConfig.version) > 0)",message="pxc.autoConfig.version is required when pxc.autoConfig.enabled is true"
 type PXCSpec struct {
 	AutoRecovery        *bool                `json:"autoRecovery,omitempty"`
+	AutoConfig          AutoConfigSpec       `json:"autoConfig,omitempty"`
 	ReplicationChannels []ReplicationChannel `json:"replicationChannels,omitempty"`
 	Expose              ServiceExpose        `json:"expose,omitempty"`
 	// +kubebuilder:validation:Minimum=1
@@ -249,6 +254,33 @@ type AuditLogUserFilter struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16384
 	Filter string `json:"filter"`
+}
+
+type AutoConfigLoadType string
+
+const (
+	AutoConfigLoadTypeMostlyReads      AutoConfigLoadType = "mostlyReads"
+	AutoConfigLoadTypeSomeWrites       AutoConfigLoadType = "someWrites"
+	AutoConfigLoadTypeEqualReadsWrites AutoConfigLoadType = "equalReadsWrites"
+	AutoConfigLoadTypeHeavyWrites      AutoConfigLoadType = "heavyWrites"
+)
+
+type AutoConfigSpec struct {
+	Enabled *bool `json:"enabled,omitempty"`
+	// LoadType is the workload profile the configuration is calculated for.
+	// It is one of mostlyReads, someWrites, equalReadsWrites or heavyWrites and defaults to someWrites.
+	// +kubebuilder:validation:Enum=mostlyReads;someWrites;equalReadsWrites;heavyWrites
+	// +kubebuilder:default=someWrites
+	LoadType AutoConfigLoadType `json:"loadType,omitempty"`
+	// Version is the MySQL version the configuration is calculated for. It does
+	// not change which server is deployed. It must be MAJOR.MINOR.PATCH and is
+	// required when autoConfig is enabled.
+	// +kubebuilder:validation:Pattern=`^\d+\.\d+\.\d+$`
+	Version string `json:"version,omitempty"`
+}
+
+func (s AutoConfigSpec) IsEnabled() bool {
+	return s.Enabled != nil && *s.Enabled
 }
 
 // ServiceExpose defines the configuration options for exposing a k8s Service.
@@ -381,6 +413,25 @@ type PXCScheduledBackupSchedule struct {
 	Retention *PXCScheduledBackupRetention `json:"retention,omitempty"`
 	// +kubebuilder:validation:Required
 	StorageName string `json:"storageName,omitempty"`
+	// Type selects what the backups produced by this schedule copy: "full"
+	// copies the whole dataset, "incremental" copies only the pages changed
+	// since the previous backup in the chain.
+	// Must be one of "full" or "incremental". Defaults to "full".
+	// +kubebuilder:validation:Enum=full;incremental
+	// +kubebuilder:default:=full
+	Type PXCBackupType `json:"type,omitempty"`
+}
+
+func (cr *PerconaXtraDBCluster) setScheduledBackupTypeDefaults() {
+	if cr.Spec.Backup == nil || cr.CompareVersionWith("1.21.0") < 0 {
+		return
+	}
+
+	for i := range cr.Spec.Backup.Schedule {
+		if cr.Spec.Backup.Schedule[i].Type == "" {
+			cr.Spec.Backup.Schedule[i].Type = BackupTypeFull
+		}
+	}
 }
 
 type PXCScheduledBackupRetentionType string
@@ -959,6 +1010,52 @@ type BackupStorageSpec struct {
 	ContainerOptions          *BackupContainerOptions           `json:"containerOptions,omitempty"`
 }
 
+// Equals reports whether two storage specs refer to the same backup destination.
+// This compares only the CRD fields, if you need to actually resolve the storage accounts,
+// use IsUsingSameStorage instead.
+func (s *BackupStorageSpec) Equals(other *BackupStorageSpec) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+
+	if s.Type != other.Type {
+		return false
+	}
+
+	switch s.Type {
+	case BackupStorageS3:
+		// Bucket names are unique within an endpoint, so the CRD fields already
+		// identify the destination and no secret has to be read.
+		return s.S3.equals(other.S3)
+	case BackupStorageAzure:
+		return s.Azure.equals(other.Azure)
+	default:
+		return false
+	}
+}
+
+func (b *BackupStorageS3Spec) equals(other *BackupStorageS3Spec) bool {
+	if b == nil || other == nil {
+		return b == other
+	}
+
+	return b.Bucket == other.Bucket &&
+		b.Prefix == other.Prefix &&
+		b.Region == other.Region &&
+		b.EndpointURL == other.EndpointURL
+}
+
+func (b *BackupStorageAzureSpec) equals(other *BackupStorageAzureSpec) bool {
+	if b == nil || other == nil {
+		return b == other
+	}
+
+	return b.ContainerPath == other.ContainerPath &&
+		b.Prefix == other.Prefix &&
+		b.Endpoint == other.Endpoint &&
+		b.azureStorageAccount == other.azureStorageAccount
+}
+
 type BackupContainerOptions struct {
 	Env  []corev1.EnvVar     `json:"env,omitempty"`
 	Args BackupContainerArgs `json:"args,omitempty"`
@@ -1126,7 +1223,15 @@ type BackupStorageAzureSpec struct {
 	StorageClass      string `json:"storageClass"`
 	BlockSize         int64  `json:"blockSize"`
 	Concurrency       int    `json:"concurrency"`
+
+	// Internal fields, used for verification purposes only during runtime.
+	// Not part of the CRD.
+	azureStorageAccount string `json:"-"`
 }
+
+// AzureStorageAccountNameKey is the key the Azure storage account name is held
+// under in a backup storage's credentials secret.
+const AzureStorageAccountNameKey = "AZURE_STORAGE_ACCOUNT_NAME"
 
 const (
 	AzureBlobStoragePrefix string = "azure://"
@@ -1560,6 +1665,8 @@ func (cr *PerconaXtraDBCluster) CheckNSetDefaults(serverVersion *version.ServerV
 				strg.Volume.reconcileOpts()
 			}
 		}
+
+		cr.setScheduledBackupTypeDefaults()
 	}
 
 	if len(c.Platform) == 0 {

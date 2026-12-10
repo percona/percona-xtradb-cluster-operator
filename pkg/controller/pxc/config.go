@@ -2,11 +2,16 @@ package pxc
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	k8sretry "k8s.io/client-go/util/retry"
@@ -80,16 +85,25 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileConfigMaps(ctx context.Context,
 func (r *ReconcilePerconaXtraDBCluster) reconcileAutotuneConfigMap(ctx context.Context, cr *api.PerconaXtraDBCluster) (controllerutil.OperationResult, error) {
 	autotuneCm := config.AutoTuneConfigMapName(cr.Name, naming.ComponentPXC)
 
-	_, ok := cr.Spec.PXC.Resources.Limits[corev1.ResourceMemory]
-	if !ok {
+	params, err := r.autoConfigParams(ctx, cr)
+	switch {
+	case errors.Is(err, config.ErrInsufficientStorage):
+		r.warnOnce(ctx, cr, naming.EventAutoConfigInsufficientStorage, err.Error())
+		return controllerutil.OperationResultNone, nil
+	case errors.Is(err, config.ErrVersionMismatch):
+		r.warnOnce(ctx, cr, naming.EventAutoConfigVersionMismatch, err.Error())
+		return controllerutil.OperationResultNone, nil
+	case err != nil:
+		return controllerutil.OperationResultNone, errors.Wrap(err, "calculate auto config")
+	}
+	r.clearWarnings(ctx, cr, naming.EventAutoConfigInsufficientStorage, naming.EventAutoConfigVersionMismatch)
+
+	if params == nil {
 		err := deleteConfigMapIfExists(ctx, r.client, cr, autotuneCm)
 		return controllerutil.OperationResultNone, errors.Wrap(err, "delete configmap")
 	}
 
-	configMap, err := config.NewAutoTuneConfigMap(cr, cr.Spec.PXC.Resources.Limits.Memory(), autotuneCm)
-	if err != nil {
-		return controllerutil.OperationResultNone, errors.Wrap(err, "new configmap")
-	}
+	configMap := config.NewAutoConfigMap(cr, autotuneCm, params.content)
 
 	err = k8s.SetControllerReference(cr, configMap, r.scheme)
 	if err != nil {
@@ -101,7 +115,143 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAutotuneConfigMap(ctx context.C
 		return res, errors.Wrap(err, "create or update configmap")
 	}
 
+	if res != controllerutil.OperationResultNone && params.fallbackReason != "" {
+		r.recorder.Event(cr, corev1.EventTypeWarning, naming.EventAutoConfigFallback,
+			fmt.Sprintf("falling back to autotune: %s", params.fallbackReason))
+	}
+
 	return res, nil
+}
+
+type autoConfigParams struct {
+	content        string
+	fallbackReason string
+}
+
+type autoConfigCacheKey struct{}
+
+type autoConfigCache struct {
+	done   bool
+	params *autoConfigParams
+	err    error
+}
+
+func withAutoConfigCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, autoConfigCacheKey{}, new(autoConfigCache))
+}
+
+func (r *ReconcilePerconaXtraDBCluster) autoConfigParams(ctx context.Context, cr *api.PerconaXtraDBCluster) (*autoConfigParams, error) {
+	c, ok := ctx.Value(autoConfigCacheKey{}).(*autoConfigCache)
+	if !ok {
+		return r.calculateAutoConfigParams(ctx, cr)
+	}
+	if !c.done {
+		c.params, c.err = r.calculateAutoConfigParams(ctx, cr)
+		c.done = true
+	}
+	return c.params, c.err
+}
+
+func (r *ReconcilePerconaXtraDBCluster) calculateAutoConfigParams(ctx context.Context, cr *api.PerconaXtraDBCluster) (*autoConfigParams, error) {
+	res := cr.Spec.PXC.Resources
+
+	if !cr.Spec.PXC.AutoConfig.IsEnabled() || cr.CompareVersionWith(liveConfigVersion) < 0 {
+		memory, ok := res.Limits[corev1.ResourceMemory]
+		if !ok {
+			return nil, nil
+		}
+		content, err := config.AutoTuneParams(cr, &memory)
+		if err != nil {
+			return nil, errors.Wrap(err, "autotune")
+		}
+		return &autoConfigParams{content: content}, nil
+	}
+
+	userConf, err := r.userMySQLConfig(ctx, cr)
+	if err != nil {
+		return nil, errors.Wrap(err, "get user configuration")
+	}
+
+	user, err := config.ParseMySQLd(userConf...)
+	if err != nil {
+		return nil, errors.Wrap(err, "parse user configuration")
+	}
+
+	if err := config.CheckVersionMatches(cr.Spec.PXC.AutoConfig.Version, cr.Status.PXC.Version); err != nil {
+		return nil, err
+	}
+
+	storage, err := r.dataVolumeCapacity(ctx, cr)
+	if err != nil {
+		return nil, errors.Wrap(err, "get data volume capacity")
+	}
+
+	memory := k8s.LimitOrRequest(res, corev1.ResourceMemory)
+	calculated, err := config.AutoConfigParams(config.AutoConfigRequest{
+		Version:  cr.Spec.PXC.AutoConfig.Version,
+		CPU:      k8s.LimitOrRequest(res, corev1.ResourceCPU),
+		Memory:   memory,
+		Storage:  storage,
+		LoadType: cr.Spec.PXC.AutoConfig.LoadType,
+		User:     user,
+	})
+	if errors.Is(err, config.ErrInsufficientStorage) {
+		return nil, err
+	}
+	if err != nil {
+		if memory == nil {
+			return nil, err
+		}
+		return autotuneFallback(cr, memory, err.Error())
+	}
+
+	return &autoConfigParams{content: calculated.String()}, nil
+}
+
+func autotuneFallback(cr *api.PerconaXtraDBCluster, memory *resource.Quantity, reason string) (*autoConfigParams, error) {
+	content, err := config.AutoTuneParams(cr, memory)
+	if err != nil {
+		return nil, errors.Wrap(err, "autotune")
+	}
+	return &autoConfigParams{content: content, fallbackReason: reason}, nil
+}
+
+func (r *ReconcilePerconaXtraDBCluster) userMySQLConfig(ctx context.Context, cr *api.PerconaXtraDBCluster) ([]string, error) {
+	nn := types.NamespacedName{Namespace: cr.Namespace, Name: config.CustomConfigMapName(cr.Name, naming.ComponentPXC)}
+
+	obj, err := r.getFirstExisting(ctx, nn, &corev1.Secret{}, &corev1.ConfigMap{})
+	if err != nil {
+		return nil, errors.Wrap(err, "get custom configuration")
+	}
+
+	if secret, ok := obj.(*corev1.Secret); ok {
+		data := make(map[string]string, len(secret.Data))
+		for k, v := range secret.Data {
+			data[k] = string(v)
+		}
+		return cnfFiles(data), nil
+	}
+
+	// the cached ConfigMap can predate this reconcile's write
+	if cr.Spec.PXC.Configuration != "" {
+		return []string{cr.Spec.PXC.Configuration}, nil
+	}
+
+	cm, ok := obj.(*corev1.ConfigMap)
+	if !ok || metav1.IsControlledBy(cm, cr) {
+		return nil, nil
+	}
+	return cnfFiles(cm.Data), nil
+}
+
+func cnfFiles(data map[string]string) []string {
+	var files []string
+	for _, name := range slices.Sorted(maps.Keys(data)) {
+		if strings.HasSuffix(name, ".cnf") {
+			files = append(files, data[name])
+		}
+	}
+	return files
 }
 
 func (r *ReconcilePerconaXtraDBCluster) reconcileCustomConfigMap(ctx context.Context, cr *api.PerconaXtraDBCluster) (controllerutil.OperationResult, error) {

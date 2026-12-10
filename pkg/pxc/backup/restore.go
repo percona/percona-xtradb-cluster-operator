@@ -17,6 +17,7 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
@@ -220,7 +221,9 @@ func RestoreJob(
 	cluster *api.PerconaXtraDBCluster,
 	initImage string,
 	scheme *runtime.Scheme,
-	destination api.PXCBackupDestination, pitr bool,
+	destination api.PXCBackupDestination,
+	incrementals []string,
+	pitr bool,
 ) (*batchv1.Job, error) {
 	if pitr && cr.Spec.PITR == nil {
 		return nil, errors.New("pitr restore job requested but spec.pitr is not set")
@@ -335,7 +338,7 @@ func RestoreJob(
 		}
 	}
 
-	envs, err := restoreJobEnvs(ctx, bcp, cr, cluster, destination, pitr)
+	envs, err := restoreJobEnvs(ctx, bcp, cr, cluster, destination, incrementals, pitr)
 	if err != nil {
 		return nil, errors.Wrap(err, "restore job envs")
 	}
@@ -423,6 +426,7 @@ func restoreJobEnvs(
 	cr *api.PerconaXtraDBClusterRestore,
 	cluster *api.PerconaXtraDBCluster,
 	destination api.PXCBackupDestination,
+	incrementals []string,
 	pitr bool,
 ) ([]corev1.EnvVar, error) {
 	if bcp.Status.GetStorageType(cluster) == api.BackupStorageFilesystem {
@@ -508,6 +512,13 @@ func restoreJobEnvs(
 		envs = append(envs, corev1.EnvVar{
 			Name:  "XTRABACKUP_ENABLED",
 			Value: "true",
+		})
+	}
+
+	if len(incrementals) > 0 {
+		envs = append(envs, corev1.EnvVar{
+			Name:  "BACKUP_INCREMENTALS_DEST",
+			Value: strings.Join(incrementals, ","),
 		})
 	}
 
@@ -831,11 +842,8 @@ func xtrabackupContainer(cr *api.PerconaXtraDBClusterRestore, cluster *api.Perco
 
 func xbMemoryUse(res corev1.ResourceRequirements) string {
 	var k8sQuantity resource.Quantity
-	if _, ok := res.Requests[corev1.ResourceMemory]; ok {
-		k8sQuantity = *res.Requests.Memory()
-	}
-	if _, ok := res.Limits[corev1.ResourceMemory]; ok {
-		k8sQuantity = *res.Limits.Memory()
+	if q := k8s.LimitOrRequest(res, corev1.ResourceMemory); q != nil {
+		k8sQuantity = *q
 	}
 
 	useMem := "100MB"

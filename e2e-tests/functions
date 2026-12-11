@@ -2647,6 +2647,7 @@ deploy_pmm_server() {
 		--set image.tag=${IMAGE_PMM_SERVER#*:} \
 		--set image.repository=${IMAGE_PMM_SERVER%:*} \
 		--set service.type=LoadBalancer \
+		--set secret.pmm_password="$(openssl rand -hex 16)" \
 		$additional_params \
 		--force
 

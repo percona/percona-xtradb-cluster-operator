@@ -27,9 +27,15 @@ const (
 )
 
 const (
-	EventStorageClassNotSupportResize = "StorageClassNotSupportResize"
-	EventExceededQuota                = "ExceededQuota"
-	EventPVCStorageSizeMismatch       = "PVCStorageSizeMismatch"
+	EventStorageClassNotSupportResize  = "StorageClassNotSupportResize"
+	EventExceededQuota                 = "ExceededQuota"
+	EventPVCStorageSizeMismatch        = "PVCStorageSizeMismatch"
+	EventAutoConfigFallback            = "AutoConfigFallback"
+	EventAutoConfigInsufficientStorage = "AutoConfigInsufficientStorage"
+	EventAutoConfigVersionMismatch     = "AutoConfigVersionMismatch"
+	EventMySQLConfigSyncFailed         = "MySQLConfigSyncFailed"
+	EventMySQLConfigApplied            = "MySQLConfigApplied"
+	EventMySQLConfigRestart            = "MySQLConfigRestart"
 )
 
 const (

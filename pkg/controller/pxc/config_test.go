@@ -276,7 +276,7 @@ func TestReconcileConfigMapsIsIdempotent(t *testing.T) {
 	assert.Equal(t, first, listConfigMaps(t, r.client))
 }
 
-func TestReconcileAutotuneConfigMap(t *testing.T) {
+func TestReconcileAutotuneConfigMapLegacy(t *testing.T) {
 	tests := map[string]struct {
 		limits        corev1.ResourceList
 		configuration string
@@ -305,7 +305,7 @@ func TestReconcileAutotuneConfigMap(t *testing.T) {
 		},
 		"too little memory": {
 			limits:     corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Mi")},
-			wantErrMsg: "new configmap",
+			wantErrMsg: "Not enough memory",
 		},
 	}
 

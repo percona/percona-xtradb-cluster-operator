@@ -178,6 +178,8 @@ spec:
               value: /tmp/scheduler-config.toml
             - name: PXC_READ_ONLY
               value: "false"
+            - name: SHARED_QUERY_RULES
+              value: "true"
           envFrom:
             - secretRef:
                 name: no-requests-env-vars-proxysql

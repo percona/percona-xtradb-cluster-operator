@@ -23,6 +23,10 @@ if [[ $PROXYSQL_VER == 2 ]]; then
 	tables_cmp_file="select-2"
 fi
 
+desc 'check shared query rules and migrate legacy defaults'
+retry 30 2 check_shared_query_rules "$cluster"
+test_query_rules_migration "$cluster"
+
 desc 'test missing passwords were created and present in internal secrets'
 empty_pwds=()
 wrong_pwds=()
@@ -118,6 +122,7 @@ run_mysql \
 	"-h $cluster-pxc -uroot -p'$newpass'"
 sleep 80
 compare_mysql_cmd "select-4" "SHOW TABLES;" "-h $cluster-proxysql -utestsync -p'$newpass'"
+retry 30 2 check_shared_query_rules "$cluster"
 
 pass=$(getSecretData "internal-some-name" "operator")
 desc 'check secret without operator'

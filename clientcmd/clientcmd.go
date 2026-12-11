@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"math"
+	"os"
+	"strconv"
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +25,11 @@ type Client interface {
 	IsPodRunning(ctx context.Context, namespace, podName string) (bool, error)
 	REST() restclient.Interface
 }
+
+const (
+	envQPS   = "PXCO_EXEC_CLIENT_QPS"
+	envBurst = "PXCO_EXEC_CLIENT_BURST"
+)
 
 type client struct {
 	client     corev1client.CoreV1Interface
@@ -42,6 +50,22 @@ func NewClient() (*client, error) {
 	restconfig, err := kubeconfig.ClientConfig()
 	if err != nil {
 		return nil, err
+	}
+
+	// Override client-go default rate limits (QPS 5, Burst 10) if requested.
+	if v := os.Getenv(envQPS); v != "" {
+		qps, err := strconv.ParseFloat(v, 32)
+		if err != nil || qps <= 0 || math.IsNaN(qps) || math.IsInf(qps, 0) {
+			return nil, errors.Errorf("invalid %s %q: must be a positive number", envQPS, v)
+		}
+		restconfig.QPS = float32(qps)
+	}
+	if v := os.Getenv(envBurst); v != "" {
+		burst, err := strconv.Atoi(v)
+		if err != nil || burst <= 0 {
+			return nil, errors.Errorf("invalid %s %q: must be a positive integer", envBurst, v)
+		}
+		restconfig.Burst = burst
 	}
 
 	// Create a Kubernetes core/v1 client.

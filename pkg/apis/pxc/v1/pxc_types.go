@@ -1143,6 +1143,31 @@ func (b *BackupStorageS3Spec) BucketURL() (string, error) {
 	return b.Bucket, nil
 }
 
+// BucketURLWithPrefix returns BucketURL with Prefix appended, in the format
+// `<bucket-name>[/<path>]/<prefix>`. A leading slash in Prefix is kept when
+// BucketURL has no path, as BucketAndPrefix does, so binlogs are stored under
+// the same key prefix as the backups. If Prefix is empty, BucketURL is
+// returned unchanged.
+func (b *BackupStorageS3Spec) BucketURLWithPrefix() (string, error) {
+	bucketURL, err := b.BucketURL()
+	if err != nil {
+		return "", err
+	}
+
+	p := strings.TrimRight(b.Prefix, "/")
+	if p == "" {
+		return bucketURL, nil
+	}
+
+	bucket, bucketPath, _ := strings.Cut(bucketURL, "/")
+	bucketPath = strings.TrimSuffix(bucketPath, "/")
+	if bucketPath != "" {
+		p = path.Clean(bucketPath + "/" + p)
+	}
+
+	return bucket + "/" + p, nil
+}
+
 // BucketAndPrefix returns bucket name and backup prefix from Bucket or EndpointURL if ForcePathStyle is set to true.
 // BackupStorageS3Spec.Bucket can contain backup path in format `<bucket-name>/<backup-prefix>`.
 func (b *BackupStorageS3Spec) BucketAndPrefix() (string, string, error) {

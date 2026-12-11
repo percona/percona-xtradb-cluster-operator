@@ -82,5 +82,6 @@ spec:
           credentialsSecret: s3-secret
           region: us-east-1
           bucket: operator-testing/binlogs
+          prefix: pitr
           endpointUrl: https://s3-storage-all-in-one.#namespace:8443/
           checksumAlgorithm: SHA256

@@ -709,13 +709,19 @@ func s3Envs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBClusterBa
 	if pitr {
 		bucket := ""
 		storageS3 := new(api.BackupStorageS3Spec)
+		binlogBucketURL := func(s3 *api.BackupStorageS3Spec) (string, error) {
+			if cluster.CompareVersionWith("1.21.0") >= 0 {
+				return s3.BucketURLWithPrefix()
+			}
+			return s3.BucketURL()
+		}
 		if bs := cr.Spec.PITR.BackupSource; bs != nil {
 			var err error
 			if bs.StorageName != "" {
 				storage, ok := cluster.Spec.Backup.Storages[bs.StorageName]
 				if ok {
 					storageS3 = storage.S3
-					bucket, err = storage.S3.BucketURL()
+					bucket, err = binlogBucketURL(storage.S3)
 					if err != nil {
 						return nil, errors.Wrap(err, "failed to get bucket url")
 					}
@@ -723,7 +729,7 @@ func s3Envs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBClusterBa
 			}
 			if bs.S3 != nil {
 				storageS3 = bs.S3
-				bucket, err = storageS3.BucketURL()
+				bucket, err = binlogBucketURL(storageS3)
 				if err != nil {
 					return nil, errors.Wrap(err, "failed to get bucket url")
 				}

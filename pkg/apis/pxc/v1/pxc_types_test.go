@@ -1184,3 +1184,26 @@ func TestExecuteConfigurationTemplate(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditLogManaged(t *testing.T) {
+	crWith := func(crVersion string, pxc *PXCSpec) *PerconaXtraDBCluster {
+		return &PerconaXtraDBCluster{Spec: PerconaXtraDBClusterSpec{CRVersion: crVersion, PXC: pxc}}
+	}
+	pxcAudit := func(enabled bool) *PXCSpec {
+		return &PXCSpec{AuditLog: &AuditLogSpec{Enabled: enabled}}
+	}
+
+	tests := []struct {
+		name string
+		cr   *PerconaXtraDBCluster
+		want bool
+	}{
+		{"disabled", crWith("1.21.0", pxcAudit(false)), false},
+		{"enabled", crWith("1.21.0", pxcAudit(true)), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.cr.AuditLogManaged())
+		})
+	}
+}

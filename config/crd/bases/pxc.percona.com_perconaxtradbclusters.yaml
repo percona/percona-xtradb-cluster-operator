@@ -8461,6 +8461,32 @@ spec:
                     additionalProperties:
                       type: string
                     type: object
+                  auditLog:
+                    properties:
+                      enabled:
+                        type: boolean
+                      filter:
+                        maxLength: 16384
+                        type: string
+                      userFilters:
+                        items:
+                          properties:
+                            filter:
+                              maxLength: 16384
+                              minLength: 1
+                              type: string
+                            user:
+                              pattern: ^[^@*|%]{1,32}@[^@*|]{1,255}$
+                              type: string
+                          required:
+                          - filter
+                          - user
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - user
+                        x-kubernetes-list-type: map
+                    type: object
                   autoConfig:
                     properties:
                       enabled:
@@ -11299,6 +11325,41 @@ spec:
             type: object
           status:
             properties:
+              auditLog:
+                properties:
+                  installAttemptGeneration:
+                    format: int64
+                    type: integer
+                  lastChecked:
+                    format: date-time
+                    type: string
+                  message:
+                    type: string
+                  pods:
+                    additionalProperties:
+                      properties:
+                        rotated:
+                          type: boolean
+                        rulesHash:
+                          type: string
+                        startedAt:
+                          format: date-time
+                          type: string
+                      type: object
+                    type: object
+                  ready:
+                    format: int32
+                    type: integer
+                  refusedRulesHash:
+                    type: string
+                  rulesHash:
+                    type: string
+                  size:
+                    format: int32
+                    type: integer
+                  state:
+                    type: string
+                type: object
               backup:
                 properties:
                   image:

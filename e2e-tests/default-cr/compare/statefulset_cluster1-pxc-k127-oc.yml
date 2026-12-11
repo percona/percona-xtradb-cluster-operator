@@ -82,6 +82,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - logrotate
           command:
@@ -109,6 +111,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - mysqld
           command:
@@ -290,6 +294,11 @@ spec:
             secretName: cluster1-mysql-init
         - emptyDir: {}
           name: bin
+        - configMap:
+            defaultMode: 420
+            name: cluster1-audit-flag
+            optional: true
+          name: audit-flag
   updateStrategy:
     type: OnDelete
   volumeClaimTemplates:

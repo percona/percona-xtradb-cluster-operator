@@ -6,6 +6,8 @@ set -o xtrace
 export PATH=$PATH:/opt/fluent-bit/bin
 
 LOGROTATE_SCHEDULE="${LOGROTATE_SCHEDULE:-0 0 * * *}"
+AUDIT_FLAG_FILE=/etc/percona-audit/managed
+AUDIT_LINK_DIR=/tmp/fluentbit/audit
 
 run_cron() {
 	local schedule="$1"
@@ -72,7 +74,7 @@ run_logrotate() {
 		done
 	fi
 
-	local logrotate_cmd="logrotate -s \"$logrotate_status_file\" \"$logrotate_conf_file\""
+	local logrotate_cmd="/opt/percona/logcollector/logrotate/run-logrotate.sh \"$logrotate_status_file\" \"$logrotate_conf_file\""
 	for additional_conf in "${logrotate_additional_conf_files[@]}"; do
 		logrotate_cmd="$logrotate_cmd \"$additional_conf\""
 	done
@@ -80,6 +82,43 @@ run_logrotate() {
 
 	set -o xtrace
 	run_cron "$LOGROTATE_SCHEDULE" "$logrotate_cmd"
+}
+
+sync_audit_link() {
+	local link="$AUDIT_LINK_DIR/audit_filter.log"
+	local target="$LOG_DATA_DIR/audit_filter.log"
+	local managed
+	if ! managed=$(cat "$AUDIT_FLAG_FILE" 2>/dev/null); then
+		return 0
+	fi
+	if [ "$managed" = "true" ]; then
+		if [ "$(readlink "$link" 2>/dev/null)" != "$target" ]; then
+			ln -sfn "$target" "$link"
+		fi
+	elif [ -L "$link" ]; then
+		rm -f "$link"
+	fi
+	return 0
+}
+
+audit_db_file() {
+	local db="$LOG_DATA_DIR/flb_audit.db"
+	local probe="$db.probe"
+	if ! head -c 131072 /dev/zero >"$probe"; then
+		echo "ERROR: cannot write to $LOG_DATA_DIR, audit log offsets are kept in /tmp" >&2
+		db=/tmp/flb_audit.db
+	fi
+	rm -f "$probe"
+	echo "$db"
+}
+
+watch_audit_flag() {
+	set +e
+	set +o xtrace
+	while true; do
+		sleep 5
+		sync_audit_link
+	done
 }
 
 run_fluentbit() {
@@ -96,6 +135,11 @@ run_fluentbit() {
 		fi
 	done
 	touch /tmp/fluentbit/custom/default.conf || true
+	export AUDIT_DB_FILE
+	AUDIT_DB_FILE="$(audit_db_file)"
+	mkdir -p "$AUDIT_LINK_DIR"
+	sync_audit_link
+	watch_audit_flag &
 
 	set -e
 	set -o xtrace

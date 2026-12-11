@@ -1,0 +1,50 @@
+apiVersion: pxc.percona.com/v1
+kind: PerconaXtraDBCluster
+metadata:
+  name: audit-manual
+  finalizers:
+    - percona.com/delete-pxc-pods-in-order
+spec:
+  crVersion: 1.20.0
+  initContainer:
+    image: percona/percona-xtradb-cluster-operator:1.20.0
+  secretsName: my-cluster-secrets
+  pxc:
+    size: 3
+    image: -pxc
+    resources:
+      requests:
+        memory: 0.1G
+        cpu: 100m
+      limits:
+        memory: "2G"
+        cpu: "1"
+    volumeSpec:
+      persistentVolumeClaim:
+        resources:
+          requests:
+            storage: 2Gi
+    affinity:
+      antiAffinityTopologyKey: "kubernetes.io/hostname"
+  haproxy:
+    enabled: true
+    size: 2
+    image: -haproxy
+    affinity:
+      antiAffinityTopologyKey: "kubernetes.io/hostname"
+  proxysql:
+    enabled: false
+  logcollector:
+    enabled: true
+    image: -logcollector
+    configuration: |
+      [INPUT]
+          Name             tail
+          Path             ${LOG_DATA_DIR}/audit_filter.log
+          Tag              own.audit
+          Refresh_Interval 5
+          DB               /tmp/flb_own_audit.db
+          read_from_head   false
+          Path_Key         own_file
+  pmm:
+    enabled: false

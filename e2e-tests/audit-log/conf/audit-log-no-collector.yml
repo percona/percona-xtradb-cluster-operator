@@ -1,0 +1,32 @@
+apiVersion: pxc.percona.com/v1
+kind: PerconaXtraDBCluster
+metadata:
+  name: audit-log-nolc
+  finalizers:
+    - percona.com/delete-pxc-pods-in-order
+spec:
+  secretsName: my-cluster-secrets
+  unsafeFlags:
+    pxcSize: true
+    proxySize: true
+  pxc:
+    size: 1
+    image: -pxc
+    auditLog:
+      enabled: true
+    volumeSpec:
+      persistentVolumeClaim:
+        resources:
+          requests:
+            storage: 2Gi
+  haproxy:
+    enabled: true
+    size: 1
+    image: -haproxy
+  proxysql:
+    enabled: false
+  logcollector:
+    enabled: false
+    image: -logcollector
+  pmm:
+    enabled: false

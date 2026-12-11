@@ -33,6 +33,9 @@ const (
 
 	LogRotateConfigVolumeName = "logrotate-config"
 	LogRotateConfigDir        = "/opt/percona/logcollector/logrotate/conf.d"
+
+	AuditFlagVolumeName = "audit-flag"
+	AuditFlagMountPath  = "/etc/percona-audit"
 )
 
 type Node struct {
@@ -557,6 +560,12 @@ func (c *Node) LogCollectorContainer(cr *api.PerconaXtraDBCluster, logPsecrets s
 		})
 	}
 
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		auditFlagMount := corev1.VolumeMount{Name: AuditFlagVolumeName, MountPath: AuditFlagMountPath}
+		logProcContainer.VolumeMounts = append(logProcContainer.VolumeMounts, auditFlagMount)
+		logRotContainer.VolumeMounts = append(logRotContainer.VolumeMounts, auditFlagMount)
+	}
+
 	return []corev1.Container{logProcContainer, logRotContainer}, nil
 }
 
@@ -790,6 +799,10 @@ func (c *Node) Volumes(ctx context.Context, podSpec *api.PodSpec, cr *api.Percon
 				})
 			}
 		}
+	}
+
+	if cr.CompareVersionWith("1.21.0") >= 0 && cr.Spec.LogCollector != nil && cr.Spec.LogCollector.Enabled {
+		vol.Volumes = append(vol.Volumes, app.GetConfigVolumes(AuditFlagVolumeName, config.AuditFlagConfigMapName(cr.Name)))
 	}
 
 	return vol, nil

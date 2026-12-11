@@ -122,14 +122,18 @@ check_sidecar_backup_preflight_failure() {
 	' "$test_dir/conf/${backup_name_aws}.yml" | kubectl_bin apply -f -
 	wait_backup "$name" Failed
 
-	local logs
-	logs=$(kubectl_bin logs "job/xb-$name")
-	if ! grep -qF "preflight defaults file \"$path\"" <<<"$logs"; then
-		echo "Backup $name did not report a preflight failure for $path"
+	local error
+	error=$(kubectl_bin get pxc-backup "$name" -o jsonpath='{.status.error}')
+	if ! grep -qF "preflight defaults file \"$path\"" <<<"$error"; then
+		echo "Backup $name did not report a preflight failure for $path: $error"
 		exit 1
 	fi
-	if [[ -n $included ]] && ! { grep -qF '[ERROR]' <<<"$logs" && grep -qF "$included" <<<"$logs"; }; then
-		echo "Backup $name did not report the error in included file $included"
+	if [[ -n $included ]] && ! { grep -qF '[ERROR]' <<<"$error" && grep -qF "$included" <<<"$error"; }; then
+		echo "Backup $name did not report the error in included file $included: $error"
+		exit 1
+	fi
+	if kubectl_bin get job "xb-$name" >/dev/null 2>&1; then
+		echo "Backup $name created a job although the preflight failed"
 		exit 1
 	fi
 }

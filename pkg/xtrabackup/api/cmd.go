@@ -55,6 +55,11 @@ func (cfg *BackupConfig) NewXtrabackupCmd(
 	return cmd, nil
 }
 
+func DefaultsFile(args []string) string {
+	_, path := withoutDefaultsFile(args)
+	return path
+}
+
 func withoutDefaultsFile(args []string) ([]string, string) {
 	var rest []string
 	var path string

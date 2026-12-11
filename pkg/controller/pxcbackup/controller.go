@@ -1,6 +1,7 @@
 package pxcbackup
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -40,6 +41,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
+	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
 
 // Add creates a new PerconaXtraDBClusterBackup Controller and adds it to the Manager. The Manager will set fields on the Controller
@@ -344,6 +346,11 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 			srcNode, err := pxc.GetHostForSidecarBackup(ctx, r.client, cluster)
 			if err != nil {
 				return batchv1.JobSpec{}, errors.Wrap(err, "failed to get primary pod dns name")
+			}
+			if cluster.CompareVersionWith("1.21.0") >= 0 && cr.Status.State == api.BackupNew {
+				if err := r.preflightDefaultsFile(ctx, cr, storage, srcNode); err != nil {
+					return batchv1.JobSpec{}, err
+				}
 			}
 			return xtrabackup.JobSpec(cr, cluster, job, initImage, srcNode)
 		}
@@ -827,6 +834,51 @@ func validateBackupOptions(cr *api.PerconaXtraDBClusterBackup, storage *api.Back
 		options = storage.ContainerOptions
 	}
 	return options.ValidateDefaultsFile()
+}
+
+func (r *ReconcilePerconaXtraDBClusterBackup) preflightDefaultsFile(
+	ctx context.Context,
+	cr *api.PerconaXtraDBClusterBackup,
+	storage *api.BackupStorageSpec,
+	host string,
+) error {
+	options := cr.Spec.ContainerOptions
+	if options == nil {
+		options = storage.ContainerOptions
+	}
+	if options == nil {
+		return nil
+	}
+	path := xbscapi.DefaultsFile(options.Args.Xtrabackup)
+	if path == "" {
+		return nil
+	}
+
+	podName, _, _ := strings.Cut(host, ".")
+	log := logf.FromContext(ctx).WithValues("pod", podName, "defaultsFile", path)
+
+	pod := new(corev1.Pod)
+	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: podName}, pod); err != nil {
+		log.Error(err, "Skipping defaults file preflight: failed to get the backup source pod")
+		return nil
+	}
+
+	cmd := []string{
+		"/bin/bash", "-c",
+		`xtrabackup "--defaults-file=$1" --print-defaults >/dev/null || echo "[ERROR] xtrabackup exited with code $?" >&2`,
+		"preflight", path,
+	}
+	var stderr bytes.Buffer
+	if err := r.clientcmd.Exec(pod, "xtrabackup", cmd, nil, nil, &stderr, false); err != nil {
+		log.Error(err, "Skipping defaults file preflight: failed to exec into the backup source pod")
+		return nil
+	}
+
+	output := strings.TrimSpace(stderr.String())
+	if strings.Contains(output, "[ERROR]") {
+		return errors.Errorf("preflight defaults file %q: %s", path, output)
+	}
+	return nil
 }
 
 func (r *ReconcilePerconaXtraDBClusterBackup) setFailedStatus(

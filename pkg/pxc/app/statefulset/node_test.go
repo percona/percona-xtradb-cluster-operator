@@ -2,6 +2,7 @@ package statefulset
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -135,6 +136,7 @@ func TestAppContainer(t *testing.T) {
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
 				c.Image = "percona/percona-xtradb-cluster:8.4.32"
+				c.Env = removeEnv(c.Env, "POD_NAMESPACE")
 				c.Env = append(c.Env, corev1.EnvVar{Name: "LD_PRELOAD", Value: "/usr/lib64/libjemalloc.so.2"})
 				return c
 			},
@@ -227,6 +229,26 @@ func TestAppContainer(t *testing.T) {
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
 				c.Env[9].Value = "mysql_native_password"
+				c.Env = removeEnv(c.Env, "POD_NAMESPACE")
+				return c
+			},
+		},
+		"cr <1.21 has no POD_NAMESPACE env": {
+			spec: api.PerconaXtraDBClusterSpec{
+				CRVersion: "1.20.0",
+				PXC: &api.PXCSpec{
+					PodSpec: &api.PodSpec{
+						Image:             "test-image",
+						ImagePullPolicy:   corev1.PullIfNotPresent,
+						LivenessProbes:    corev1.Probe{TimeoutSeconds: 5},
+						ReadinessProbes:   corev1.Probe{TimeoutSeconds: 15},
+						EnvVarsSecretName: "test-secret",
+					},
+				},
+			},
+			expectedContainer: func() corev1.Container {
+				c := defaultExpectedContainer()
+				c.Env = removeEnv(c.Env, "POD_NAMESPACE")
 				return c
 			},
 		},
@@ -295,11 +317,10 @@ func TestAppContainer(t *testing.T) {
 			},
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
-				idx := len(c.Env) - 3
-				c.Env = append(c.Env[:idx], append([]corev1.EnvVar{{
-					Name:  "PXC_SST_RETRY_COUNT",
-					Value: "3",
-				}}, c.Env[idx:]...)...)
+				idx := slices.IndexFunc(c.Env, func(e corev1.EnvVar) bool {
+					return e.Name == "DEFAULT_AUTHENTICATION_PLUGIN"
+				})
+				c.Env = slices.Insert(c.Env, idx, corev1.EnvVar{Name: "PXC_SST_RETRY_COUNT", Value: "3"})
 				return c
 			},
 		},
@@ -802,6 +823,10 @@ func TestJemallocPathForPXCImage(t *testing.T) {
 	}
 }
 
+func removeEnv(env []corev1.EnvVar, name string) []corev1.EnvVar {
+	return slices.DeleteFunc(env, func(e corev1.EnvVar) bool { return e.Name == name })
+}
+
 func defaultExpectedContainer() corev1.Container {
 	return corev1.Container{
 		Name:            "pxc",
@@ -849,6 +874,9 @@ func defaultExpectedContainer() corev1.Container {
 			{Name: "DEFAULT_AUTHENTICATION_PLUGIN", Value: "caching_sha2_password"},
 			{Name: "MYSQL_NOTIFY_SOCKET", Value: "/var/lib/mysql/notify.sock"},
 			{Name: "MYSQL_STATE_FILE", Value: "/var/lib/mysql/mysql.state"},
+			{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
+			}},
 		},
 		EnvFrom: []corev1.EnvFromSource{
 			{

@@ -4,10 +4,11 @@ function mysql_exec() {
 	local server="$1"
 	local query="$2"
 
-	mysql_pass=$(cat /etc/mysql/mysql-users-secret/xtrabackup 2>/dev/null || :)
+	local user="${PXC_USER:-xtrabackup}"
+	mysql_pass=$(cat "/etc/mysql/mysql-users-secret/${user}" 2>/dev/null || :)
 	MYSQL_PASSWORD="${mysql_pass:-$PXC_PASS}"
 
-	MYSQL_PWD=${MYSQL_PASSWORD} timeout 600 mysql -P33062 -h"${server}" -uxtrabackup -s -NB -e "${query}"
+	MYSQL_PWD=${MYSQL_PASSWORD} timeout 600 mysql -P33062 -h"${server}" -u"${user}" -s -NB -e "${query}"
 
 }
 

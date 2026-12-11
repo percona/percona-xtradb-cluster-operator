@@ -65,6 +65,17 @@ write_test_data() {
 	fi
 }
 
+check_pitr_user_restored() {
+	local mysql_host=$1
+
+	local privileges
+	privileges=$(run_mysql "SELECT CONCAT(Super_priv, Create_user_priv, Grant_priv) FROM mysql.user WHERE user='pitr-user';" "-h ${mysql_host} -uroot -proot_password")
+	if [[ ${privileges} != "YYN" ]]; then
+		echo "user pitr-user was not restored with its grants, got privileges: '${privileges}'"
+		exit 1
+	fi
+}
+
 main() {
 	create_infra $namespace
 	deploy_cert_manager
@@ -151,6 +162,7 @@ main() {
 	check_binlog_gap "on-pitr-local-s3-3"
 
 	write_data_for_pitr "$cluster" 100503 3
+	run_mysql "CREATE USER 'pitr-user'@'%' IDENTIFIED BY 'pitr-pass'; GRANT ALL ON *.* TO 'pitr-user'@'%';" "-h ${mysql_host} -uroot -proot_password"
 	sleep_with_log 65 # wait for one binlog collection cycle
 
 	gtid=$(get_gtid_executed ${mysql_host})
@@ -162,6 +174,8 @@ main() {
 
 	gtid=$(get_gtid_executed ${mysql_host})
 	log "[CASE 3]: gtid_executed (after restore): ${gtid}"
+
+	check_pitr_user_restored "${mysql_host}"
 
 	desc "[CASE 3] PiTR with latest using backupSource: OK"
 

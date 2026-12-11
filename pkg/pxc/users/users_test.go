@@ -161,7 +161,7 @@ func TestUpdate1150XtrabackupUser(t *testing.T) {
 	mock.ExpectExec("GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, m.Update1150XtrabackupUser("pass1", false))
+	require.NoError(t, m.Update1150XtrabackupUser("pass1", XtrabackupLegacyGrants(), false))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -174,7 +174,23 @@ func TestUpdate1150XtrabackupUser_WithHistoryExemption(t *testing.T) {
 	mock.ExpectExec("GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, m.Update1150XtrabackupUser("pass1", true))
+	require.NoError(t, m.Update1150XtrabackupUser("pass1", XtrabackupLegacyGrants(), true))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUpdate1150XtrabackupUser_ReducedGrants(t *testing.T) {
+	m, mock := newMockManager(t)
+
+	mock.ExpectExec("CREATE USER IF NOT EXISTS 'xtrabackup'@'%' IDENTIFIED BY ? PASSWORD EXPIRE NEVER").
+		WithArgs("pass1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'xtrabackup'@'%'").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	for _, grant := range XtrabackupGrants()[1:] {
+		mock.ExpectExec(grant).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+
+	require.NoError(t, m.Update1150XtrabackupUser("pass1", XtrabackupGrants(), false))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

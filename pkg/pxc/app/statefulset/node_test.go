@@ -134,6 +134,7 @@ func TestAppContainer(t *testing.T) {
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
 				c.Image = "percona/percona-xtradb-cluster:8.4.32"
+				c.Env = removeEnv(c.Env, "XTRABACKUP_REDUCED_GRANTS")
 				c.Env = removeEnv(c.Env, "POD_NAMESPACE")
 				c.Env = append(c.Env, corev1.EnvVar{Name: "LD_PRELOAD", Value: "/usr/lib64/libjemalloc.so.2"})
 				return c
@@ -226,6 +227,7 @@ func TestAppContainer(t *testing.T) {
 			},
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
+				c.Env = removeEnv(c.Env, "XTRABACKUP_REDUCED_GRANTS")
 				c.Env[9].Value = "mysql_native_password"
 				c.Env = removeEnv(c.Env, "POD_NAMESPACE")
 				return c
@@ -246,6 +248,7 @@ func TestAppContainer(t *testing.T) {
 			},
 			expectedContainer: func() corev1.Container {
 				c := defaultExpectedContainer()
+				c.Env = removeEnv(c.Env, "XTRABACKUP_REDUCED_GRANTS")
 				c.Env = removeEnv(c.Env, "POD_NAMESPACE")
 				return c
 			},
@@ -833,6 +836,7 @@ func defaultExpectedContainer() corev1.Container {
 			{Name: "DEFAULT_AUTHENTICATION_PLUGIN", Value: "caching_sha2_password"},
 			{Name: "MYSQL_NOTIFY_SOCKET", Value: "/var/lib/mysql/notify.sock"},
 			{Name: "MYSQL_STATE_FILE", Value: "/var/lib/mysql/mysql.state"},
+			{Name: "XTRABACKUP_REDUCED_GRANTS", Value: "true"},
 			{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
 			}},

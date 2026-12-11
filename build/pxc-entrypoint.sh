@@ -772,7 +772,7 @@ if [ "$1" = 'mysqld' ] && [ -z "$wantHelp" ]; then
 	grep -v wsrep_sst_auth "$CFG"
 fi
 
-POD_NAMESPACE=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)
+POD_NAMESPACE="${POD_NAMESPACE:-$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || printf '%s' '<namespace>')}"
 
 wsrep_start_position_opt=""
 if [ "$1" = 'mysqld' ] && [ -z "$wantHelp" ]; then

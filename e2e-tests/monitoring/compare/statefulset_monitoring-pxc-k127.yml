@@ -204,6 +204,11 @@ spec:
               value: /var/lib/mysql/mysql.state
             - name: XTRABACKUP_REDUCED_GRANTS
               value: "true"
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
           envFrom:
             - secretRef:
                 name: my-env-var-secrets

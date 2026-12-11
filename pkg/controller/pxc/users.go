@@ -954,13 +954,16 @@ func (r *ReconcilePerconaXtraDBCluster) syncPXCUsersWithProxySQL(ctx context.Con
 
 		var errb, outb bytes.Buffer
 
-		command := []string{"proxysql-admin", "--syncusers", "--add-query-rule"}
+		command := []string{"proxysql-admin", "--syncusers"}
 		if cr.Spec.ProxySQL.Scheduler.Enabled {
 			command = []string{
 				"percona-scheduler-admin",
 				"--config-file=" + statefulset.SchedulerConfigPath,
-				"--syncusers", "--add-query-rule",
+				"--syncusers",
 			}
+		}
+		if cr.CompareVersionWith("1.21.0") < 0 {
+			command = append(command, "--add-query-rule")
 		}
 
 		err = r.clientcmd.Exec(&pod, "proxysql", command, nil, &outb, &errb, false)

@@ -291,6 +291,13 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 		appc.Env = append(appc.Env, corev1.EnvVar{
 			Name:  "XTRABACKUP_REDUCED_GRANTS",
 			Value: "true",
+		}, corev1.EnvVar{
+			Name: "POD_NAMESPACE",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath: "metadata.namespace",
+				},
+			},
 		})
 	}
 

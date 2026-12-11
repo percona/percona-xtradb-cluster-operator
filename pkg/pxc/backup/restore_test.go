@@ -499,7 +499,7 @@ func TestRestoreJobEnvsPXCUser(t *testing.T) {
 				},
 			}
 
-			envs, err := restoreJobEnvs(t.Context(), bcp, cr, cluster, pxcv1.PXCBackupDestination("s3://backups/backup"), tt.pitr)
+			envs, err := restoreJobEnvs(t.Context(), bcp, cr, cluster, pxcv1.PXCBackupDestination("s3://backups/backup"), nil, tt.pitr)
 			require.NoError(t, err)
 
 			userIdx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "PXC_USER" })

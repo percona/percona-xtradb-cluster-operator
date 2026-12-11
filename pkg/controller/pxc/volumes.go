@@ -29,6 +29,41 @@ func validatePVCName(pvc corev1.PersistentVolumeClaim, sts *appsv1.StatefulSet) 
 	return strings.HasPrefix(pvc.Name, "datadir-"+sts.Name)
 }
 
+func (r *ReconcilePerconaXtraDBCluster) dataVolumeCapacity(ctx context.Context, cr *pxcv1.PerconaXtraDBCluster) (int64, error) {
+	vs := cr.Spec.PXC.VolumeSpec
+	if vs == nil || vs.PersistentVolumeClaim == nil {
+		if vs != nil && vs.EmptyDir != nil && vs.EmptyDir.SizeLimit != nil {
+			return vs.EmptyDir.SizeLimit.Value(), nil
+		}
+		return 0, nil
+	}
+
+	sts := statefulset.NewNode(cr).StatefulSet()
+	pvcList := new(corev1.PersistentVolumeClaimList)
+	if err := r.client.List(ctx, pvcList, &client.ListOptions{
+		Namespace:     cr.Namespace,
+		LabelSelector: labels.SelectorFromSet(naming.LabelsPXC(cr)),
+	}); err != nil {
+		return 0, errors.Wrap(err, "list PVCs")
+	}
+
+	var smallest int64
+	for _, pvc := range pvcList.Items {
+		if !validatePVCName(pvc, sts) {
+			continue
+		}
+		size := pvc.Status.Capacity.Storage().Value()
+		if size > 0 && (smallest == 0 || size < smallest) {
+			smallest = size
+		}
+	}
+	if smallest > 0 {
+		return smallest, nil
+	}
+	requested := vs.PersistentVolumeClaim.Resources.Requests[corev1.ResourceStorage]
+	return requested.Value(), nil
+}
+
 func (r *ReconcilePerconaXtraDBCluster) reconcilePersistentVolumes(ctx context.Context, cr *pxcv1.PerconaXtraDBCluster) (bool, error) {
 	pxcSet := statefulset.NewNode(cr)
 	sts := pxcSet.StatefulSet()

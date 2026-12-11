@@ -82,6 +82,11 @@ spec:
               value: /var/lib/mysql/notify.sock
             - name: MYSQL_STATE_FILE
               value: /var/lib/mysql/mysql.state
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
           envFrom:
             - secretRef:
                 name: emptydir-env-vars-pxc

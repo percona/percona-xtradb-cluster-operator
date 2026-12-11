@@ -363,7 +363,7 @@ func (r *ReconcilePerconaXtraDBCluster) manageOperatorAdminUser(ctx context.Cont
 	if cr.CompareVersionWith("1.6.0") >= 0 {
 		addr = cr.Name + "-pxc-unready." + cr.Namespace + ":33062"
 	}
-	um, err := users.NewManager(addr, users.Root, string(secrets.Data[users.Root]), cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+	um, err := users.NewManager(addr, users.Root, string(secrets.Data[users.Root]), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 	if err != nil {
 		return errors.Wrap(err, "new users manager")
 	}
@@ -1091,7 +1091,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateProxyUser(ctx context.Context, cr 
 	}
 
 	update := func(i int) error {
-		um, err := users.NewManager(cr.Name+"-proxysql-"+strconv.Itoa(i)+"."+cr.Name+"-proxysql-unready."+cr.Namespace+":6032", users.ProxyAdmin, string(internalSecrets.Data[users.ProxyAdmin]), cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+		um, err := users.NewManager(cr.Name+"-proxysql-"+strconv.Itoa(i)+"."+cr.Name+"-proxysql-unready."+cr.Namespace+":6032", users.ProxyAdmin, string(internalSecrets.Data[users.ProxyAdmin]), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 		if err != nil {
 			return errors.Wrap(err, "new users manager")
 		}
@@ -1183,7 +1183,7 @@ func getUserManager(cr *api.PerconaXtraDBCluster, secrets *corev1.Secret) (*user
 		addr = cr.Name + "-pxc-unready." + cr.Namespace + ":33062"
 	}
 
-	um, err := users.NewManager(addr, pxcUser, pxcPass, cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+	um, err := users.NewManager(addr, pxcUser, pxcPass, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 	if err != nil {
 		return nil, errors.Wrap(err, "new users manager")
 	}

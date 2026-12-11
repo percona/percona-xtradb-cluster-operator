@@ -163,11 +163,11 @@ func (c *HAProxy) AppContainer(ctx context.Context, _ client.Client, spec *api.P
 		rsCmd = "/usr/local/bin/readiness-check.sh"
 		lsCmd = "/usr/local/bin/liveness-check.sh"
 	}
-	appc.ReadinessProbe = &cr.Spec.HAProxy.ReadinessProbes
+	appc.ReadinessProbe = &cr.Spec.HAProxy.ReadinessProbe
 	appc.ReadinessProbe.Exec = &corev1.ExecAction{
 		Command: []string{rsCmd},
 	}
-	appc.LivenessProbe = &cr.Spec.HAProxy.LivenessProbes
+	appc.LivenessProbe = &cr.Spec.HAProxy.LivenessProbe
 	appc.LivenessProbe.Exec = &corev1.ExecAction{
 		Command: []string{lsCmd},
 	}
@@ -175,11 +175,11 @@ func (c *HAProxy) AppContainer(ctx context.Context, _ client.Client, spec *api.P
 	probsEnvs := []corev1.EnvVar{
 		{
 			Name:  "LIVENESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(cr.Spec.HAProxy.LivenessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(cr.Spec.HAProxy.LivenessProbe.TimeoutSeconds),
 		},
 		{
 			Name:  "READINESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(cr.Spec.HAProxy.ReadinessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(cr.Spec.HAProxy.ReadinessProbe.TimeoutSeconds),
 		},
 	}
 	appc.Env = append(appc.Env, probsEnvs...)

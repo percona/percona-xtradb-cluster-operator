@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -568,9 +570,148 @@ func TestCheckNSetDefaults(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("deprecated probe names are resolved before defaults", func(t *testing.T) {
+		ctx := t.Context()
+		cr := minimalCr.DeepCopy()
+		cr.Spec.PXC.ReadinessProbes = corev1.Probe{TimeoutSeconds: 9}
+
+		assert.NoError(t, cr.CheckNSetDefaults(nil, logf.FromContext(ctx)))
+		assert.Equal(t, int32(9), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
+		assert.Equal(t, int32(30), cr.Spec.PXC.ReadinessProbe.PeriodSeconds)
+	})
 }
 
 func int32Ptr(v int32) *int32 { return &v }
+
+func TestResolveDeprecatedProbes(t *testing.T) {
+	newCR := func() *PerconaXtraDBCluster {
+		return &PerconaXtraDBCluster{
+			Spec: PerconaXtraDBClusterSpec{
+				CRVersion: "1.21.0",
+				PXC: &PXCSpec{
+					PodSpec: &PodSpec{Enabled: true},
+				},
+				HAProxy: &HAProxySpec{
+					PodSpec: PodSpec{Enabled: true},
+				},
+				ProxySQL: &ProxySQLSpec{
+					PodSpec: PodSpec{Enabled: true},
+				},
+				PMM: &PMMSpec{},
+			},
+		}
+	}
+
+	t.Run("deprecated only is copied", func(t *testing.T) {
+		cr := newCR()
+		cr.Spec.PXC.LivenessProbes = corev1.Probe{TimeoutSeconds: 9, PeriodSeconds: 11}
+		cr.Spec.HAProxy.LivenessProbes = corev1.Probe{
+			ProbeHandler:   corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"x"}}},
+			TimeoutSeconds: 8,
+		}
+		cr.Spec.ProxySQL.ReadinessProbes = corev1.Probe{TimeoutSeconds: 7}
+		cr.Spec.PMM.ReadinessProbes = &corev1.Probe{TimeoutSeconds: 6}
+
+		cr.resolveDeprecatedProbes(logr.Discard())
+
+		assert.Equal(t, cr.Spec.PXC.LivenessProbes, cr.Spec.PXC.LivenessProbe)
+		assert.Equal(t, []string{"x"}, cr.Spec.HAProxy.LivenessProbe.Exec.Command)
+		assert.Equal(t, int32(8), cr.Spec.HAProxy.LivenessProbe.TimeoutSeconds)
+		assert.Equal(t, int32(7), cr.Spec.ProxySQL.ReadinessProbe.TimeoutSeconds)
+		require.NotNil(t, cr.Spec.PMM.ReadinessProbe)
+		assert.Equal(t, int32(6), cr.Spec.PMM.ReadinessProbe.TimeoutSeconds)
+	})
+
+	t.Run("new wins without merging", func(t *testing.T) {
+		cr := newCR()
+		cr.Spec.PXC.ReadinessProbes = corev1.Probe{TimeoutSeconds: 9, PeriodSeconds: 11}
+		cr.Spec.PXC.ReadinessProbe = corev1.Probe{TimeoutSeconds: 3}
+		cr.Spec.PMM.LivenessProbes = &corev1.Probe{TimeoutSeconds: 9}
+		cr.Spec.PMM.LivenessProbe = &corev1.Probe{TimeoutSeconds: 3}
+
+		cr.resolveDeprecatedProbes(logr.Discard())
+		cr.setProbesDefaults()
+
+		assert.Equal(t, int32(3), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
+		assert.Equal(t, int32(30), cr.Spec.PXC.ReadinessProbe.PeriodSeconds)
+		assert.Equal(t, int32(3), cr.Spec.PMM.LivenessProbe.TimeoutSeconds)
+	})
+
+	t.Run("legacy delay applies to the resolved probe", func(t *testing.T) {
+		cr := newCR()
+		cr.Spec.PXC.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
+		cr.Spec.PXC.LivenessInitialDelaySeconds = int32Ptr(42)
+
+		cr.resolveDeprecatedProbes(logr.Discard())
+		cr.setProbesDefaults()
+
+		assert.Equal(t, int32(42), cr.Spec.PXC.LivenessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(9), cr.Spec.PXC.LivenessProbe.TimeoutSeconds)
+	})
+
+	t.Run("absent sections do not panic", func(t *testing.T) {
+		cr := &PerconaXtraDBCluster{
+			Spec: PerconaXtraDBClusterSpec{
+				CRVersion: "1.21.0",
+				PXC: &PXCSpec{
+					PodSpec: &PodSpec{Enabled: true},
+				},
+			},
+		}
+
+		assert.NotPanics(t, func() { cr.resolveDeprecatedProbes(logr.Discard()) })
+	})
+
+	t.Run("proxysql below 1.21.0 is resolved", func(t *testing.T) {
+		cr := newCR()
+		cr.Spec.CRVersion = "1.20.0"
+		cr.Spec.ProxySQL.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
+
+		cr.resolveDeprecatedProbes(logr.Discard())
+
+		assert.Equal(t, int32(9), cr.Spec.ProxySQL.LivenessProbe.TimeoutSeconds)
+	})
+
+	t.Run("pmm empty deprecated probe stays non-nil", func(t *testing.T) {
+		cr := newCR()
+		cr.Spec.PMM.LivenessProbes = &corev1.Probe{}
+
+		cr.resolveDeprecatedProbes(logr.Discard())
+
+		assert.NotNil(t, cr.Spec.PMM.LivenessProbe)
+	})
+
+	t.Run("deprecation is logged only while initializing on 1.21.0+", func(t *testing.T) {
+		tests := map[string]struct {
+			status    AppState
+			crVersion string
+			wantLines int
+		}{
+			"init on 1.21.0":  {status: AppStateInit, crVersion: "1.21.0", wantLines: 1},
+			"ready on 1.21.0": {status: AppStateReady, crVersion: "1.21.0", wantLines: 0},
+			"init on 1.20.0":  {status: AppStateInit, crVersion: "1.20.0", wantLines: 0},
+		}
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				var lines []string
+				logger := funcr.New(func(prefix, args string) { lines = append(lines, args) }, funcr.Options{})
+
+				cr := newCR()
+				cr.Status.Status = tt.status
+				cr.Spec.CRVersion = tt.crVersion
+				cr.Spec.HAProxy.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
+
+				cr.resolveDeprecatedProbes(logger)
+
+				require.Len(t, lines, tt.wantLines)
+				if tt.wantLines > 0 {
+					assert.Contains(t, lines[0], "`.spec.haproxy.livenessProbes` is deprecated")
+				}
+			})
+		}
+	})
+}
 
 func TestSetProbesDefaults(t *testing.T) {
 	newCR := func() *PerconaXtraDBCluster {
@@ -600,7 +741,7 @@ func TestSetProbesDefaults(t *testing.T) {
 			TimeoutSeconds:      5,
 			SuccessThreshold:    1,
 			FailureThreshold:    3,
-		}, cr.Spec.PXC.LivenessProbes)
+		}, cr.Spec.PXC.LivenessProbe)
 
 		assert.Equal(t, corev1.Probe{
 			ProbeHandler:        corev1.ProbeHandler{},
@@ -609,7 +750,7 @@ func TestSetProbesDefaults(t *testing.T) {
 			TimeoutSeconds:      15,
 			SuccessThreshold:    1,
 			FailureThreshold:    5,
-		}, cr.Spec.PXC.ReadinessProbes)
+		}, cr.Spec.PXC.ReadinessProbe)
 
 		assert.Equal(t, corev1.Probe{
 			ProbeHandler:        corev1.ProbeHandler{},
@@ -618,7 +759,7 @@ func TestSetProbesDefaults(t *testing.T) {
 			TimeoutSeconds:      1,
 			SuccessThreshold:    1,
 			FailureThreshold:    3,
-		}, cr.Spec.HAProxy.ReadinessProbes)
+		}, cr.Spec.HAProxy.ReadinessProbe)
 
 		assert.Equal(t, corev1.Probe{
 			ProbeHandler:        corev1.ProbeHandler{},
@@ -627,7 +768,7 @@ func TestSetProbesDefaults(t *testing.T) {
 			TimeoutSeconds:      5,
 			SuccessThreshold:    1,
 			FailureThreshold:    4,
-		}, cr.Spec.HAProxy.LivenessProbes)
+		}, cr.Spec.HAProxy.LivenessProbe)
 
 		assert.Equal(t, corev1.Probe{
 			ProbeHandler:        corev1.ProbeHandler{},
@@ -636,7 +777,7 @@ func TestSetProbesDefaults(t *testing.T) {
 			TimeoutSeconds:      5,
 			SuccessThreshold:    1,
 			FailureThreshold:    3,
-		}, cr.Spec.ProxySQL.ReadinessProbes)
+		}, cr.Spec.ProxySQL.ReadinessProbe)
 
 		assert.Equal(t, corev1.Probe{
 			ProbeHandler:        corev1.ProbeHandler{},
@@ -645,30 +786,30 @@ func TestSetProbesDefaults(t *testing.T) {
 			TimeoutSeconds:      5,
 			SuccessThreshold:    1,
 			FailureThreshold:    4,
-		}, cr.Spec.ProxySQL.LivenessProbes)
+		}, cr.Spec.ProxySQL.LivenessProbe)
 	})
 
 	t.Run("partial overrides are preserved and the rest defaulted", func(t *testing.T) {
 		cr := newCR()
-		cr.Spec.PXC.ReadinessProbes.TimeoutSeconds = 99
-		cr.Spec.HAProxy.LivenessProbes.FailureThreshold = 7
-		cr.Spec.ProxySQL.ReadinessProbes.PeriodSeconds = 42
+		cr.Spec.PXC.ReadinessProbe.TimeoutSeconds = 99
+		cr.Spec.HAProxy.LivenessProbe.FailureThreshold = 7
+		cr.Spec.ProxySQL.ReadinessProbe.PeriodSeconds = 42
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, int32(99), cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
-		assert.Equal(t, int32(15), cr.Spec.PXC.ReadinessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(30), cr.Spec.PXC.ReadinessProbes.PeriodSeconds)
-		assert.Equal(t, int32(5), cr.Spec.PXC.ReadinessProbes.FailureThreshold)
+		assert.Equal(t, int32(99), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
+		assert.Equal(t, int32(15), cr.Spec.PXC.ReadinessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(30), cr.Spec.PXC.ReadinessProbe.PeriodSeconds)
+		assert.Equal(t, int32(5), cr.Spec.PXC.ReadinessProbe.FailureThreshold)
 
-		assert.Equal(t, int32(7), cr.Spec.HAProxy.LivenessProbes.FailureThreshold)
-		assert.Equal(t, int32(60), cr.Spec.HAProxy.LivenessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(30), cr.Spec.HAProxy.LivenessProbes.PeriodSeconds)
-		assert.Equal(t, int32(5), cr.Spec.HAProxy.LivenessProbes.TimeoutSeconds)
+		assert.Equal(t, int32(7), cr.Spec.HAProxy.LivenessProbe.FailureThreshold)
+		assert.Equal(t, int32(60), cr.Spec.HAProxy.LivenessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(30), cr.Spec.HAProxy.LivenessProbe.PeriodSeconds)
+		assert.Equal(t, int32(5), cr.Spec.HAProxy.LivenessProbe.TimeoutSeconds)
 
-		assert.Equal(t, int32(42), cr.Spec.ProxySQL.ReadinessProbes.PeriodSeconds)
-		assert.Equal(t, int32(15), cr.Spec.ProxySQL.ReadinessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(5), cr.Spec.ProxySQL.ReadinessProbes.TimeoutSeconds)
+		assert.Equal(t, int32(42), cr.Spec.ProxySQL.ReadinessProbe.PeriodSeconds)
+		assert.Equal(t, int32(15), cr.Spec.ProxySQL.ReadinessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(5), cr.Spec.ProxySQL.ReadinessProbe.TimeoutSeconds)
 	})
 
 	t.Run("fully supplied values are preserved as-is", func(t *testing.T) {
@@ -680,21 +821,21 @@ func TestSetProbesDefaults(t *testing.T) {
 			SuccessThreshold:    1,
 			FailureThreshold:    44,
 		}
-		cr.Spec.PXC.LivenessProbes = *full.DeepCopy()
-		cr.Spec.PXC.ReadinessProbes = *full.DeepCopy()
-		cr.Spec.HAProxy.LivenessProbes = *full.DeepCopy()
-		cr.Spec.HAProxy.ReadinessProbes = *full.DeepCopy()
-		cr.Spec.ProxySQL.LivenessProbes = *full.DeepCopy()
-		cr.Spec.ProxySQL.ReadinessProbes = *full.DeepCopy()
+		cr.Spec.PXC.LivenessProbe = *full.DeepCopy()
+		cr.Spec.PXC.ReadinessProbe = *full.DeepCopy()
+		cr.Spec.HAProxy.LivenessProbe = *full.DeepCopy()
+		cr.Spec.HAProxy.ReadinessProbe = *full.DeepCopy()
+		cr.Spec.ProxySQL.LivenessProbe = *full.DeepCopy()
+		cr.Spec.ProxySQL.ReadinessProbe = *full.DeepCopy()
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, full, cr.Spec.PXC.LivenessProbes)
-		assert.Equal(t, full, cr.Spec.PXC.ReadinessProbes)
-		assert.Equal(t, full, cr.Spec.HAProxy.LivenessProbes)
-		assert.Equal(t, full, cr.Spec.HAProxy.ReadinessProbes)
-		assert.Equal(t, full, cr.Spec.ProxySQL.LivenessProbes)
-		assert.Equal(t, full, cr.Spec.ProxySQL.ReadinessProbes)
+		assert.Equal(t, full, cr.Spec.PXC.LivenessProbe)
+		assert.Equal(t, full, cr.Spec.PXC.ReadinessProbe)
+		assert.Equal(t, full, cr.Spec.HAProxy.LivenessProbe)
+		assert.Equal(t, full, cr.Spec.HAProxy.ReadinessProbe)
+		assert.Equal(t, full, cr.Spec.ProxySQL.LivenessProbe)
+		assert.Equal(t, full, cr.Spec.ProxySQL.ReadinessProbe)
 	})
 
 	t.Run("HAProxy probes are untouched when HAProxy is not enabled", func(t *testing.T) {
@@ -703,8 +844,8 @@ func TestSetProbesDefaults(t *testing.T) {
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, corev1.Probe{}, cr.Spec.HAProxy.LivenessProbes)
-		assert.Equal(t, corev1.Probe{}, cr.Spec.HAProxy.ReadinessProbes)
+		assert.Equal(t, corev1.Probe{}, cr.Spec.HAProxy.LivenessProbe)
+		assert.Equal(t, corev1.Probe{}, cr.Spec.HAProxy.ReadinessProbe)
 	})
 
 	t.Run("ProxySQL probes are untouched when ProxySQL is not enabled", func(t *testing.T) {
@@ -713,8 +854,8 @@ func TestSetProbesDefaults(t *testing.T) {
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.LivenessProbes)
-		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.ReadinessProbes)
+		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.LivenessProbe)
+		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.ReadinessProbe)
 	})
 
 	t.Run("ProxySQL probes are untouched below the 1.21.0 version gate", func(t *testing.T) {
@@ -723,8 +864,8 @@ func TestSetProbesDefaults(t *testing.T) {
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.LivenessProbes)
-		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.ReadinessProbes)
+		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.LivenessProbe)
+		assert.Equal(t, corev1.Probe{}, cr.Spec.ProxySQL.ReadinessProbe)
 	})
 
 	t.Run("ProxySQL probes get defaults at and above the 1.21.0 version gate", func(t *testing.T) {
@@ -733,28 +874,28 @@ func TestSetProbesDefaults(t *testing.T) {
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, int32(15), cr.Spec.ProxySQL.ReadinessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(60), cr.Spec.ProxySQL.LivenessProbes.InitialDelaySeconds)
+		assert.Equal(t, int32(15), cr.Spec.ProxySQL.ReadinessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(60), cr.Spec.ProxySQL.LivenessProbe.InitialDelaySeconds)
 	})
 
 	t.Run("legacy initial delay fields take precedence over the probe struct", func(t *testing.T) {
 		cr := newCR()
 		cr.Spec.PXC.LivenessInitialDelaySeconds = int32Ptr(123)
 		cr.Spec.PXC.ReadinessInitialDelaySeconds = int32Ptr(234)
-		cr.Spec.PXC.LivenessProbes.InitialDelaySeconds = 999
-		cr.Spec.PXC.ReadinessProbes.InitialDelaySeconds = 999
+		cr.Spec.PXC.LivenessProbe.InitialDelaySeconds = 999
+		cr.Spec.PXC.ReadinessProbe.InitialDelaySeconds = 999
 
 		cr.Spec.HAProxy.LivenessInitialDelaySeconds = int32Ptr(321)
 		cr.Spec.HAProxy.ReadinessInitialDelaySeconds = int32Ptr(432)
-		cr.Spec.HAProxy.LivenessProbes.InitialDelaySeconds = 999
-		cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds = 999
+		cr.Spec.HAProxy.LivenessProbe.InitialDelaySeconds = 999
+		cr.Spec.HAProxy.ReadinessProbe.InitialDelaySeconds = 999
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, int32(123), cr.Spec.PXC.LivenessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(234), cr.Spec.PXC.ReadinessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(321), cr.Spec.HAProxy.LivenessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(432), cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds)
+		assert.Equal(t, int32(123), cr.Spec.PXC.LivenessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(234), cr.Spec.PXC.ReadinessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(321), cr.Spec.HAProxy.LivenessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(432), cr.Spec.HAProxy.ReadinessProbe.InitialDelaySeconds)
 	})
 
 	t.Run("legacy initial delay fields explicitly set to zero are honored, not defaulted", func(t *testing.T) {
@@ -766,27 +907,27 @@ func TestSetProbesDefaults(t *testing.T) {
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, int32(0), cr.Spec.PXC.LivenessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(0), cr.Spec.PXC.ReadinessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(0), cr.Spec.HAProxy.LivenessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(0), cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds)
+		assert.Equal(t, int32(0), cr.Spec.PXC.LivenessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(0), cr.Spec.PXC.ReadinessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(0), cr.Spec.HAProxy.LivenessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(0), cr.Spec.HAProxy.ReadinessProbe.InitialDelaySeconds)
 
 		// the rest of the fields are still defaulted normally
-		assert.Equal(t, int32(5), cr.Spec.PXC.LivenessProbes.TimeoutSeconds)
-		assert.Equal(t, int32(5), cr.Spec.HAProxy.LivenessProbes.TimeoutSeconds)
+		assert.Equal(t, int32(5), cr.Spec.PXC.LivenessProbe.TimeoutSeconds)
+		assert.Equal(t, int32(5), cr.Spec.HAProxy.LivenessProbe.TimeoutSeconds)
 	})
 
 	t.Run("supplied InitialDelaySeconds is preserved when no legacy field is set", func(t *testing.T) {
 		cr := newCR()
-		cr.Spec.PXC.LivenessProbes.InitialDelaySeconds = 77
-		cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds = 88
-		cr.Spec.ProxySQL.LivenessProbes.InitialDelaySeconds = 99
+		cr.Spec.PXC.LivenessProbe.InitialDelaySeconds = 77
+		cr.Spec.HAProxy.ReadinessProbe.InitialDelaySeconds = 88
+		cr.Spec.ProxySQL.LivenessProbe.InitialDelaySeconds = 99
 
 		cr.setProbesDefaults()
 
-		assert.Equal(t, int32(77), cr.Spec.PXC.LivenessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(88), cr.Spec.HAProxy.ReadinessProbes.InitialDelaySeconds)
-		assert.Equal(t, int32(99), cr.Spec.ProxySQL.LivenessProbes.InitialDelaySeconds)
+		assert.Equal(t, int32(77), cr.Spec.PXC.LivenessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(88), cr.Spec.HAProxy.ReadinessProbe.InitialDelaySeconds)
+		assert.Equal(t, int32(99), cr.Spec.ProxySQL.LivenessProbe.InitialDelaySeconds)
 	})
 }
 

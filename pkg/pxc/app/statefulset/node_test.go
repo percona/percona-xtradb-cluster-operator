@@ -34,10 +34,10 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:           "test-image",
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 						EnvVarsSecretName: "test-secret",
@@ -56,10 +56,10 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:           "test-image",
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 						EnvVarsSecretName: "test-secret",
@@ -83,8 +83,8 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:             "percona/percona-xtradb-cluster:8.4.32",
 						ImagePullPolicy:   corev1.PullIfNotPresent,
-						LivenessProbes:    corev1.Probe{TimeoutSeconds: 5},
-						ReadinessProbes:   corev1.Probe{TimeoutSeconds: 15},
+						LivenessProbe:     corev1.Probe{TimeoutSeconds: 5},
+						ReadinessProbe:    corev1.Probe{TimeoutSeconds: 15},
 						EnvVarsSecretName: "test-secret",
 					},
 				},
@@ -104,8 +104,8 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:             "percona/percona-xtradb-cluster:8.0.35",
 						ImagePullPolicy:   corev1.PullIfNotPresent,
-						LivenessProbes:    corev1.Probe{TimeoutSeconds: 5},
-						ReadinessProbes:   corev1.Probe{TimeoutSeconds: 15},
+						LivenessProbe:     corev1.Probe{TimeoutSeconds: 5},
+						ReadinessProbe:    corev1.Probe{TimeoutSeconds: 15},
 						EnvVarsSecretName: "test-secret",
 					},
 				},
@@ -125,8 +125,8 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:             "percona/percona-xtradb-cluster:8.4.32",
 						ImagePullPolicy:   corev1.PullIfNotPresent,
-						LivenessProbes:    corev1.Probe{TimeoutSeconds: 5},
-						ReadinessProbes:   corev1.Probe{TimeoutSeconds: 15},
+						LivenessProbe:     corev1.Probe{TimeoutSeconds: 5},
+						ReadinessProbe:    corev1.Probe{TimeoutSeconds: 15},
 						EnvVarsSecretName: "test-secret",
 					},
 				},
@@ -147,10 +147,10 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:           "test-image",
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 						EnvVarsSecretName: "test-secret",
@@ -174,10 +174,10 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:           "test-image",
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 						EnvVarsSecretName: "test-secret",
@@ -214,10 +214,10 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:           "test-image",
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 						EnvVarsSecretName: "test-secret",
@@ -238,8 +238,8 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:             "test-image",
 						ImagePullPolicy:   corev1.PullIfNotPresent,
-						LivenessProbes:    corev1.Probe{TimeoutSeconds: 5},
-						ReadinessProbes:   corev1.Probe{TimeoutSeconds: 15},
+						LivenessProbe:     corev1.Probe{TimeoutSeconds: 5},
+						ReadinessProbe:    corev1.Probe{TimeoutSeconds: 15},
 						EnvVarsSecretName: "test-secret",
 					},
 				},
@@ -257,10 +257,10 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:           "test-image",
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 						EnvVarsSecretName: "test-secret",
@@ -307,8 +307,8 @@ func TestAppContainer(t *testing.T) {
 					PodSpec: &api.PodSpec{
 						Image:             "test-image",
 						ImagePullPolicy:   corev1.PullIfNotPresent,
-						LivenessProbes:    corev1.Probe{TimeoutSeconds: 5},
-						ReadinessProbes:   corev1.Probe{TimeoutSeconds: 15},
+						LivenessProbe:     corev1.Probe{TimeoutSeconds: 5},
+						ReadinessProbe:    corev1.Probe{TimeoutSeconds: 15},
 						EnvVarsSecretName: "test-secret",
 					},
 				},

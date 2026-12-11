@@ -128,13 +128,13 @@ spec:
 #      iam.amazonaws.com/role: role-arn
 #    labels:
 #      rack: rack-22
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 15
 #      periodSeconds: 30
 #      successThreshold: 1
 #      failureThreshold: 5
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 300
 #      timeoutSeconds: 5
 #      periodSeconds: 10
@@ -287,13 +287,13 @@ spec:
 #      iam.amazonaws.com/role: role-arn
 #    labels:
 #      rack: rack-22
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 1
 #      periodSeconds: 5
 #      successThreshold: 1
 #      failureThreshold: 3
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 60
 #      timeoutSeconds: 5
 #      periodSeconds: 30
@@ -475,13 +475,13 @@ spec:
 #      nodeCheckIntervalMilliseconds: 2000
 #      maxConnections: 1000
 #    schedulerName: mycustom-scheduler
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 5
 #      periodSeconds: 5
 #      successThreshold: 1
 #      failureThreshold: 3
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 60
 #      timeoutSeconds: 5
 #      periodSeconds: 30
@@ -659,13 +659,13 @@ spec:
 #    proxysqlParams: "--custom-labels=CUSTOM-LABELS"
 #    containerSecurityContext:
 #      privileged: false
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 15
 #      periodSeconds: 30
 #      successThreshold: 1
 #      failureThreshold: 5
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 300
 #      timeoutSeconds: 5
 #      periodSeconds: 10

@@ -272,8 +272,8 @@ func (r *ReconcilePerconaXtraDBCluster) smartUpdate(ctx context.Context, sfs api
 	log.Info("primary pod", "pod", primary)
 
 	waitLimit := 2 * 60 * 60 // 2 hours
-	if cr.Spec.PXC.LivenessProbes.InitialDelaySeconds != api.DefaultInitialDelaySeconds {
-		waitLimit = int(cr.Spec.PXC.LivenessProbes.InitialDelaySeconds)
+	if cr.Spec.PXC.LivenessProbe.InitialDelaySeconds != api.DefaultInitialDelaySeconds {
+		waitLimit = int(cr.Spec.PXC.LivenessProbe.InitialDelaySeconds)
 	} else if cr.Spec.PXC.LivenessInitialDelaySeconds != nil {
 		waitLimit = int(*cr.Spec.PXC.LivenessInitialDelaySeconds)
 	}
@@ -472,7 +472,7 @@ func (r *ReconcilePerconaXtraDBCluster) waitPXCSynced(ctx context.Context, cr *a
 		port = int32(33062)
 	}
 
-	database, err := queries.New(ctx, r.client, cr.Namespace, secrets, users.Root, host, port, cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+	database, err := queries.New(ctx, r.client, cr.Namespace, secrets, users.Root, host, port, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 	if err != nil {
 		return errors.Wrap(err, "failed to access PXC database")
 	}

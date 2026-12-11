@@ -48,7 +48,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileBinlogCollector(ctx context.Con
 		return errors.Wrapf(err, "set controller reference for binlog collector deployment '%s'", collector.Name)
 	}
 
-	if err := r.createOrUpdate(ctx, &collector); err != nil {
+	if _, err := r.createOrUpdate(ctx, &collector); err != nil {
 		return errors.Wrap(err, "create or update binlog collector")
 	}
 

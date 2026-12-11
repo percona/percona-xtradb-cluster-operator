@@ -6,6 +6,7 @@ GIT_BRANCH=${VERSION:-$(git rev-parse --abbrev-ref HEAD | sed -e 's^/^-^g; s^[.]
 API="pxc.percona.com/v1"
 OPERATOR_VERSION="$(grep 'crVersion' $(realpath $(dirname ${BASH_SOURCE[0]})/../deploy/cr.yaml) | awk '{print $2}')"
 MYSQL_VERSION=${MYSQL_VERSION:-"8.4"}
+MYSQL_AUTOCONFIG_VERSION=${MYSQL_AUTOCONFIG_VERSION:-"${MYSQL_VERSION}.0"}
 SKIP_REMOTE_BACKUPS=${SKIP_REMOTE_BACKUPS:-1}
 CERT_MANAGER_VER="1.20.2"
 SEAWEEDFS_VER="4.47.0"
@@ -525,7 +526,9 @@ compare_kubectl() {
 		expected_result=${expected_result//.yml/-eks.yml}
 	fi
 
-	if [[ $IMAGE_PXC =~ 8\.0 ]] && [ -f ${expected_result//.yml/-80.yml} ]; then
+	if [[ $IMAGE_PXC =~ 5\.7 ]] && [ -f ${expected_result//.yml/-57.yml} ]; then
+		expected_result=${expected_result//.yml/-57.yml}
+	elif [[ $IMAGE_PXC =~ 8\.0 ]] && [ -f ${expected_result//.yml/-80.yml} ]; then
 		expected_result=${expected_result//.yml/-80.yml}
 	elif [[ $IMAGE_PXC =~ 8\.4 ]] && [ -f ${expected_result//.yml/-84.yml} ]; then
 		expected_result=${expected_result//.yml/-84.yml}
@@ -607,6 +610,8 @@ compare_kubectl() {
 			del(.. | select(has("volume.kubernetes.io/selected-node"))."volume.kubernetes.io/selected-node") |
 			del(.. | select(has("percona.com/last-config-hash"))."percona.com/last-config-hash") |
 			del(.. | select(has("percona.com/configuration-hash"))."percona.com/configuration-hash") |
+			del(.. | select(has("percona.com/mysql-config-restarted-at"))."percona.com/mysql-config-restarted-at") |
+			del(.. | select(has("percona.com/logcollector-config-hash"))."percona.com/logcollector-config-hash") |
 			del(.. | select(has("percona.com/env-secret-config-hash"))."percona.com/env-secret-config-hash") |
 			del(.. | select(has("percona.com/ssl-hash"))."percona.com/ssl-hash") |
 			del(.. | select(has("percona.com/ssl-internal-hash"))."percona.com/ssl-internal-hash") |
@@ -1232,8 +1237,16 @@ cat_config() {
 		| $sed -e "s#image:.*-logcollector\$#image: $IMAGE_LOGCOLLECTOR#" \
 		| $sed -e "s~s3-storage-all-in-one.#namespace~s3-storage-all-in-one.$namespace~" \
 		| $sed -e "s#apply:.*#apply: Never#" \
-		| $sed -e "s#claimName:..*-backup-pvc\$#claimName: $pvc_name#"
+		| $sed -e "s#claimName:..*-backup-pvc\$#claimName: $pvc_name#" \
+		| set_autoconfig_version "$input_file"
+}
 
+set_autoconfig_version() {
+	if grep -q 'autoConfig:' "$1"; then
+		yq eval '(select(.spec.pxc.autoConfig != null) | .spec.pxc.autoConfig.version) = "'"${MYSQL_AUTOCONFIG_VERSION}"'"' -
+	else
+		cat
+	fi
 }
 
 apply_secrets() {
@@ -2670,6 +2683,7 @@ deploy_pmm_server() {
 		--set image.tag=${IMAGE_PMM_SERVER#*:} \
 		--set image.repository=${IMAGE_PMM_SERVER%:*} \
 		--set service.type=LoadBalancer \
+		--set secret.pmm_password="$(openssl rand -hex 16)" \
 		$additional_params \
 		--force
 

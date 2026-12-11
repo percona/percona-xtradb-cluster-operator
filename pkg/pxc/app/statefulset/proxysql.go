@@ -492,7 +492,7 @@ func (c *Proxy) PMMContainer(ctx context.Context, cl client.Client, spec *api.PM
 	}
 
 	envVarsSecret := &corev1.Secret{}
-	err := cl.Get(ctx, types.NamespacedName{Name: cr.Spec.PXC.EnvVarsSecretName, Namespace: cr.Namespace}, envVarsSecret)
+	err := cl.Get(ctx, types.NamespacedName{Name: cr.Spec.ProxySQL.EnvVarsSecretName, Namespace: cr.Namespace}, envVarsSecret)
 	if client.IgnoreNotFound(err) != nil {
 		return nil, errors.Wrap(err, "get env vars secret")
 	}
@@ -503,6 +503,28 @@ func (c *Proxy) PMMContainer(ctx context.Context, cl client.Client, spec *api.PM
 	}
 
 	pmmContainer.Env = append(pmmContainer.Env, pmmProxySQLEnvVars(spec.ProxysqlParams)...)
+
+	dbUser := users.Monitor
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		dbUser = users.ProxyStats
+	}
+	for i := range pmmContainer.Env {
+		if pmmContainer.Env[i].Name == "DB_USER" {
+			pmmContainer.Env[i].Value = dbUser
+		}
+	}
+
+	pBool := true
+	pmmContainer.EnvFrom = []corev1.EnvFromSource{
+		{
+			SecretRef: &corev1.SecretEnvSource{
+				LocalObjectReference: corev1.LocalObjectReference{
+					Name: cr.Spec.ProxySQL.EnvVarsSecretName,
+				},
+				Optional: &pBool,
+			},
+		},
+	}
 
 	return &pmmContainer, nil
 }

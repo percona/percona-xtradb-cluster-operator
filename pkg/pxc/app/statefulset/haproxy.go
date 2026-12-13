@@ -163,14 +163,12 @@ func (c *HAProxy) AppContainer(ctx context.Context, _ client.Client, spec *api.P
 		rsCmd = "/usr/local/bin/readiness-check.sh"
 		lsCmd = "/usr/local/bin/liveness-check.sh"
 	}
-	appc.ReadinessProbe = &cr.Spec.HAProxy.ReadinessProbes
-	appc.ReadinessProbe.Exec = &corev1.ExecAction{
-		Command: []string{rsCmd},
+	probe := app.Probe
+	if cr.CompareVersionWith("1.21.0") < 0 {
+		probe = app.LegacyProbe
 	}
-	appc.LivenessProbe = &cr.Spec.HAProxy.LivenessProbes
-	appc.LivenessProbe.Exec = &corev1.ExecAction{
-		Command: []string{lsCmd},
-	}
+	appc.ReadinessProbe = probe(&cr.Spec.HAProxy.ReadinessProbes, rsCmd)
+	appc.LivenessProbe = probe(&cr.Spec.HAProxy.LivenessProbes, lsCmd)
 
 	probsEnvs := []corev1.EnvVar{
 		{

@@ -18,6 +18,7 @@ const (
 	Xtrabackup     = "xtrabackup"
 	Replication    = "replication"
 	ProxyAdmin     = "proxyadmin"
+	ProxyStats     = "proxystats"
 	PMMServerToken = "pmmservertoken"
 )
 
@@ -77,8 +78,16 @@ func (u *Manager) Close() error {
 	return u.db.Close()
 }
 
-func (u *Manager) CreateOperatorUser(pass string) error {
-	_, err := u.db.Exec("CREATE USER IF NOT EXISTS 'operator'@'%' IDENTIFIED BY ?", pass)
+func passwordExpireClause(exemptFromMySQLPolicies bool) string {
+	clause := "PASSWORD EXPIRE NEVER"
+	if exemptFromMySQLPolicies {
+		clause += " PASSWORD HISTORY 0 PASSWORD REUSE INTERVAL 0 DAY PASSWORD REQUIRE CURRENT OPTIONAL"
+	}
+	return clause
+}
+
+func (u *Manager) CreateOperatorUser(pass string, exemptFromMySQLPolicies bool) error {
+	_, err := u.db.Exec("CREATE USER IF NOT EXISTS 'operator'@'%' IDENTIFIED BY ? "+passwordExpireClause(exemptFromMySQLPolicies), pass)
 	if err != nil {
 		return errors.Wrap(err, "create operator user")
 	}
@@ -121,7 +130,7 @@ func (m *Manager) UpdateUserPass(user *SysUser) error {
 	}
 
 	for _, host := range user.Hosts {
-		_, err = tx.Exec("ALTER USER ?@? IDENTIFIED BY ? RETAIN CURRENT PASSWORD", user.Name, host, user.Pass)
+		_, err = tx.Exec("ALTER USER ?@? IDENTIFIED BY ? RETAIN CURRENT PASSWORD PASSWORD HISTORY 0 PASSWORD REUSE INTERVAL 0 DAY", user.Name, host, user.Pass)
 		if err != nil {
 			err = errors.Wrap(err, "alter user")
 
@@ -135,6 +144,27 @@ func (m *Manager) UpdateUserPass(user *SysUser) error {
 
 	if err := tx.Commit(); err != nil {
 		return errors.Wrap(err, "commit transaction")
+	}
+
+	return nil
+}
+
+// ExemptFromPasswordPolicies exempts an operator-managed user from the password expiration
+// policy and, if exemptFromMySQLPolicies is true, from the MySQL 8.0+ password_history,
+// password_reuse_interval and password_require_current - all of which could otherwise
+// break the operator's own password rotation.
+func (m *Manager) ExemptFromPasswordPolicies(user *SysUser, exemptFromMySQLPolicies bool) error {
+	if user == nil {
+		return nil
+	}
+
+	clause := passwordExpireClause(exemptFromMySQLPolicies)
+
+	for _, host := range user.Hosts {
+		_, err := m.db.Exec("ALTER USER ?@? "+clause, user.Name, host)
+		if err != nil {
+			return errors.Wrap(err, "alter user")
+		}
 	}
 
 	return nil
@@ -225,6 +255,20 @@ func (u *Manager) UpdateProxyUser(user *SysUser) error {
 		if err != nil {
 			return errors.Wrap(err, "save to disk")
 		}
+
+		_, err = u.db.Exec("UPDATE global_variables SET variable_value=? WHERE variable_name='admin-stats_credentials'", ProxyStats+":"+user.Pass)
+		if err != nil {
+			return errors.Wrap(err, "update proxy stats password")
+		}
+		_, err = u.db.Exec("LOAD ADMIN VARIABLES TO RUNTIME")
+		if err != nil {
+			return errors.Wrap(err, "load to runtime")
+		}
+
+		_, err = u.db.Exec("SAVE ADMIN VARIABLES TO DISK")
+		if err != nil {
+			return errors.Wrap(err, "save to disk")
+		}
 	}
 
 	return nil
@@ -232,8 +276,8 @@ func (u *Manager) UpdateProxyUser(user *SysUser) error {
 
 // Update160MonitorUserGrant grants SERVICE_CONNECTION_ADMIN rights to the monitor user
 // if pxc version is 8 or more and sets the MAX_USER_CONNECTIONS parameter to 100 (empirically determined)
-func (u *Manager) Update160MonitorUserGrant(pass string) (err error) {
-	_, err = u.db.Exec("CREATE USER IF NOT EXISTS 'monitor'@'%' IDENTIFIED BY ?", pass)
+func (u *Manager) Update160MonitorUserGrant(pass string, exemptFromMySQLPolicies bool) (err error) {
+	_, err = u.db.Exec("CREATE USER IF NOT EXISTS 'monitor'@'%' IDENTIFIED BY ? "+passwordExpireClause(exemptFromMySQLPolicies), pass)
 	if err != nil {
 		return errors.Wrap(err, "create operator user")
 	}
@@ -252,8 +296,8 @@ func (u *Manager) Update160MonitorUserGrant(pass string) (err error) {
 }
 
 // Update1150XtrabackupUser grants all needed rights to the xtrabackup user
-func (u *Manager) Update1150XtrabackupUser(pass string) (err error) {
-	_, err = u.db.Exec("CREATE USER IF NOT EXISTS 'xtrabackup'@'%' IDENTIFIED BY ?", pass)
+func (u *Manager) Update1150XtrabackupUser(pass string, exemptFromMySQLPolicies bool) (err error) {
+	_, err = u.db.Exec("CREATE USER IF NOT EXISTS 'xtrabackup'@'%' IDENTIFIED BY ? "+passwordExpireClause(exemptFromMySQLPolicies), pass)
 	if err != nil {
 		return errors.Wrap(err, "create operator user")
 	}
@@ -284,8 +328,8 @@ func (u *Manager) Update1200MonitorUserPrivilege(ctx context.Context) error {
 	return nil
 }
 
-func (u *Manager) CreateReplicationUser(password string) error {
-	_, err := u.db.Exec("CREATE USER IF NOT EXISTS 'replication'@'%' IDENTIFIED BY ?", password)
+func (u *Manager) CreateReplicationUser(password string, exemptFromMySQLPolicies bool) error {
+	_, err := u.db.Exec("CREATE USER IF NOT EXISTS 'replication'@'%' IDENTIFIED BY ? "+passwordExpireClause(exemptFromMySQLPolicies), password)
 	if err != nil {
 		return errors.Wrap(err, "create replication user")
 	}
@@ -295,21 +339,6 @@ func (u *Manager) CreateReplicationUser(password string) error {
 		return errors.Wrap(err, "grant replication user")
 	}
 
-	return nil
-}
-
-// UpdatePassExpirationPolicy sets user password expiration policy to never
-func (u *Manager) UpdatePassExpirationPolicy(user *SysUser) error {
-	if user == nil {
-		return nil
-	}
-
-	for _, host := range user.Hosts {
-		_, err := u.db.Exec("ALTER USER ?@? PASSWORD EXPIRE NEVER", user.Name, host)
-		if err != nil {
-			return err
-		}
-	}
 	return nil
 }
 

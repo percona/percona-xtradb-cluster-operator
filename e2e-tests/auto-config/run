@@ -1,0 +1,179 @@
+#!/bin/bash
+
+set -o errexit
+
+test_dir=$(realpath $(dirname $0))
+. ${test_dir}/../functions
+
+set_debug
+
+cluster="auto-config"
+auto_cm="auto-${cluster}-pxc"
+
+auto_config_value() {
+	kubectl_bin get configmap "${auto_cm}" -o jsonpath='{.data.auto-config\.cnf}' \
+		| (grep -E "^$1 *=" || :) \
+		| $sed -E 's/^[^=]+= *//'
+}
+
+auto_config_has() {
+	[[ -n "$(auto_config_value "$1")" ]]
+}
+
+auto_config_is() {
+	[[ "$(auto_config_value "$1")" == "$2" ]]
+}
+
+auto_config_changed() {
+	[[ "$(auto_config_value "$1")" != "$2" ]]
+}
+
+applied_value_is() {
+	local applied
+	applied=$(kubectl_bin get secret "${cluster}-pxc-applied-config" -o jsonpath='{.data.applied\.json}' | base64 -d)
+	[[ -n ${applied} && "$(echo "${applied}" | jq -r --arg o "$1" '.[$o] // empty')" == "$2" ]]
+}
+
+pxc_rollout_done() {
+	local sts
+	sts=$(kubectl_bin get sts "${cluster}-pxc" -o json)
+	echo "${sts}" | jq -e '
+		.status.observedGeneration == .metadata.generation
+		and .status.updatedReplicas == .spec.replicas
+		and .status.readyReplicas == .spec.replicas' >/dev/null
+}
+
+wait_pxc_rollout() {
+	desc "wait for PXC rollout"
+	retry 240 5 pxc_rollout_done
+	wait_cluster_consistency "${cluster}" 3 3
+}
+
+pxc_restart_marker() {
+	echo "$(kubectl_bin get sts "${cluster}-pxc" -o jsonpath='{.metadata.generation}') $(
+		kubectl_bin get pods -l app.kubernetes.io/instance=${cluster},app.kubernetes.io/component=pxc \
+			-o jsonpath='{.items[*].metadata.uid}'
+	)"
+}
+
+check_no_restart() {
+	local before=$1
+	local after
+
+	after=$(pxc_restart_marker)
+	if [[ ${before} != "${after}" ]]; then
+		echo "PXC pods were restarted: ${before} -> ${after}"
+		exit 1
+	fi
+}
+
+cluster_events() {
+	kubectl_bin get events \
+		--field-selector "involvedObject.kind=PerconaXtraDBCluster,involvedObject.name=${cluster},reason=$1" -o name
+}
+
+wait_event() {
+	[[ -n "$(cluster_events "$1")" ]]
+}
+
+check_no_fallback() {
+	if [[ -n "$(cluster_events AutoConfigFallback)" ]]; then
+		kubectl_bin get events --field-selector "involvedObject.name=${cluster},reason=AutoConfigFallback"
+		echo "autoConfig fell back to autotune"
+		exit 1
+	fi
+}
+
+check_applied() {
+	for name in "$@"; do
+		retry 60 5 applied_value_is "${name}" "$(auto_config_value "${name}")"
+	done
+}
+
+create_infra "${namespace}"
+
+desc "create cluster with autoConfig enabled"
+kubectl_bin apply -f "${conf_dir}/secrets.yml"
+apply_config "${conf_dir}/client.yml"
+apply_config "${test_dir}/conf/${cluster}.yml"
+
+retry 120 5 auto_config_has wsrep_provider_options
+wait_pxc_rollout
+check_applied wsrep_provider_options innodb_buffer_pool_size max_connections wsrep_sync_wait
+check_no_fallback
+
+desc "write data"
+run_mysql \
+	"CREATE DATABASE IF NOT EXISTS myApp; use myApp; CREATE TABLE IF NOT EXISTS myApp (id int PRIMARY KEY);" \
+	"-h ${cluster}-pxc-0.${cluster}-pxc -uroot -proot_password"
+write_data "${cluster}" 100500 "no-proxy"
+sleep 10
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "user configuration with other options keeps the calculation"
+marker=$(pxc_restart_marker)
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nlog_error_verbosity=3\n"}}}'
+retry 60 5 applied_value_is log_error_verbosity 3
+auto_config_has wsrep_provider_options
+check_applied wsrep_provider_options max_connections
+check_no_fallback
+check_no_restart "${marker}"
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "user configuration setting a calculated option skips the calculation"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nmax_connections=250\n"}}}'
+retry 60 5 wait_event AutoConfigFallback
+retry 60 5 auto_config_is wsrep_provider_options ""
+retry 60 5 applied_value_is max_connections 250
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "removing the user configuration brings back the calculation"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":""}}}'
+retry 60 5 auto_config_has wsrep_provider_options
+check_applied wsrep_provider_options max_connections
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "loadType change recalculates the options"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"loadType":"mostlyReads"}}}}'
+retry 60 5 auto_config_is wsrep_sync_wait 0
+check_applied wsrep_sync_wait
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "autoConfig.version that does not match the server keeps the applied options"
+held_buffer_pool=$(auto_config_value innodb_buffer_pool_size)
+marker=$(pxc_restart_marker)
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"version":"8.0.46"}}}}'
+retry 60 5 wait_event AutoConfigVersionMismatch
+sleep 30
+check_no_restart "${marker}"
+auto_config_is innodb_buffer_pool_size "${held_buffer_pool}"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"version":"'"${MYSQL_AUTOCONFIG_VERSION}"'"}}}}'
+
+desc "memory the data volume cannot hold keeps the applied options"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"resources":{"limits":{"memory":"6Gi"}}}}}'
+retry 60 5 wait_event AutoConfigInsufficientStorage
+wait_pxc_rollout
+auto_config_is innodb_buffer_pool_size "${held_buffer_pool}"
+applied_value_is innodb_buffer_pool_size "${held_buffer_pool}"
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "memory change recalculates the options"
+previous_buffer_pool=$(auto_config_value innodb_buffer_pool_size)
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"resources":{"limits":{"memory":"3Gi"}}}}}'
+retry 60 5 auto_config_changed innodb_buffer_pool_size "${previous_buffer_pool}"
+check_applied innodb_buffer_pool_size
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
+
+desc "disabling autoConfig falls back to autotune"
+kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"autoConfig":{"enabled":false}}}}'
+retry 60 5 auto_config_is wsrep_provider_options ""
+check_applied innodb_buffer_pool_size max_connections
+wait_pxc_rollout
+compare_data "${cluster}" "select-1" "no-proxy"
+
+destroy "${namespace}"
+desc "test passed"

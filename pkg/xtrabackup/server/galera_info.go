@@ -58,7 +58,8 @@ func (s *appServer) writeBackupMetaFile(ctx context.Context, cfg *api.BackupConf
 	return nil
 }
 
-func readWsrepClusterStateUUID(ctx context.Context, password string) (string, error) {
+// openLocalDB connects to the mysqld this sidecar runs beside, over its socket.
+func openLocalDB(password string) (*sql.DB, error) {
 	config := mysql.NewConfig()
 	config.User = users.Xtrabackup
 	config.Passwd = password
@@ -68,7 +69,16 @@ func readWsrepClusterStateUUID(ctx context.Context, password string) (string, er
 
 	db, err := sql.Open("mysql", config.FormatDSN())
 	if err != nil {
-		return "", errors.Wrap(err, "open mysql connection")
+		return nil, errors.Wrap(err, "open mysql connection")
+	}
+
+	return db, nil
+}
+
+func readWsrepClusterStateUUID(ctx context.Context, password string) (string, error) {
+	db, err := openLocalDB(password)
+	if err != nil {
+		return "", err
 	}
 	defer db.Close() //nolint:errcheck
 
@@ -79,5 +89,21 @@ func readWsrepClusterStateUUID(ctx context.Context, password string) (string, er
 	if err != nil {
 		return "", errors.Wrap(err, "query wsrep_cluster_state_uuid")
 	}
+	return strings.TrimSpace(uuid), nil
+}
+
+// readServerUUID returns the server_uuid of the mysqld beside this sidecar.
+func readServerUUID(ctx context.Context, password string) (string, error) {
+	db, err := openLocalDB(password)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close() //nolint:errcheck
+
+	var uuid string
+	if err := db.QueryRowContext(ctx, "SELECT @@server_uuid").Scan(&uuid); err != nil {
+		return "", errors.Wrap(err, "query server_uuid")
+	}
+
 	return strings.TrimSpace(uuid), nil
 }

@@ -1,3 +1,4 @@
+auto-config,8.4
 auto-tuning,8.0
 allocator,8.0
 allocator,8.4
@@ -24,6 +25,7 @@ demand-backup-encrypted-with-tls-pxb,8.0
 demand-backup-encrypted-with-tls-pxb,8.4
 demand-backup,8.0
 demand-backup-local-s3,8.0
+demand-backup-incremental-pxb,8.4
 demand-backup-flow-control,8.0
 demand-backup-flow-control,8.4
 demand-backup-parallel,8.0

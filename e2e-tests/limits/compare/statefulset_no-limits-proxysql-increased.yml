@@ -277,6 +277,8 @@ spec:
               value: "0"
             - name: PERCONA_SCHEDULER_CFG
               value: /tmp/scheduler-config.toml
+            - name: SHARED_QUERY_RULES
+              value: "true"
           envFrom:
             - secretRef:
                 name: no-limits-env-vars-proxysql

@@ -1184,3 +1184,33 @@ func TestExecuteConfigurationTemplate(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupStorageS3SpecBucketURLWithPrefix(t *testing.T) {
+	tests := map[string]struct {
+		spec     BackupStorageS3Spec
+		expected string
+	}{
+		"no prefix":                         {spec: BackupStorageS3Spec{Bucket: "my-bucket"}, expected: "my-bucket"},
+		"bucket path without prefix":        {spec: BackupStorageS3Spec{Bucket: "my-bucket/data/"}, expected: "my-bucket/data/"},
+		"prefix":                            {spec: BackupStorageS3Spec{Bucket: "my-bucket", Prefix: "p3"}, expected: "my-bucket/p3"},
+		"prefix with trailing slash":        {spec: BackupStorageS3Spec{Bucket: "my-bucket", Prefix: "p3/"}, expected: "my-bucket/p3"},
+		"bucket path and prefix":            {spec: BackupStorageS3Spec{Bucket: "my-bucket/data", Prefix: "p3"}, expected: "my-bucket/data/p3"},
+		"prefix with leading slash is kept": {spec: BackupStorageS3Spec{Bucket: "my-bucket/", Prefix: "/p3/"}, expected: "my-bucket//p3"},
+		"bucket path with trailing slash and prefix with leading slash": {
+			spec:     BackupStorageS3Spec{Bucket: "my-bucket/data/", Prefix: "/p3"},
+			expected: "my-bucket/data/p3",
+		},
+		"prefix of only a slash": {spec: BackupStorageS3Spec{Bucket: "my-bucket", Prefix: "/"}, expected: "my-bucket"},
+		"endpoint path with force path style": {
+			spec:     BackupStorageS3Spec{Bucket: "ignored", Prefix: "p3", EndpointURL: "https://s3.example.com/my-bucket/data", ForcePathStyle: true},
+			expected: "my-bucket/data/p3",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := tt.spec.BucketURLWithPrefix()
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, got)
+		})
+	}
+}

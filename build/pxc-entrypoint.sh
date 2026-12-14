@@ -568,6 +568,20 @@ if [ -z "$CLUSTER_JOIN" ] && [ "$1" = 'mysqld' ] && [ -z "$wantHelp" ]; then
 			EOSQL
 		fi
 
+		xtrabackupGrants="GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION ;"
+		if [[ ${XTRABACKUP_REDUCED_GRANTS:-} == "true" ]]; then
+			read -r -d '' xtrabackupGrants <<-EOSQL || true
+				GRANT RELOAD, PROCESS, LOCK TABLES, REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'xtrabackup'@'%';
+				/*!80000 GRANT BACKUP_ADMIN, SERVICE_CONNECTION_ADMIN, SYSTEM_VARIABLES_ADMIN ON *.* TO 'xtrabackup'@'%' */;
+				/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.component TO 'xtrabackup'@'%' */;
+				/*!80000 GRANT SELECT, INSERT, DELETE ON mysql.func TO 'xtrabackup'@'%' */;
+				/*!80000 GRANT EXECUTE ON mysql.* TO 'xtrabackup'@'%' */;
+				/*!80000 GRANT SELECT ON performance_schema.log_status TO 'xtrabackup'@'%' */;
+				/*!80024 GRANT SELECT ON performance_schema.keyring_component_status TO 'xtrabackup'@'%' */;
+				/*!80000 GRANT SELECT ON performance_schema.replication_group_members TO 'xtrabackup'@'%' */;
+			EOSQL
+		fi
+
 		"${mysql[@]}" <<-EOSQL
 			-- What's done in this file shouldn't be replicated
 			--  or products like mysql-fabric won't work
@@ -583,7 +597,7 @@ if [ -z "$CLUSTER_JOIN" ] && [ "$1" = 'mysqld' ] && [ -z "$wantHelp" ]; then
 			GRANT ALL ON *.* TO 'operator'@'${MYSQL_ROOT_HOST}' WITH GRANT OPTION ;
 
 			CREATE USER 'xtrabackup'@'%' IDENTIFIED BY '$(escape_special "${XTRABACKUP_PASSWORD}")' PASSWORD EXPIRE NEVER;
-			GRANT ALL ON *.* TO 'xtrabackup'@'%' WITH GRANT OPTION ;
+			${xtrabackupGrants}
 
 			CREATE USER 'monitor'@'${MONITOR_HOST}' IDENTIFIED BY '$(escape_special "${MONITOR_PASSWORD}")' WITH MAX_USER_CONNECTIONS 100 PASSWORD EXPIRE NEVER;
 			GRANT SELECT, PROCESS, SUPER, REPLICATION CLIENT, RELOAD ON *.* TO 'monitor'@'${MONITOR_HOST}';

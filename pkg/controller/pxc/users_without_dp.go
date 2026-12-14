@@ -46,12 +46,8 @@ func (r *ReconcilePerconaXtraDBCluster) updateUsersWithoutDP(ctx context.Context
 			if err := r.handleProxyadminUserWithoutDP(ctx, cr, secrets, internalSecrets, res); err != nil {
 				return res, err
 			}
-		case users.PMMServer, users.PMMServerKey:
-			if err := r.handlePMMUser(ctx, cr, secrets, internalSecrets, res); err != nil {
-				return res, err
-			}
 		case users.PMMServerToken:
-			if err := r.handlePMM3User(ctx, cr, secrets, internalSecrets, res); err != nil {
+			if err := r.handlePMMUser(ctx, cr, secrets, internalSecrets, res); err != nil {
 				return res, err
 			}
 		}
@@ -73,7 +69,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleRootUserWithoutDP(ctx context.Cont
 		Hosts: []string{"localhost", "%"},
 	}
 
-	if err := r.updateUserPassExpirationPolicy(ctx, cr, internalSecrets, user); err != nil {
+	if err := r.exemptUserFromPasswordPolicies(ctx, cr, internalSecrets, user); err != nil {
 		return err
 	}
 
@@ -124,7 +120,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleOperatorUserWithoutDP(ctx context.
 			return errors.Wrap(err, "manage operator admin user")
 		}
 
-		if err := r.updateUserPassExpirationPolicy(ctx, cr, internalSecrets, user); err != nil {
+		if err := r.exemptUserFromPasswordPolicies(ctx, cr, internalSecrets, user); err != nil {
 			return err
 		}
 	}
@@ -171,7 +167,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleMonitorUserWithoutDP(ctx context.C
 	}
 
 	if cr.Status.PXC.Ready > 0 {
-		if err := r.updateUserPassExpirationPolicy(ctx, cr, internalSecrets, user); err != nil {
+		if err := r.exemptUserFromPasswordPolicies(ctx, cr, internalSecrets, user); err != nil {
 			return err
 		}
 
@@ -250,7 +246,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleXtrabackupUserWithoutDP(ctx contex
 	}
 
 	if cr.Status.PXC.Ready > 0 {
-		if err := r.updateUserPassExpirationPolicy(ctx, cr, internalSecrets, user); err != nil {
+		if err := r.exemptUserFromPasswordPolicies(ctx, cr, internalSecrets, user); err != nil {
 			return err
 		}
 
@@ -317,7 +313,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUserWithoutDP(ctx conte
 			return errors.Wrap(err, "manage replication user")
 		}
 
-		if err := r.updateUserPassExpirationPolicy(ctx, cr, internalSecrets, user); err != nil {
+		if err := r.exemptUserFromPasswordPolicies(ctx, cr, internalSecrets, user); err != nil {
 			return err
 		}
 	}
@@ -374,7 +370,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleProxyadminUserWithoutDP(ctx contex
 		return nil
 	}
 
-	if err := r.updateUserPassExpirationPolicy(ctx, cr, internalSecrets, user); err != nil {
+	if err := r.exemptUserFromPasswordPolicies(ctx, cr, internalSecrets, user); err != nil {
 		return err
 	}
 

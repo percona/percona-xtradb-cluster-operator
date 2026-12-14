@@ -42,10 +42,10 @@ func TestMinioPutObjectOptions(t *testing.T) {
 			algorithm: api.S3ChecksumAlgorithmMD5,
 			expected:  minio.PutObjectOptions{SendContentMd5: true},
 		},
-		"streaming upload disables checksum": {
+		"streaming upload disables checksum and sets part size": {
 			size:      -1,
 			algorithm: api.S3ChecksumAlgorithmSHA256,
-			expected:  minio.PutObjectOptions{},
+			expected:  minio.PutObjectOptions{PartSize: unknownSizePartSize},
 		},
 	}
 

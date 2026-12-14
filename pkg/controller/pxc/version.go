@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -555,11 +556,26 @@ func (r *ReconcilePerconaXtraDBCluster) fetchVersionFromPXC(ctx context.Context,
 }
 
 func telemetryEnabled() bool {
-	value, ok := os.LookupEnv("DISABLE_TELEMETRY")
-	if ok {
-		return value != "true"
+	enabled, _ := parseTelemetryEnv()
+	return enabled
+}
+
+// ValidateTelemetryEnv returns an error if DISABLE_TELEMETRY is not a boolean.
+func ValidateTelemetryEnv() error {
+	_, err := parseTelemetryEnv()
+	return err
+}
+
+func parseTelemetryEnv() (bool, error) {
+	value := strings.TrimSpace(os.Getenv("DISABLE_TELEMETRY"))
+	if value == "" {
+		return true, nil
 	}
-	return true
+	disabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, errors.Errorf("invalid DISABLE_TELEMETRY value %q, telemetry is disabled", value)
+	}
+	return !disabled, nil
 }
 
 func versionUpgradeEnabled(cr *apiv1.PerconaXtraDBCluster) bool {

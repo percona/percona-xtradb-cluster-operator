@@ -1,12 +1,14 @@
 package pxc
 
 import (
+	"os"
 	"testing"
 
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/apis"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -246,6 +248,47 @@ func TestIsDowngrade(t *testing.T) {
 
 			assert.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestTelemetryEnabled(t *testing.T) {
+	tests := map[string]struct {
+		value      *string
+		want       bool
+		wantErrMsg string
+	}{
+		"unset":            {value: nil, want: true},
+		"empty":            {value: new(""), want: true},
+		"blank":            {value: new("  "), want: true},
+		"true":             {value: new("true"), want: false},
+		"True":             {value: new("True"), want: false},
+		"TRUE":             {value: new("TRUE"), want: false},
+		"1":                {value: new("1"), want: false},
+		"padded true":      {value: new(" true "), want: false},
+		"false":            {value: new("false"), want: true},
+		"False":            {value: new("False"), want: true},
+		"0":                {value: new("0"), want: true},
+		"invalid disables": {value: new("yes"), want: false, wantErrMsg: `invalid DISABLE_TELEMETRY value "yes", telemetry is disabled`},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DISABLE_TELEMETRY", "")
+			if tt.value == nil {
+				require.NoError(t, os.Unsetenv("DISABLE_TELEMETRY"))
+			} else {
+				t.Setenv("DISABLE_TELEMETRY", *tt.value)
+			}
+
+			assert.Equal(t, tt.want, telemetryEnabled())
+
+			err := ValidateTelemetryEnv()
+			if tt.wantErrMsg != "" {
+				assert.EqualError(t, err, tt.wantErrMsg)
+				return
+			}
+			assert.NoError(t, err)
 		})
 	}
 }

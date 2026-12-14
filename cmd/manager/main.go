@@ -35,6 +35,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/apis"
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/controller"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/controller/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
@@ -82,6 +83,10 @@ func main() {
 
 	setupLog.Info("Manager starting up", "gitCommit", GitCommit, "gitBranch", GitBranch,
 		"buildTime", BuildTime, "goVersion", runtime.Version(), "os", runtime.GOOS, "arch", runtime.GOARCH)
+
+	if pxc.ValidateTelemetryEnv() != nil {
+		setupLog.Info("Invalid DISABLE_TELEMETRY value, telemetry is disabled", "value", os.Getenv("DISABLE_TELEMETRY"))
+	}
 
 	namespace, err := k8s.GetWatchNamespace()
 	if err != nil {

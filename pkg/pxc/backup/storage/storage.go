@@ -94,8 +94,15 @@ func NewS3(
 		transport.(*http.Transport).TLSClientConfig.RootCAs = roots
 	}
 
+	creds := credentials.NewStaticV4(opts.AccessKeyID, opts.SecretAccessKey, opts.SessionToken)
+	// Without keys, use the IAM role (EC2 instance metadata, IRSA or ECS)
+	// instead of anonymous requests.
+	if opts.AccessKeyID == "" && opts.SecretAccessKey == "" {
+		creds = credentials.NewIAM("")
+	}
+
 	minioOpts := &minio.Options{
-		Creds:     credentials.NewStaticV4(opts.AccessKeyID, opts.SecretAccessKey, opts.SessionToken),
+		Creds:     creds,
 		Secure:    useSSL,
 		Region:    opts.Region,
 		Transport: transport,

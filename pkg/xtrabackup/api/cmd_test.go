@@ -467,9 +467,10 @@ func TestXtrabackupArgsIncrementalLsn(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := tt.backupConfig.NewXtrabackupCmd(
-				context.Background(),
-				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false)
+			cmd, err := tt.backupConfig.NewXtrabackupCmd(
+				t.Context(),
+				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false, "")
+			require.NoError(t, err)
 
 			require.Equal(t, tt.expectedArgs, cmd.Args)
 			require.NotEmpty(t, cmd.Args)

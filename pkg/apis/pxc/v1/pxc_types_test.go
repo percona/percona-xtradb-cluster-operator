@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -603,114 +601,98 @@ func TestResolveDeprecatedProbes(t *testing.T) {
 		}
 	}
 
-	t.Run("deprecated only is copied", func(t *testing.T) {
-		cr := newCR()
-		cr.Spec.PXC.LivenessProbes = corev1.Probe{TimeoutSeconds: 9, PeriodSeconds: 11}
-		cr.Spec.HAProxy.LivenessProbes = corev1.Probe{
-			ProbeHandler:   corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"x"}}},
-			TimeoutSeconds: 8,
-		}
-		cr.Spec.ProxySQL.ReadinessProbes = corev1.Probe{TimeoutSeconds: 7}
-		cr.Spec.PMM.ReadinessProbes = &corev1.Probe{TimeoutSeconds: 6}
-
-		cr.resolveDeprecatedProbes(logr.Discard())
-
-		assert.Equal(t, cr.Spec.PXC.LivenessProbes, cr.Spec.PXC.LivenessProbe)
-		assert.Equal(t, []string{"x"}, cr.Spec.HAProxy.LivenessProbe.Exec.Command)
-		assert.Equal(t, int32(8), cr.Spec.HAProxy.LivenessProbe.TimeoutSeconds)
-		assert.Equal(t, int32(7), cr.Spec.ProxySQL.ReadinessProbe.TimeoutSeconds)
-		require.NotNil(t, cr.Spec.PMM.ReadinessProbe)
-		assert.Equal(t, int32(6), cr.Spec.PMM.ReadinessProbe.TimeoutSeconds)
-	})
-
-	t.Run("new wins without merging", func(t *testing.T) {
-		cr := newCR()
-		cr.Spec.PXC.ReadinessProbes = corev1.Probe{TimeoutSeconds: 9, PeriodSeconds: 11}
-		cr.Spec.PXC.ReadinessProbe = corev1.Probe{TimeoutSeconds: 3}
-		cr.Spec.PMM.LivenessProbes = &corev1.Probe{TimeoutSeconds: 9}
-		cr.Spec.PMM.LivenessProbe = &corev1.Probe{TimeoutSeconds: 3}
-
-		cr.resolveDeprecatedProbes(logr.Discard())
-		cr.setProbesDefaults()
-
-		assert.Equal(t, int32(3), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
-		assert.Equal(t, int32(30), cr.Spec.PXC.ReadinessProbe.PeriodSeconds)
-		assert.Equal(t, int32(3), cr.Spec.PMM.LivenessProbe.TimeoutSeconds)
-	})
-
-	t.Run("legacy delay applies to the resolved probe", func(t *testing.T) {
-		cr := newCR()
-		cr.Spec.PXC.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
-		cr.Spec.PXC.LivenessInitialDelaySeconds = int32Ptr(42)
-
-		cr.resolveDeprecatedProbes(logr.Discard())
-		cr.setProbesDefaults()
-
-		assert.Equal(t, int32(42), cr.Spec.PXC.LivenessProbe.InitialDelaySeconds)
-		assert.Equal(t, int32(9), cr.Spec.PXC.LivenessProbe.TimeoutSeconds)
-	})
-
-	t.Run("absent sections do not panic", func(t *testing.T) {
-		cr := &PerconaXtraDBCluster{
-			Spec: PerconaXtraDBClusterSpec{
-				CRVersion: "1.21.0",
-				PXC: &PXCSpec{
-					PodSpec: &PodSpec{Enabled: true},
-				},
-			},
-		}
-
-		assert.NotPanics(t, func() { cr.resolveDeprecatedProbes(logr.Discard()) })
-	})
-
-	t.Run("proxysql below 1.21.0 is resolved", func(t *testing.T) {
-		cr := newCR()
-		cr.Spec.CRVersion = "1.20.0"
-		cr.Spec.ProxySQL.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
-
-		cr.resolveDeprecatedProbes(logr.Discard())
-
-		assert.Equal(t, int32(9), cr.Spec.ProxySQL.LivenessProbe.TimeoutSeconds)
-	})
-
-	t.Run("pmm empty deprecated probe stays non-nil", func(t *testing.T) {
-		cr := newCR()
-		cr.Spec.PMM.LivenessProbes = &corev1.Probe{}
-
-		cr.resolveDeprecatedProbes(logr.Discard())
-
-		assert.NotNil(t, cr.Spec.PMM.LivenessProbe)
-	})
-
-	t.Run("deprecation is logged only while initializing on 1.21.0+", func(t *testing.T) {
-		tests := map[string]struct {
-			status    AppState
-			crVersion string
-			wantLines int
-		}{
-			"init on 1.21.0":  {status: AppStateInit, crVersion: "1.21.0", wantLines: 1},
-			"ready on 1.21.0": {status: AppStateReady, crVersion: "1.21.0", wantLines: 0},
-			"init on 1.20.0":  {status: AppStateInit, crVersion: "1.20.0", wantLines: 0},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				var lines []string
-				logger := funcr.New(func(prefix, args string) { lines = append(lines, args) }, funcr.Options{})
-
-				cr := newCR()
-				cr.Status.Status = tt.status
-				cr.Spec.CRVersion = tt.crVersion
-				cr.Spec.HAProxy.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
-
-				cr.resolveDeprecatedProbes(logger)
-
-				require.Len(t, lines, tt.wantLines)
-				if tt.wantLines > 0 {
-					assert.Contains(t, lines[0], "`.spec.haproxy.livenessProbes` is deprecated")
+	tests := map[string]struct {
+		setup        func(cr *PerconaXtraDBCluster)
+		withDefaults bool
+		check        func(t *testing.T, cr *PerconaXtraDBCluster)
+	}{
+		"deprecated only is copied": {
+			setup: func(cr *PerconaXtraDBCluster) {
+				cr.Spec.PXC.LivenessProbes = corev1.Probe{TimeoutSeconds: 9, PeriodSeconds: 11}
+				cr.Spec.HAProxy.LivenessProbes = corev1.Probe{
+					ProbeHandler:   corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"x"}}},
+					TimeoutSeconds: 8,
 				}
-			})
-		}
-	})
+				cr.Spec.ProxySQL.ReadinessProbes = corev1.Probe{TimeoutSeconds: 7}
+				cr.Spec.PMM.ReadinessProbes = &corev1.Probe{TimeoutSeconds: 6}
+			},
+			check: func(t *testing.T, cr *PerconaXtraDBCluster) {
+				assert.Equal(t, cr.Spec.PXC.LivenessProbes, cr.Spec.PXC.LivenessProbe)
+				assert.Equal(t, []string{"x"}, cr.Spec.HAProxy.LivenessProbe.Exec.Command)
+				assert.Equal(t, int32(8), cr.Spec.HAProxy.LivenessProbe.TimeoutSeconds)
+				assert.Equal(t, int32(7), cr.Spec.ProxySQL.ReadinessProbe.TimeoutSeconds)
+				require.NotNil(t, cr.Spec.PMM.ReadinessProbe)
+				assert.Equal(t, int32(6), cr.Spec.PMM.ReadinessProbe.TimeoutSeconds)
+			},
+		},
+		"new wins without merging": {
+			setup: func(cr *PerconaXtraDBCluster) {
+				cr.Spec.PXC.ReadinessProbes = corev1.Probe{TimeoutSeconds: 9, PeriodSeconds: 11}
+				cr.Spec.PXC.ReadinessProbe = corev1.Probe{TimeoutSeconds: 3}
+				cr.Spec.PMM.LivenessProbes = &corev1.Probe{TimeoutSeconds: 9}
+				cr.Spec.PMM.LivenessProbe = &corev1.Probe{TimeoutSeconds: 3}
+			},
+			withDefaults: true,
+			check: func(t *testing.T, cr *PerconaXtraDBCluster) {
+				assert.Equal(t, int32(3), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
+				assert.Equal(t, int32(30), cr.Spec.PXC.ReadinessProbe.PeriodSeconds)
+				assert.Equal(t, int32(3), cr.Spec.PMM.LivenessProbe.TimeoutSeconds)
+			},
+		},
+		"legacy delay applies to the resolved probe": {
+			setup: func(cr *PerconaXtraDBCluster) {
+				cr.Spec.PXC.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
+				cr.Spec.PXC.LivenessInitialDelaySeconds = new(int32(42))
+			},
+			withDefaults: true,
+			check: func(t *testing.T, cr *PerconaXtraDBCluster) {
+				assert.Equal(t, int32(42), cr.Spec.PXC.LivenessProbe.InitialDelaySeconds)
+				assert.Equal(t, int32(9), cr.Spec.PXC.LivenessProbe.TimeoutSeconds)
+			},
+		},
+		"absent sections do not panic": {
+			setup: func(cr *PerconaXtraDBCluster) {
+				cr.Spec.HAProxy = nil
+				cr.Spec.ProxySQL = nil
+				cr.Spec.PMM = nil
+				cr.Spec.PXC.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
+			},
+			check: func(t *testing.T, cr *PerconaXtraDBCluster) {
+				assert.Equal(t, int32(9), cr.Spec.PXC.LivenessProbe.TimeoutSeconds)
+			},
+		},
+		"proxysql below 1.21.0 is resolved": {
+			setup: func(cr *PerconaXtraDBCluster) {
+				cr.Spec.CRVersion = "1.20.0"
+				cr.Spec.ProxySQL.LivenessProbes = corev1.Probe{TimeoutSeconds: 9}
+			},
+			check: func(t *testing.T, cr *PerconaXtraDBCluster) {
+				assert.Equal(t, int32(9), cr.Spec.ProxySQL.LivenessProbe.TimeoutSeconds)
+			},
+		},
+		"pmm empty deprecated probe stays non-nil": {
+			setup: func(cr *PerconaXtraDBCluster) {
+				cr.Spec.PMM.LivenessProbes = &corev1.Probe{}
+			},
+			check: func(t *testing.T, cr *PerconaXtraDBCluster) {
+				assert.NotNil(t, cr.Spec.PMM.LivenessProbe)
+			},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newCR()
+			tt.setup(cr)
+
+			cr.resolveDeprecatedProbes()
+			if tt.withDefaults {
+				cr.setProbesDefaults()
+			}
+
+			tt.check(t, cr)
+		})
+	}
 }
 
 func TestSetProbesDefaults(t *testing.T) {

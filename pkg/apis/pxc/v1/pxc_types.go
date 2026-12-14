@@ -1635,7 +1635,7 @@ func (cr *PerconaXtraDBCluster) CheckNSetDefaults(serverVersion *version.ServerV
 		}
 	}
 
-	cr.resolveDeprecatedProbes(logger)
+	cr.resolveDeprecatedProbes()
 	cr.setProbesDefaults()
 	cr.setPodSecurityContext()
 	cr.setPasswordGenerationOptionsDefaults()
@@ -1691,51 +1691,31 @@ const (
 	DefaultInitialDelaySeconds = 300
 )
 
-func (cr *PerconaXtraDBCluster) resolveDeprecatedProbes(logger logr.Logger) {
-	cr.resolvePodSpecProbes(logger, ".spec.pxc", cr.Spec.PXC.PodSpec)
+func (cr *PerconaXtraDBCluster) resolveDeprecatedProbes() {
+	resolvePodSpecProbes(cr.Spec.PXC.PodSpec)
 	if cr.Spec.HAProxy != nil {
-		cr.resolvePodSpecProbes(logger, ".spec.haproxy", &cr.Spec.HAProxy.PodSpec)
+		resolvePodSpecProbes(&cr.Spec.HAProxy.PodSpec)
 	}
 	if cr.Spec.ProxySQL != nil {
-		cr.resolvePodSpecProbes(logger, ".spec.proxysql", &cr.Spec.ProxySQL.PodSpec)
+		resolvePodSpecProbes(&cr.Spec.ProxySQL.PodSpec)
 	}
 	if pmm := cr.Spec.PMM; pmm != nil {
-		if pmm.LivenessProbes != nil {
-			cr.logDeprecatedProbe(logger, ".spec.pmm", "livenessProbes", "livenessProbe")
-			if pmm.LivenessProbe == nil {
-				pmm.LivenessProbe = pmm.LivenessProbes.DeepCopy()
-			}
+		if pmm.LivenessProbes != nil && pmm.LivenessProbe == nil {
+			pmm.LivenessProbe = pmm.LivenessProbes.DeepCopy()
 		}
-		if pmm.ReadinessProbes != nil {
-			cr.logDeprecatedProbe(logger, ".spec.pmm", "readinessProbes", "readinessProbe")
-			if pmm.ReadinessProbe == nil {
-				pmm.ReadinessProbe = pmm.ReadinessProbes.DeepCopy()
-			}
+		if pmm.ReadinessProbes != nil && pmm.ReadinessProbe == nil {
+			pmm.ReadinessProbe = pmm.ReadinessProbes.DeepCopy()
 		}
 	}
 }
 
-func (cr *PerconaXtraDBCluster) resolvePodSpecProbes(logger logr.Logger, path string, pod *PodSpec) {
-	if pod.LivenessProbes != (corev1.Probe{}) {
-		cr.logDeprecatedProbe(logger, path, "livenessProbes", "livenessProbe")
-		if pod.LivenessProbe == (corev1.Probe{}) {
-			pod.LivenessProbe = *pod.LivenessProbes.DeepCopy()
-		}
+func resolvePodSpecProbes(pod *PodSpec) {
+	if pod.LivenessProbes != (corev1.Probe{}) && pod.LivenessProbe == (corev1.Probe{}) {
+		pod.LivenessProbe = *pod.LivenessProbes.DeepCopy()
 	}
-	if pod.ReadinessProbes != (corev1.Probe{}) {
-		cr.logDeprecatedProbe(logger, path, "readinessProbes", "readinessProbe")
-		if pod.ReadinessProbe == (corev1.Probe{}) {
-			pod.ReadinessProbe = *pod.ReadinessProbes.DeepCopy()
-		}
+	if pod.ReadinessProbes != (corev1.Probe{}) && pod.ReadinessProbe == (corev1.Probe{}) {
+		pod.ReadinessProbe = *pod.ReadinessProbes.DeepCopy()
 	}
-}
-
-func (cr *PerconaXtraDBCluster) logDeprecatedProbe(logger logr.Logger, path, oldName, newName string) {
-	if cr.Status.Status != AppStateInit || cr.CompareVersionWith("1.21.0") < 0 {
-		return
-	}
-	logger.Info(fmt.Sprintf("Field `%s.%s` is deprecated since 1.21.0 and will be removed in 1.24.0. Use `%s.%s` instead", path, oldName, path, newName),
-		"cluster", cr.Name, "namespace", cr.Namespace)
 }
 
 func (cr *PerconaXtraDBCluster) setProbesDefaults() {

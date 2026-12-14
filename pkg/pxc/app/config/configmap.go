@@ -56,3 +56,7 @@ func AuthPolicyConfigMapName(clusterName string) string {
 func AuditFlagConfigMapName(clusterName string) string {
 	return fmt.Sprintf("%s-audit-flag", clusterName)
 }
+
+func AuditStateConfigMapName(clusterName string) string {
+	return fmt.Sprintf("%s-audit-state", clusterName)
+}

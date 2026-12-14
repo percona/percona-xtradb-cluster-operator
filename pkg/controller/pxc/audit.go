@@ -3,6 +3,7 @@ package pxc
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -30,6 +32,7 @@ import (
 
 const (
 	auditFlagKey         = "managed"
+	auditStateKey        = "state"
 	auditOperatorAccount = users.Operator + "@%"
 	auditRecheckInterval = 10 * time.Minute
 	auditInstallCommand  = `MYSQL_PWD="$(cat ` + naming.MySQLUsersSecretMountPath + `/` + users.Operator + `)" ` +
@@ -60,6 +63,16 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		return nil
 	}
 
+	if !cr.AuditLogManaged() && auditDisabled(cr) {
+		flagOn, err := r.auditFlag(ctx, cr)
+		if err != nil {
+			return err
+		}
+		if !flagOn {
+			return nil
+		}
+	}
+
 	restoring, err := r.isRestoreRunning(ctx, cr.Name, cr.Namespace)
 	if err != nil {
 		return errors.Wrap(err, "check restore")
@@ -68,27 +81,77 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		return nil
 	}
 
+	saved, st, err := r.auditState(ctx, cr)
+	if err == nil && saved == "" && cr.AuditLogManaged() {
+		saved, err = r.writeAuditState(ctx, cr, saved, st)
+	}
+	if err != nil {
+		setAuditStateConfigMapError(cr, err)
+		return err
+	}
+	if s := cr.Status.AuditLog; s != nil {
+		s.Message = withoutAuditStateConfigMapError(cr, s.Message)
+	}
+	err = r.syncAuditLog(ctx, cr, st)
+	if _, werr := r.writeAuditState(ctx, cr, saved, st); werr != nil {
+		if err != nil || auditDisabled(cr) {
+			logf.FromContext(ctx).Error(werr, "write audit state")
+			return err
+		}
+		setAuditStateConfigMapError(cr, werr)
+		return werr
+	}
+	return err
+}
+
+func setAuditStateConfigMapError(cr *api.PerconaXtraDBCluster, err error) {
+	if cr.Status.AuditLog == nil {
+		state := api.AuditLogStateEnabling
+		if !cr.AuditLogManaged() {
+			state = api.AuditLogStateDisabling
+		}
+		cr.Status.AuditLog = &api.AuditLogStatus{State: state, Size: cr.Spec.PXC.Size}
+	}
+	msg := withoutAuditStateConfigMapError(cr, cr.Status.AuditLog.Message)
+	if msg != "" {
+		msg += "; "
+	}
+	cr.Status.AuditLog.Message = msg + err.Error()
+}
+
+func withoutAuditStateConfigMapError(cr *api.PerconaXtraDBCluster, msg string) string {
+	i := strings.Index(msg, auditStateConfigMapRef(cr)+":")
+	if i < 0 {
+		return msg
+	}
+	if j := strings.LastIndex(msg[:i], "; "); j >= 0 {
+		return msg[:j]
+	}
+	return ""
+}
+
+func (r *ReconcilePerconaXtraDBCluster) syncAuditLog(ctx context.Context, cr *api.PerconaXtraDBCluster, st *audit.State) error {
 	if !cr.AuditLogManaged() {
-		return r.disableAuditLog(ctx, cr)
+		return r.disableAuditLog(ctx, cr, st)
 	}
 
 	if cr.IsReadOnly() {
-		r.setAuditError(ctx, cr, "audit log is not supported on a replica cluster")
+		r.setAuditError(ctx, cr, st, "audit log is not supported on a replica cluster")
 		return nil
 	}
 	cmp, err := cr.CompareMySQLVersion("8.0.0")
 	if err != nil {
-		setAuditState(cr, api.AuditLogStateEnabling, "waiting for the PXC version")
+		setAuditState(cr, st, api.AuditLogStateEnabling, "waiting for the PXC version")
 		return nil
 	}
 	if cmp < 0 {
-		r.setAuditError(ctx, cr, "audit log is not supported below PXC 8.0")
+		r.setAuditError(ctx, cr, st, "audit log is not supported below PXC 8.0")
 		return nil
 	}
 
 	wanted, err := audit.WantedRules(cr.Spec.PXC.AuditLog)
 	if err != nil {
-		r.setAuditError(ctx, cr, err.Error())
+		r.setAuditError(ctx, cr, st, err.Error())
 		return nil
 	}
 
@@ -103,13 +166,13 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 	prev := cr.Status.AuditLog
 	rotate := !flagOn
 	hash := audit.RulesHash(wanted)
-	if !rotate && auditStatusFresh(prev, hash, ready) {
+	if !rotate && auditStatusFresh(prev, st, hash, ready) {
 		return nil
 	}
-	if prev != nil && prev.State == api.AuditLogStateError && prev.RefusedRulesHash == hash && !auditPodsStartedAfter(ready, prev.LastChecked) {
+	if prev != nil && prev.State == api.AuditLogStateError && st.RefusedRulesHash == hash && !auditPodsStartedAfter(ready, st.LastChecked) {
 		return nil
 	}
-	if auditComparePostponed(prev, ready) {
+	if auditComparePostponed(prev, st, ready) {
 		return nil
 	}
 
@@ -118,7 +181,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		return errors.Wrap(err, "check update")
 	}
 	if updating {
-		postponeAudit(cr, hash, "waiting for the update to finish")
+		postponeAudit(cr, st, hash, "waiting for the update to finish")
 		return nil
 	}
 	backupRunning, err := r.isBackupRunning(ctx, cr)
@@ -126,41 +189,39 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		return errors.Wrap(err, "check backup")
 	}
 	if backupRunning {
-		postponeAudit(cr, hash, "waiting for the running backup")
+		postponeAudit(cr, st, hash, "waiting for the running backup")
 		return nil
 	}
 
 	if len(ready) == 0 {
-		waitForAudit(cr, "waiting for a ready pod")
+		waitForAudit(cr, st, "waiting for a ready pod")
 		return nil
 	}
 	if rotate && int32(len(ready)) < cr.Spec.PXC.Size {
-		waitForAudit(cr, "waiting for all pods to be ready")
+		waitForAudit(cr, st, "waiting for all pods to be ready")
 		return nil
 	}
 
-	recheck := !rotate && prev != nil && prev.State == api.AuditLogStateEnabled && prev.RulesHash == hash && prev.Ready == int32(len(ready))
+	recheck := !rotate && prev != nil && prev.State == api.AuditLogStateEnabled && st.RulesHash == hash && prev.Ready == int32(len(ready))
 
 	cluster := r.newAuditClusterFunc(r.client, cr)
-	ok, err := r.prepareAudit(ctx, cr, cluster, ready)
+	ok, err := r.prepareAudit(ctx, cr, st, cluster, ready)
 	if err != nil {
 		if recheck {
 			prev.Message = "check failed: " + err.Error()
 			return err
 		}
-		waitForAudit(cr, err.Error())
+		waitForAudit(cr, st, err.Error())
 		return err
 	}
 	if !ok {
 		return nil
 	}
 
-	recorded := make(map[string]api.AuditLogPodStatus)
-	if prev != nil {
-		for _, name := range auditPodNames(cr) {
-			if rec, ok := prev.Pods[name]; ok {
-				recorded[name] = rec
-			}
+	recorded := make(map[string]audit.PodState)
+	for _, name := range auditPodNames(cr) {
+		if rec, ok := st.Pods[name]; ok {
+			recorded[name] = rec
 		}
 	}
 	res, err := audit.Apply(ctx, cluster, audit.Input{
@@ -177,16 +238,16 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 		var ruleErr *audit.RuleError
 		var diffErr *audit.TablesDifferError
 		if errors.As(err, &defErr) || errors.As(err, &ruleErr) || errors.As(err, &diffErr) {
-			r.setAuditError(ctx, cr, err.Error())
+			r.setAuditError(ctx, cr, st, err.Error())
 			var refused *queries.AuditRefusedError
 			switch {
 			case errors.As(err, &refused):
 				now := metav1.Now()
-				cr.Status.AuditLog.LastChecked = &now
-				cr.Status.AuditLog.RefusedRulesHash = hash
+				st.LastChecked = &now
+				st.RefusedRulesHash = hash
 			case errors.As(err, &diffErr):
 				now := metav1.Now()
-				cr.Status.AuditLog.LastChecked = &now
+				st.LastChecked = &now
 			}
 			return nil
 		}
@@ -195,37 +256,37 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileAuditLog(ctx context.Context, c
 			prev.Message = "check failed: " + err.Error()
 			return err
 		}
-		setAuditState(cr, api.AuditLogStateEnabling, err.Error())
-		if cr.Status.AuditLog.Pods == nil {
-			cr.Status.AuditLog.Pods = make(map[string]api.AuditLogPodStatus)
+		setAuditState(cr, st, api.AuditLogStateEnabling, err.Error())
+		if st.Pods == nil {
+			st.Pods = make(map[string]audit.PodState)
 		}
 		for _, name := range res.Rotated {
-			rec := cr.Status.AuditLog.Pods[name]
+			rec := st.Pods[name]
 			rec.Rotated = true
-			cr.Status.AuditLog.Pods[name] = rec
+			st.Pods[name] = rec
 		}
 		return err
 	}
 
-	r.writeAuditStatus(ctx, cr, prev, hash, res)
+	r.writeAuditStatus(ctx, cr, prev, st, hash, res)
 	return nil
 }
 
-func postponeAudit(cr *api.PerconaXtraDBCluster, hash, message string) {
+func postponeAudit(cr *api.PerconaXtraDBCluster, st *audit.State, hash, message string) {
 	prev := cr.Status.AuditLog
-	if auditErrorRemembered(prev) {
+	if auditErrorRemembered(prev, st) {
 		return
 	}
 	if prev == nil || prev.State != api.AuditLogStateEnabled {
-		setAuditState(cr, api.AuditLogStateEnabling, message)
+		setAuditState(cr, st, api.AuditLogStateEnabling, message)
 		return
 	}
-	if prev.RulesHash != hash {
+	if st.RulesHash != hash {
 		prev.Message = message
 	}
 }
 
-func (r *ReconcilePerconaXtraDBCluster) prepareAudit(ctx context.Context, cr *api.PerconaXtraDBCluster, cluster audit.Cluster, ready []audit.Pod) (bool, error) {
+func (r *ReconcilePerconaXtraDBCluster) prepareAudit(ctx context.Context, cr *api.PerconaXtraDBCluster, st *audit.State, cluster audit.Cluster, ready []audit.Pod) (bool, error) {
 	first := ready[0]
 	node, err := cluster.Connect(ctx, first.Name)
 	if err != nil {
@@ -242,7 +303,7 @@ func (r *ReconcilePerconaXtraDBCluster) prepareAudit(ctx context.Context, cr *ap
 		return false, errors.Wrapf(err, "PXC version of %s", first.Name)
 	}
 	if !supported {
-		r.setAuditError(ctx, cr, fmt.Sprintf("audit log requires PXC %s+ or %s+, found %s on %s",
+		r.setAuditError(ctx, cr, st, fmt.Sprintf("audit log requires PXC %s+ or %s+, found %s on %s",
 			audit.MinVersion80, audit.MinVersion84, version, first.Name))
 		return false, nil
 	}
@@ -252,7 +313,7 @@ func (r *ReconcilePerconaXtraDBCluster) prepareAudit(ctx context.Context, cr *ap
 		return false, errors.Wrap(err, "check legacy audit plugin")
 	}
 	if legacy {
-		r.setAuditError(ctx, cr, "the legacy audit_log plugin is active")
+		r.setAuditError(ctx, cr, st, "the legacy audit_log plugin is active")
 		return false, nil
 	}
 
@@ -263,7 +324,7 @@ func (r *ReconcilePerconaXtraDBCluster) prepareAudit(ctx context.Context, cr *ap
 	if installed {
 		return true, nil
 	}
-	if auditInstallPostponed(cr, ready) {
+	if auditInstallPostponed(cr, st, ready) {
 		return false, nil
 	}
 
@@ -273,7 +334,7 @@ func (r *ReconcilePerconaXtraDBCluster) prepareAudit(ctx context.Context, cr *ap
 	}
 	var stderr bytes.Buffer
 	if err := r.clientcmd.Exec(pod, naming.ContainerNamePXC, []string{"bash", "-c", auditInstallCommand}, nil, nil, &stderr, false); err != nil {
-		r.setAuditInstallError(ctx, cr, "install audit_log_filter: "+strings.TrimSpace(stderr.String()+" "+err.Error()))
+		r.setAuditInstallError(ctx, cr, st, "install audit_log_filter: "+strings.TrimSpace(stderr.String()+" "+err.Error()))
 		return false, nil
 	}
 	out := strings.TrimSpace(stderr.String())
@@ -290,56 +351,56 @@ func (r *ReconcilePerconaXtraDBCluster) prepareAudit(ctx context.Context, cr *ap
 	if out != "" {
 		msg += ": " + out
 	}
-	r.setAuditInstallError(ctx, cr, msg)
+	r.setAuditInstallError(ctx, cr, st, msg)
 	return false, nil
 }
 
-func (r *ReconcilePerconaXtraDBCluster) setAuditInstallError(ctx context.Context, cr *api.PerconaXtraDBCluster, message string) {
-	r.setAuditError(ctx, cr, message)
+func (r *ReconcilePerconaXtraDBCluster) setAuditInstallError(ctx context.Context, cr *api.PerconaXtraDBCluster, st *audit.State, message string) {
+	r.setAuditError(ctx, cr, st, message)
 	now := metav1.Now()
-	cr.Status.AuditLog.LastChecked = &now
-	cr.Status.AuditLog.InstallAttemptGeneration = cr.Generation
+	st.LastChecked = &now
+	st.InstallAttemptGeneration = cr.Generation
 }
 
-func auditErrorRemembered(st *api.AuditLogStatus) bool {
-	return st != nil && st.State == api.AuditLogStateError && st.LastChecked != nil
+func auditErrorRemembered(status *api.AuditLogStatus, st *audit.State) bool {
+	return status != nil && status.State == api.AuditLogStateError && st.LastChecked != nil
 }
 
-func waitForAudit(cr *api.PerconaXtraDBCluster, message string) {
-	if auditErrorRemembered(cr.Status.AuditLog) {
+func waitForAudit(cr *api.PerconaXtraDBCluster, st *audit.State, message string) {
+	if auditErrorRemembered(cr.Status.AuditLog, st) {
 		return
 	}
-	setAuditState(cr, api.AuditLogStateEnabling, message)
+	setAuditState(cr, st, api.AuditLogStateEnabling, message)
 }
 
-func auditInstallPostponed(cr *api.PerconaXtraDBCluster, ready []audit.Pod) bool {
-	prev := cr.Status.AuditLog
-	if !auditErrorRemembered(prev) {
+func auditInstallPostponed(cr *api.PerconaXtraDBCluster, st *audit.State, ready []audit.Pod) bool {
+	if !auditErrorRemembered(cr.Status.AuditLog, st) {
 		return false
 	}
-	if prev.InstallAttemptGeneration != cr.Generation {
+	if st.InstallAttemptGeneration != cr.Generation {
 		return false
 	}
-	if time.Since(prev.LastChecked.Time) >= auditRecheckInterval {
+	if time.Since(st.LastChecked.Time) >= auditRecheckInterval {
 		return false
 	}
-	return !auditPodsStartedAfter(ready, prev.LastChecked)
+	return !auditPodsStartedAfter(ready, st.LastChecked)
 }
 
-func auditComparePostponed(prev *api.AuditLogStatus, ready []audit.Pod) bool {
-	if !auditErrorRemembered(prev) || prev.RefusedRulesHash != "" || prev.InstallAttemptGeneration != 0 {
+func auditComparePostponed(prev *api.AuditLogStatus, st *audit.State, ready []audit.Pod) bool {
+	if !auditErrorRemembered(prev, st) || st.RefusedRulesHash != "" || st.InstallAttemptGeneration != 0 {
 		return false
 	}
-	if time.Since(prev.LastChecked.Time) >= auditRecheckInterval {
+	if time.Since(st.LastChecked.Time) >= auditRecheckInterval {
 		return false
 	}
-	return !auditPodsStartedAfter(ready, prev.LastChecked)
+	return !auditPodsStartedAfter(ready, st.LastChecked)
 }
 
-func (r *ReconcilePerconaXtraDBCluster) disableAuditLog(ctx context.Context, cr *api.PerconaXtraDBCluster) error {
+func (r *ReconcilePerconaXtraDBCluster) disableAuditLog(ctx context.Context, cr *api.PerconaXtraDBCluster, st *audit.State) error {
 	if cr.IsReadOnly() {
 		if prev := cr.Status.AuditLog; prev != nil && prev.State == api.AuditLogStateError {
 			cr.Status.AuditLog = nil
+			*st = audit.State{}
 		}
 		return nil
 	}
@@ -348,9 +409,9 @@ func (r *ReconcilePerconaXtraDBCluster) disableAuditLog(ctx context.Context, cr 
 	if err != nil {
 		return nil
 	}
-	prev := cr.Status.AuditLog
 	if cmp < 0 {
 		cr.Status.AuditLog = &api.AuditLogStatus{State: api.AuditLogStateDisabled, Size: cr.Spec.PXC.Size}
+		*st = audit.State{}
 		return nil
 	}
 
@@ -358,28 +419,28 @@ func (r *ReconcilePerconaXtraDBCluster) disableAuditLog(ctx context.Context, cr 
 	if err != nil {
 		return err
 	}
-	if prev != nil && prev.State == api.AuditLogStateDisabled && !auditPodsStartedAfter(ready, prev.LastChecked) {
-		return nil
-	}
 
-	foreign, done, err := r.removeAuditRules(ctx, cr, ready)
+	foreign, done, err := r.removeAuditRules(ctx, cr, st, ready)
 	if err != nil {
-		if prev != nil && prev.State != api.AuditLogStateDisabled {
-			r.setAuditError(ctx, cr, err.Error())
-		}
+		r.setAuditError(ctx, cr, st, err.Error())
 		return err
 	}
 	if !done {
 		return nil
 	}
 
-	now := metav1.Now()
-	st := &api.AuditLogStatus{State: api.AuditLogStateDisabled, Size: cr.Spec.PXC.Size, LastChecked: &now}
+	status := &api.AuditLogStatus{State: api.AuditLogStateDisabled, Size: cr.Spec.PXC.Size}
 	if len(foreign) > 0 {
-		st.Message = "still recording by rules the operator did not create: " + strings.Join(foreign, ", ")
+		status.Message = "still recording by rules the operator did not create: " + strings.Join(foreign, ", ")
 	}
-	cr.Status.AuditLog = st
+	cr.Status.AuditLog = status
+	*st = audit.State{}
 	return nil
+}
+
+func auditDisabled(cr *api.PerconaXtraDBCluster) bool {
+	s := cr.Status.AuditLog
+	return s == nil || s.State == api.AuditLogStateDisabled
 }
 
 func auditPodsStartedAfter(pods []audit.Pod, t *metav1.Time) bool {
@@ -394,8 +455,8 @@ func auditPodsStartedAfter(pods []audit.Pod, t *metav1.Time) bool {
 	return false
 }
 
-func (r *ReconcilePerconaXtraDBCluster) removeAuditRules(ctx context.Context, cr *api.PerconaXtraDBCluster, ready []audit.Pod) ([]string, bool, error) {
-	needRemove := cr.Status.AuditLog != nil && cr.Status.AuditLog.RulesHash != ""
+func (r *ReconcilePerconaXtraDBCluster) removeAuditRules(ctx context.Context, cr *api.PerconaXtraDBCluster, st *audit.State, ready []audit.Pod) ([]string, bool, error) {
+	needRemove := cr.Status.AuditLog != nil && st.RulesHash != ""
 	if len(ready) == 0 {
 		if needRemove {
 			setAuditDisabling(cr)
@@ -443,7 +504,7 @@ func (r *ReconcilePerconaXtraDBCluster) removeAuditRules(ctx context.Context, cr
 
 func setAuditDisabling(cr *api.PerconaXtraDBCluster) {
 	if cr.Status.AuditLog == nil {
-		return
+		cr.Status.AuditLog = &api.AuditLogStatus{Size: cr.Spec.PXC.Size}
 	}
 	cr.Status.AuditLog.State = api.AuditLogStateDisabling
 	cr.Status.AuditLog.Message = "waiting for all pods to be ready to remove the operator's audit rules"
@@ -457,7 +518,7 @@ func (r *ReconcilePerconaXtraDBCluster) reportReplacedAuditRules(ctx context.Con
 	}
 }
 
-func (r *ReconcilePerconaXtraDBCluster) writeAuditStatus(ctx context.Context, cr *api.PerconaXtraDBCluster, prev *api.AuditLogStatus, hash string, res audit.Result) {
+func (r *ReconcilePerconaXtraDBCluster) writeAuditStatus(ctx context.Context, cr *api.PerconaXtraDBCluster, prev *api.AuditLogStatus, st *audit.State, hash string, res audit.Result) {
 	log := logf.FromContext(ctx)
 
 	size := cr.Spec.PXC.Size
@@ -473,7 +534,7 @@ func (r *ReconcilePerconaXtraDBCluster) writeAuditStatus(ctx context.Context, cr
 	if len(res.Pending) > 0 {
 		messages = append(messages, "not verified: "+strings.Join(res.Pending, ", "))
 	}
-	if prev == nil || prev.RulesHash != hash {
+	if prev == nil || st.RulesHash != hash {
 		if cmp, err := cr.CompareMySQLVersion("8.4.0"); err == nil && cmp >= 0 {
 			messages = append(messages, "sessions opened before the change are not recorded until they reconnect")
 		}
@@ -489,26 +550,28 @@ func (r *ReconcilePerconaXtraDBCluster) writeAuditStatus(ctx context.Context, cr
 
 	now := metav1.Now()
 	cr.Status.AuditLog = &api.AuditLogStatus{
-		State:       state,
-		Ready:       res.Ready,
-		Size:        size,
-		Message:     message,
+		State:   state,
+		Ready:   res.Ready,
+		Size:    size,
+		Message: message,
+	}
+	*st = audit.State{
 		RulesHash:   hash,
 		LastChecked: &now,
 		Pods:        res.Pods,
 	}
 }
 
-func (r *ReconcilePerconaXtraDBCluster) setAuditError(ctx context.Context, cr *api.PerconaXtraDBCluster, message string) {
+func (r *ReconcilePerconaXtraDBCluster) setAuditError(ctx context.Context, cr *api.PerconaXtraDBCluster, st *audit.State, message string) {
 	prev := cr.Status.AuditLog
 	if prev == nil || prev.State != api.AuditLogStateError || prev.Message != message {
 		logf.FromContext(ctx).Info("audit log error", "message", message)
 		r.recorder.Event(cr, corev1.EventTypeWarning, "AuditLogError", message)
 	}
-	setAuditState(cr, api.AuditLogStateError, message)
+	setAuditState(cr, st, api.AuditLogStateError, message)
 }
 
-func setAuditState(cr *api.PerconaXtraDBCluster, state api.AuditLogState, message string) {
+func setAuditState(cr *api.PerconaXtraDBCluster, st *audit.State, state api.AuditLogState, message string) {
 	if cr.Status.AuditLog == nil {
 		cr.Status.AuditLog = &api.AuditLogStatus{}
 	}
@@ -516,26 +579,26 @@ func setAuditState(cr *api.PerconaXtraDBCluster, state api.AuditLogState, messag
 	cr.Status.AuditLog.Message = message
 	cr.Status.AuditLog.Size = cr.Spec.PXC.Size
 	cr.Status.AuditLog.Ready = 0
-	cr.Status.AuditLog.LastChecked = nil
-	cr.Status.AuditLog.InstallAttemptGeneration = 0
-	cr.Status.AuditLog.RefusedRulesHash = ""
+	st.LastChecked = nil
+	st.InstallAttemptGeneration = 0
+	st.RefusedRulesHash = ""
 }
 
-func auditStatusFresh(prev *api.AuditLogStatus, hash string, ready []audit.Pod) bool {
-	if prev == nil || prev.RulesHash != hash || prev.LastChecked == nil {
+func auditStatusFresh(prev *api.AuditLogStatus, st *audit.State, hash string, ready []audit.Pod) bool {
+	if prev == nil || st.RulesHash != hash || st.LastChecked == nil {
 		return false
 	}
 	if prev.State != api.AuditLogStateEnabled && prev.State != api.AuditLogStateEnabling {
 		return false
 	}
-	if time.Since(prev.LastChecked.Time) >= auditRecheckInterval {
+	if time.Since(st.LastChecked.Time) >= auditRecheckInterval {
 		return false
 	}
 	if int32(len(ready)) != prev.Ready {
 		return false
 	}
 	for _, p := range ready {
-		if !prev.Pods[p.Name].StartedAt.Equal(&p.StartedAt) {
+		if !st.Pods[p.Name].StartedAt.Equal(&p.StartedAt) {
 			return false
 		}
 	}
@@ -610,4 +673,75 @@ func (r *ReconcilePerconaXtraDBCluster) setAuditFlag(ctx context.Context, cr *ap
 		logf.FromContext(ctx).Info("audit flag written", "value", on)
 	}
 	return nil
+}
+
+func auditStateConfigMapRef(cr *api.PerconaXtraDBCluster) string {
+	return "configmap/" + config.AuditStateConfigMapName(cr.Name)
+}
+
+func (r *ReconcilePerconaXtraDBCluster) auditState(ctx context.Context, cr *api.PerconaXtraDBCluster) (string, *audit.State, error) {
+	nn := types.NamespacedName{Name: config.AuditStateConfigMapName(cr.Name), Namespace: cr.Namespace}
+	cm := &corev1.ConfigMap{}
+	err := r.client.Get(ctx, nn, cm)
+	if client.IgnoreNotFound(err) != nil {
+		return "", nil, errors.Wrapf(err, "get %s", auditStateConfigMapRef(cr))
+	}
+
+	if written, ok := r.auditStateVersions.Load(cr.UID); ok && (err != nil || written != cm.ResourceVersion) {
+		cm = &corev1.ConfigMap{}
+		err := r.apiReader.Get(ctx, nn, cm)
+		switch {
+		case k8serrors.IsNotFound(err):
+			r.auditStateVersions.Delete(cr.UID)
+		case err != nil:
+			return "", nil, errors.Wrapf(err, "get %s", auditStateConfigMapRef(cr))
+		default:
+			r.auditStateVersions.Store(cr.UID, cm.ResourceVersion)
+		}
+	}
+
+	saved := cm.Data[auditStateKey]
+	data := saved
+	if unsaved, ok := r.auditStateUnsaved.Load(cr.UID); ok {
+		data = unsaved.(string)
+	}
+	st := &audit.State{}
+	if data == "" {
+		return saved, st, nil
+	}
+	if err := json.Unmarshal([]byte(data), st); err != nil {
+		return "", nil, errors.Wrapf(err, "parse %s", auditStateConfigMapRef(cr))
+	}
+	return saved, st, nil
+}
+
+func (r *ReconcilePerconaXtraDBCluster) writeAuditState(ctx context.Context, cr *api.PerconaXtraDBCluster, saved string, st *audit.State) (string, error) {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return saved, errors.Wrapf(err, "write %s", auditStateConfigMapRef(cr))
+	}
+	if string(data) == saved || (saved == "" && string(data) == "{}" && !cr.AuditLogManaged()) {
+		r.auditStateUnsaved.Delete(cr.UID)
+		return saved, nil
+	}
+
+	cm := config.NewConfigMap(cr, config.AuditStateConfigMapName(cr.Name), auditStateKey, string(data))
+	if err := k8s.SetControllerReference(cr, cm, r.scheme); err != nil {
+		return saved, errors.Wrapf(err, "write %s", auditStateConfigMapRef(cr))
+	}
+	if saved == "" {
+		err = r.client.Create(ctx, cm)
+		if k8serrors.IsAlreadyExists(err) {
+			err = r.client.Update(ctx, cm)
+		}
+	} else {
+		err = r.client.Update(ctx, cm)
+	}
+	if err != nil {
+		r.auditStateUnsaved.Store(cr.UID, string(data))
+		return saved, errors.Wrapf(err, "write %s", auditStateConfigMapRef(cr))
+	}
+	r.auditStateVersions.Store(cr.UID, cm.ResourceVersion)
+	r.auditStateUnsaved.Delete(cr.UID)
+	return string(data), nil
 }

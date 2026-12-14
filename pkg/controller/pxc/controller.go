@@ -182,6 +182,8 @@ type ReconcilePerconaXtraDBCluster struct {
 	stsPodsDeleteDelay time.Duration
 
 	newAuditClusterFunc func(cl client.Client, cr *api.PerconaXtraDBCluster) audit.Cluster
+	auditStateVersions  sync.Map
+	auditStateUnsaved   sync.Map
 }
 
 type lockStore struct {

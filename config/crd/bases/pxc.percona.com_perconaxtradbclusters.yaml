@@ -11327,33 +11327,11 @@ spec:
             properties:
               auditLog:
                 properties:
-                  installAttemptGeneration:
-                    format: int64
-                    type: integer
-                  lastChecked:
-                    format: date-time
-                    type: string
                   message:
                     type: string
-                  pods:
-                    additionalProperties:
-                      properties:
-                        rotated:
-                          type: boolean
-                        rulesHash:
-                          type: string
-                        startedAt:
-                          format: date-time
-                          type: string
-                      type: object
-                    type: object
                   ready:
                     format: int32
                     type: integer
-                  refusedRulesHash:
-                    type: string
-                  rulesHash:
-                    type: string
                   size:
                     format: int32
                     type: integer

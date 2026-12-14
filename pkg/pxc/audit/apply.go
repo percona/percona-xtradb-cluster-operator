@@ -11,13 +11,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/queries"
 )
 
 type Node interface {
 	Version() (string, error)
 	AuditInstalled(ctx context.Context) (bool, error)
+	AuditTablesExist(ctx context.Context) (bool, error)
 	LegacyAuditPluginActive(ctx context.Context) (bool, error)
 	AuditFilters(ctx context.Context) (map[string]uint64, error)
 	AuditRules(ctx context.Context) ([]queries.AuditRule, error)
@@ -44,14 +44,14 @@ type Pod struct {
 type Input struct {
 	Pods         []Pod
 	Wanted       []Rule
-	Recorded     map[string]api.AuditLogPodStatus
+	Recorded     map[string]PodState
 	Rotate       bool
 	Account      string
 	BeforeAssign func(ctx context.Context) error
 }
 
 type Result struct {
-	Pods     map[string]api.AuditLogPodStatus
+	Pods     map[string]PodState
 	Ready    int32
 	Replaced []string
 	Pending  []string
@@ -130,7 +130,7 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 
 	hash := RulesHash(in.Wanted)
 	tablesRight := sameRules(current, in.Wanted)
-	result := Result{Pods: make(map[string]api.AuditLogPodStatus)}
+	result := Result{Pods: make(map[string]PodState)}
 	var flushed []string
 
 	if !tablesRight || !allRecorded(in.Pods, in.Recorded, hash) || in.Rotate {
@@ -162,7 +162,7 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 				return Result{Replaced: replaced}, err
 			}
 			result.Replaced = replaced
-			result.Pods[in.Pods[0].Name] = podStatus(hash, in.Pods[0])
+			result.Pods[in.Pods[0].Name] = podState(hash, in.Pods[0])
 			log.Info("audit rules written", "pod", in.Pods[0].Name, "rulesHash", hash)
 		}
 
@@ -171,7 +171,7 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 				continue
 			}
 			if tablesRight && in.Recorded[p.Name].RulesHash == hash {
-				result.Pods[p.Name] = podStatus(hash, p)
+				result.Pods[p.Name] = podState(hash, p)
 				continue
 			}
 			if err := onPod(ctx, c, p.Name, func(n Node) error { return n.AuditFlush(ctx) }); err != nil {
@@ -179,11 +179,11 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 				continue
 			}
 			flushed = append(flushed, p.Name)
-			result.Pods[p.Name] = podStatus(hash, p)
+			result.Pods[p.Name] = podState(hash, p)
 		}
 	} else {
 		for _, p := range in.Pods {
-			result.Pods[p.Name] = podStatus(hash, p)
+			result.Pods[p.Name] = podState(hash, p)
 		}
 	}
 
@@ -196,7 +196,7 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 		return Result{Replaced: result.Replaced}, readError(errors.Wrap(err, "read audit filters"), writes)
 	}
 	wantID := filters[probeFilter(in.Wanted, in.Account)]
-	unread := make(map[string]api.AuditLogPodStatus)
+	unread := make(map[string]PodState)
 	for _, p := range in.Pods {
 		rec, ok := result.Pods[p.Name]
 		if !ok {
@@ -237,6 +237,10 @@ func Remove(ctx context.Context, c Cluster, pods []Pod) ([]string, error) {
 	}
 	defer first.Close()
 
+	if err := requireActive(ctx, first); err != nil {
+		return nil, errors.Wrap(err, pods[0].Name)
+	}
+
 	current, err := first.AuditRules(ctx)
 	if err != nil {
 		return nil, errors.Wrap(err, "read audit rules")
@@ -272,8 +276,8 @@ func Remove(ctx context.Context, c Cluster, pods []Pod) ([]string, error) {
 }
 
 func OperatorRowsPresent(ctx context.Context, n Node) (bool, error) {
-	installed, err := n.AuditInstalled(ctx)
-	if err != nil || !installed {
+	exist, err := n.AuditTablesExist(ctx)
+	if err != nil || !exist {
 		return false, err
 	}
 
@@ -539,7 +543,7 @@ func sameRules(current []queries.AuditRule, wanted []Rule) bool {
 	return true
 }
 
-func allRecorded(pods []Pod, recorded map[string]api.AuditLogPodStatus, hash string) bool {
+func allRecorded(pods []Pod, recorded map[string]PodState, hash string) bool {
 	for _, p := range pods {
 		if recorded[p.Name].RulesHash != hash {
 			return false
@@ -548,8 +552,8 @@ func allRecorded(pods []Pod, recorded map[string]api.AuditLogPodStatus, hash str
 	return true
 }
 
-func podStatus(hash string, p Pod) api.AuditLogPodStatus {
-	return api.AuditLogPodStatus{RulesHash: hash, StartedAt: &p.StartedAt}
+func podState(hash string, p Pod) PodState {
+	return PodState{RulesHash: hash, StartedAt: &p.StartedAt}
 }
 
 func entryOf(r Rule) string {

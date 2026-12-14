@@ -123,8 +123,9 @@ start_captures upgrade
 patch_cluster "$cluster" "{\"spec\":{\"crVersion\":\"$OPERATOR_VERSION\",\"initContainer\":{\"image\":null}}}"
 wait_pods_replaced "$before"
 stop_captures
-wait_audit_state "$cluster" disabled
 save_status upgrade
+expect_eq "$(cat "$tmp_dir/status-upgrade.json")" "" "status.auditLog after the upgrade"
+expect_eq "$(kubectl_bin get configmap "$cluster-audit-state" -o name --ignore-not-found)" "" "configmap/$cluster-audit-state after the upgrade"
 expect_eq "$(rules_in_db)" "$hand_rules" "rules after the upgrade"
 audit_wait_link absent "${pods[@]}"
 start_captures upgraded

@@ -46,6 +46,17 @@ func (p *Database) AuditInstalled(ctx context.Context) (bool, error) {
 	return n > 0, nil
 }
 
+func (p *Database) AuditTablesExist(ctx context.Context) (bool, error) {
+	var n int
+	err := p.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'mysql' AND table_name IN ('audit_log_filter', 'audit_log_user')",
+	).Scan(&n)
+	if err != nil {
+		return false, errors.Wrap(err, "check audit tables")
+	}
+	return n > 0, nil
+}
+
 func (p *Database) LegacyAuditPluginActive(ctx context.Context) (bool, error) {
 	var n int
 	err := p.db.QueryRowContext(ctx,

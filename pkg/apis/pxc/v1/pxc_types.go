@@ -515,21 +515,10 @@ const (
 )
 
 type AuditLogStatus struct {
-	State                    AuditLogState                `json:"state,omitempty"`
-	Ready                    int32                        `json:"ready"`
-	Size                     int32                        `json:"size"`
-	Message                  string                       `json:"message,omitempty"`
-	RulesHash                string                       `json:"rulesHash,omitempty"`
-	RefusedRulesHash         string                       `json:"refusedRulesHash,omitempty"`
-	LastChecked              *metav1.Time                 `json:"lastChecked,omitempty"`
-	InstallAttemptGeneration int64                        `json:"installAttemptGeneration,omitempty"`
-	Pods                     map[string]AuditLogPodStatus `json:"pods,omitempty"`
-}
-
-type AuditLogPodStatus struct {
-	RulesHash string       `json:"rulesHash,omitempty"`
-	StartedAt *metav1.Time `json:"startedAt,omitempty"`
-	Rotated   bool         `json:"rotated,omitempty"`
+	State   AuditLogState `json:"state,omitempty"`
+	Ready   int32         `json:"ready"`
+	Size    int32         `json:"size"`
+	Message string        `json:"message,omitempty"`
 }
 
 // TODO: add replication status(error,active and etc)

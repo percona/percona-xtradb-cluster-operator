@@ -104,7 +104,7 @@ audit_check_pods_unchanged "$cluster" "$before"
 desc 'log everything through spec.pxc.auditLog.filter'
 before=$(audit_pod_state "$cluster")
 start_captures everything
-rules_hash=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rulesHash}')
+rules_hash=$(audit_rules_hash "$cluster")
 patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":"{\"filter\": {\"log\": true}}"}}}}'
 wait_audit_rules_changed "$cluster" "$rules_hash"
 wait_audit_state "$cluster" enabled 3
@@ -122,7 +122,7 @@ audit_check_pods_unchanged "$cluster" "$before"
 desc 'a rule for one account'
 before=$(audit_pod_state "$cluster")
 audit_sql "${pods[0]}" "CREATE USER IF NOT EXISTS 'audtest'@'%' IDENTIFIED BY 'Audtest_pass1'"
-rules_hash=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rulesHash}')
+rules_hash=$(audit_rules_hash "$cluster")
 patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"userFilters":[{"user":"audtest@%","filter":"{\"filter\": {\"log\": false}}"}]}}}}'
 wait_audit_rules_changed "$cluster" "$rules_hash"
 wait_audit_state "$cluster" enabled 3
@@ -146,7 +146,7 @@ kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.message}' | grep -
 }
 check_statement broken "SELECT '%s'" 1
 stop_captures
-rules_hash=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.rulesHash}')
+rules_hash=$(audit_rules_hash "$cluster")
 patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":""}}}}'
 wait_audit_rules_changed "$cluster" "$rules_hash"
 wait_audit_state "$cluster" enabled 3

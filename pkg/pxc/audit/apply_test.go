@@ -27,6 +27,7 @@ type fakeCluster struct {
 	mem           map[string]map[string]string
 	unreachable   map[string]bool
 	notActive     map[string]bool
+	noTables      bool
 	failFilter    map[string]bool
 	failUser      map[string]bool
 	setFilterErr  error
@@ -108,10 +109,10 @@ func (f *fakeCluster) syncAll() {
 	}
 }
 
-func (f *fakeCluster) recordAll(wanted []Rule) map[string]api.AuditLogPodStatus {
-	rec := make(map[string]api.AuditLogPodStatus)
+func (f *fakeCluster) recordAll(wanted []Rule) map[string]PodState {
+	rec := make(map[string]PodState)
 	for _, p := range f.names {
-		rec[p] = api.AuditLogPodStatus{RulesHash: RulesHash(wanted), StartedAt: new(f.started[p])}
+		rec[p] = PodState{RulesHash: RulesHash(wanted), StartedAt: new(f.started[p])}
 	}
 	return rec
 }
@@ -147,10 +148,17 @@ func (n *fakeNode) AuditInstalled(context.Context) (bool, error) {
 	return !n.f.notActive[n.pod], nil
 }
 
+func (n *fakeNode) AuditTablesExist(context.Context) (bool, error) {
+	return !n.f.noTables, nil
+}
+
 func (n *fakeNode) LegacyAuditPluginActive(context.Context) (bool, error) { return false, nil }
 
 func (n *fakeNode) AuditFilters(ctx context.Context) (map[string]uint64, error) {
 	n.f.reads = append(n.f.reads, n.pod+":filters")
+	if n.f.noTables {
+		return nil, errors.New("Table 'mysql.audit_log_filter' doesn't exist")
+	}
 	if n.pod == n.f.names[0] {
 		n.f.filtersReads++
 		if n.f.filtersReads == n.f.failFiltersAt {
@@ -174,6 +182,9 @@ func (n *fakeNode) filters() map[string]uint64 {
 
 func (n *fakeNode) AuditRules(context.Context) ([]queries.AuditRule, error) {
 	n.f.reads = append(n.f.reads, n.pod+":rules")
+	if n.f.noTables {
+		return nil, errors.New("Table 'mysql.audit_log_user' doesn't exist")
+	}
 	if n.pod == n.f.names[0] {
 		n.f.rulesReads++
 		if n.f.rulesReads == n.f.failRulesAt {
@@ -308,7 +319,7 @@ func specRules(t *testing.T, spec *api.AuditLogSpec) []Rule {
 	return rules
 }
 
-func enabledFake(t *testing.T, wanted []Rule) (*fakeCluster, map[string]api.AuditLogPodStatus) {
+func enabledFake(t *testing.T, wanted []Rule) (*fakeCluster, map[string]PodState) {
 	t.Helper()
 	f := newFake("p0", "p1", "p2")
 	for _, r := range wanted {
@@ -494,13 +505,13 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 	const unused = "percona_operator_audit_0badc0de"
 	tests := []struct {
 		name   string
-		setup  func(t *testing.T) (*fakeCluster, map[string]api.AuditLogPodStatus)
+		setup  func(t *testing.T) (*fakeCluster, map[string]PodState)
 		rotate bool
 		want   []string
 	}{
 		{
 			name: "a hand-made rule on the first pod only",
-			setup: func(*testing.T) (*fakeCluster, map[string]api.AuditLogPodStatus) {
+			setup: func(*testing.T) (*fakeCluster, map[string]PodState) {
 				f := newFake("p0", "p1", "p2")
 				f.assign("%", "log_all")
 				f.ownTables("p1", nil)
@@ -512,7 +523,7 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 		},
 		{
 			name: "a hand-made rule on another pod only",
-			setup: func(*testing.T) (*fakeCluster, map[string]api.AuditLogPodStatus) {
+			setup: func(*testing.T) (*fakeCluster, map[string]PodState) {
 				f := newFake("p0", "p1", "p2")
 				f.ownTables("p1", map[string]string{"%": "log_all"})
 				return f, nil
@@ -522,7 +533,7 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 		},
 		{
 			name: "the same filters and one more rule on a pod",
-			setup: func(*testing.T) (*fakeCluster, map[string]api.AuditLogPodStatus) {
+			setup: func(*testing.T) (*fakeCluster, map[string]PodState) {
 				f := newFake("p0", "p1", "p2")
 				f.assign("%", "log_all")
 				f.ownTables("p2", map[string]string{"%": "log_all", "app@%": "log_all"})
@@ -533,7 +544,7 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 		},
 		{
 			name: "the same filters and rules with another filter id on a pod",
-			setup: func(*testing.T) (*fakeCluster, map[string]api.AuditLogPodStatus) {
+			setup: func(*testing.T) (*fakeCluster, map[string]PodState) {
 				f := newFake("p0", "p1", "p2")
 				f.assign("%", "log_all")
 				f.ownTables("p2", map[string]string{"%": "log_all"})
@@ -544,7 +555,7 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 		},
 		{
 			name: "only an unused operator filter is left to remove",
-			setup: func(t *testing.T) (*fakeCluster, map[string]api.AuditLogPodStatus) {
+			setup: func(t *testing.T) (*fakeCluster, map[string]PodState) {
 				f, rec := enabledFake(t, defaultRules(t))
 				f.addFilter(unused)
 				f.ownTables("p2", map[string]string{"%": defaultName})
@@ -676,7 +687,7 @@ func TestApply_FailedRotationReportsThePodsThatWereRotated(t *testing.T) {
 func TestApply_PodRotatedInAnEarlierPassIsNotRotatedAgain(t *testing.T) {
 	ctx := t.Context()
 	f := newFake("p0", "p1", "p2")
-	rec := map[string]api.AuditLogPodStatus{"p0": {Rotated: true}, "p2": {Rotated: true}}
+	rec := map[string]PodState{"p0": {Rotated: true}, "p2": {Rotated: true}}
 
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Recorded: rec, Rotate: true, Account: "operator@%", BeforeAssign: noopBeforeAssign})
 	require.NoError(t, err)
@@ -699,8 +710,8 @@ func TestApply_TablesRightButPodsNotFlushed(t *testing.T) {
 	f, rec := enabledFake(t, wanted)
 	f.mem["p1"] = map[string]string{}
 	f.mem["p2"] = map[string]string{}
-	rec["p1"] = api.AuditLogPodStatus{RulesHash: "old", StartedAt: rec["p1"].StartedAt}
-	rec["p2"] = api.AuditLogPodStatus{RulesHash: "old", StartedAt: rec["p2"].StartedAt}
+	rec["p1"] = PodState{RulesHash: "old", StartedAt: rec["p1"].StartedAt}
+	rec["p2"] = PodState{RulesHash: "old", StartedAt: rec["p2"].StartedAt}
 
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: wanted, Recorded: rec, Account: "operator@%", BeforeAssign: noopBeforeAssign})
 	require.NoError(t, err)
@@ -873,6 +884,18 @@ func TestRemove_KeepsTheFiltersWhileAPodIsNotFlushed(t *testing.T) {
 	}, f.writes())
 }
 
+func TestRemove_RefusesWhileThePluginIsNotActive(t *testing.T) {
+	ctx := t.Context()
+	f, _ := enabledFake(t, defaultRules(t))
+	f.notActive["p0"] = true
+
+	_, err := Remove(ctx, f, f.pods())
+	require.EqualError(t, err, "p0: audit_log_filter is not active")
+	assert.Empty(t, f.writes())
+	assert.Contains(t, f.rules, "%")
+	assert.Contains(t, f.filters, defaultName)
+}
+
 func TestOperatorRowsPresent(t *testing.T) {
 	ctx := t.Context()
 	tests := []struct {
@@ -884,6 +907,11 @@ func TestOperatorRowsPresent(t *testing.T) {
 		{"foreign rule only", func(f *fakeCluster) { f.assign("app@%", "mine") }, false},
 		{"operator rule", func(f *fakeCluster) { f.assign("%", defaultName) }, true},
 		{"unassigned operator filter", func(f *fakeCluster) { f.addFilter(defaultName) }, true},
+		{"operator rule, plugin not active", func(f *fakeCluster) {
+			f.assign("%", defaultName)
+			f.notActive["p0"] = true
+		}, true},
+		{"no audit tables", func(f *fakeCluster) { f.noTables = true }, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

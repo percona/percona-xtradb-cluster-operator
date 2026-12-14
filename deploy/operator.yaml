@@ -63,6 +63,10 @@ spec:
           value: "2s"
         - name: PXCO_CACHE_SYNC_TIMEOUT
           value: "2m"
+        - name: PXCO_EXEC_CLIENT_QPS
+          value: "5"
+        - name: PXCO_EXEC_CLIENT_BURST
+          value: "10"
         image: perconalab/percona-xtradb-cluster-operator:main
         imagePullPolicy: Always
         livenessProbe:

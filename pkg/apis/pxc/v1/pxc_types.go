@@ -1053,6 +1053,9 @@ func (b *BackupContainerOptions) ValidateDefaultsFile() error {
 			if !ok || path == "" || strings.ContainsFunc(path, unicode.IsSpace) {
 				return errors.New("--defaults-file must use --defaults-file=<path> syntax with a non-empty path without whitespace")
 			}
+			if !strings.HasPrefix(path, "/") {
+				return errors.Errorf("--defaults-file path %q must be absolute", path)
+			}
 		}
 	}
 	return nil

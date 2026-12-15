@@ -76,20 +76,26 @@ main() {
 	desc "Reject unsupported option-file arguments before the restore starts"
 	check_restore_options_rejected "$cluster" defaults-file-empty-path \
 		"--defaults-file=" "--defaults-file must use --defaults-file=<path> syntax"
+	check_restore_options_rejected "$cluster" defaults-file-relative \
+		"--defaults-file=backup-my.cnf" "must be absolute"
 	check_restore_options_rejected "$cluster" defaults-extra-file \
 		"--defaults-extra-file=backup-my.cnf" "--defaults-extra-file is not supported"
 
-	# The restore job wipes the datadir before the preflight check, so this runs last.
-	desc "Reject a missing option file before PVC restore prepare"
+	# The failed restore leaves the cluster paused, so this runs last.
+	desc "Reject a missing option file before the PVC restore wipes the datadir"
 	yq '
 		.metadata.name = "missing-restore-defaults" |
 		del(.spec.backupSource) |
 		.spec.backupName = "on-demand-backup-pvc-bsource" |
-		.spec.containerOptions.args.xtrabackup = ["--defaults-file=missing.cnf"]
+		.spec.containerOptions.args.xtrabackup = ["--defaults-file=/tmp/missing.cnf"]
 	' "$test_dir/conf/restore-on-demand-backup-pvc-bsource.yaml" | kubectl_bin apply -f -
 	wait_backup_restore missing-restore-defaults Failed
 	kubectl_bin logs "job/restore-job-missing-restore-defaults-${cluster}" \
 		| grep -F "ERROR: preflight defaults file" | grep -F missing.cnf
+	if kubectl_bin logs "job/restore-job-missing-restore-defaults-${cluster}" | grep -F 'rm -rf /datadir'; then
+		echo "restore job wiped the datadir although the preflight failed"
+		exit 1
+	fi
 
 	destroy $namespace
 	desc "test passed"

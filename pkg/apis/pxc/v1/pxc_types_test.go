@@ -1199,16 +1199,24 @@ func TestBackupContainerOptionsValidateDefaultsFile(t *testing.T) {
 			options: opts("--parallel=2"),
 		},
 		"defaults file first": {
-			options: opts("--defaults-file=my.cnf", "--parallel=2"),
+			options: opts("--defaults-file=/tmp/my.cnf", "--parallel=2"),
 		},
 		"defaults file after other arguments": {
-			options: opts("--parallel=2", "--defaults-file=my.cnf"),
+			options: opts("--parallel=2", "--defaults-file=/tmp/my.cnf"),
 		},
 		"repeated defaults file": {
-			options: opts("--defaults-file=my.cnf", "--defaults-file=another.cnf"),
+			options: opts("--defaults-file=/tmp/my.cnf", "--defaults-file=/tmp/another.cnf"),
 		},
 		"whitespace around defaults file": {
-			options: opts(" --defaults-file=my.cnf "),
+			options: opts(" --defaults-file=/tmp/my.cnf "),
+		},
+		"relative path": {
+			options: opts("--defaults-file=my.cnf"),
+			wantErr: "must be absolute",
+		},
+		"relative path with leading whitespace": {
+			options: opts(" --defaults-file=./my.cnf"),
+			wantErr: "must be absolute",
 		},
 		"empty path": {
 			options: opts("--defaults-file="),

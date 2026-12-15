@@ -88,11 +88,7 @@ func mergeDefaultsFiles(ctx context.Context, env []string, configDir, userFile s
 	}
 	flag := defaultsExtraFilePrefix
 	if userFile != "" {
-		path, err := filepath.Abs(userFile)
-		if err != nil {
-			return "", errors.Wrap(err, "resolve defaults file path")
-		}
-		paths = append(paths, path)
+		paths = append(paths, userFile)
 		flag = defaultsFilePrefix
 	}
 	if len(paths) == 0 {

@@ -80,7 +80,7 @@ main() {
 	check_sidecar_backup_preflight_failure missing-defaults-file /tmp/defaults-missing.cnf
 	check_sidecar_backup_preflight_failure include-missing-defaults-file /tmp/defaults-include-missing.cnf /tmp/defaults-missing.cnf
 
-	desc "Reject a malformed option file before cloud restore prepare"
+	desc "Reject a malformed option file before the cloud restore wipes the datadir"
 	yq '
 		.metadata.name = "malformed-restore-defaults" |
 		.spec.containerOptions.args.xtrabackup = ["--defaults-file=/etc/hosts"]
@@ -88,6 +88,10 @@ main() {
 	wait_backup_restore malformed-restore-defaults Failed
 	kubectl_bin logs "job/restore-job-malformed-restore-defaults-${cluster}" \
 		| grep -F "ERROR: preflight defaults file" | grep -F /etc/hosts
+	if kubectl_bin logs "job/restore-job-malformed-restore-defaults-${cluster}" | grep -F 'rm -rf /datadir'; then
+		echo "restore job wiped the datadir although the preflight failed"
+		exit 1
+	fi
 
 	kubectl_bin delete pxc-backup --all
 

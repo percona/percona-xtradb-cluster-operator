@@ -16,14 +16,26 @@ const (
 )
 
 const (
+	// AnnotationBaseBackupName records the object-storage leaf name of the full
+	// backup an incremental backup is chained to.
+	AnnotationBaseBackupName = annotationPrefix + "base-backup-name"
+)
+
+const (
 	OperatorController           = "pxc-controller"
 	OperatorWebhookTLSSecretName = "pxc-webhook-ssl"
 )
 
 const (
-	EventStorageClassNotSupportResize = "StorageClassNotSupportResize"
-	EventExceededQuota                = "ExceededQuota"
-	EventPVCStorageSizeMismatch       = "PVCStorageSizeMismatch"
+	EventStorageClassNotSupportResize  = "StorageClassNotSupportResize"
+	EventExceededQuota                 = "ExceededQuota"
+	EventPVCStorageSizeMismatch        = "PVCStorageSizeMismatch"
+	EventAutoConfigFallback            = "AutoConfigFallback"
+	EventAutoConfigInsufficientStorage = "AutoConfigInsufficientStorage"
+	EventAutoConfigVersionMismatch     = "AutoConfigVersionMismatch"
+	EventMySQLConfigSyncFailed         = "MySQLConfigSyncFailed"
+	EventMySQLConfigApplied            = "MySQLConfigApplied"
+	EventMySQLConfigRestart            = "MySQLConfigRestart"
 )
 
 const (

@@ -17,6 +17,7 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
@@ -220,8 +221,14 @@ func RestoreJob(
 	cluster *api.PerconaXtraDBCluster,
 	initImage string,
 	scheme *runtime.Scheme,
-	destination api.PXCBackupDestination, pitr bool,
+	destination api.PXCBackupDestination,
+	incrementals []string,
+	pitr bool,
 ) (*batchv1.Job, error) {
+	if pitr && cr.Spec.PITR == nil {
+		return nil, errors.New("pitr restore job requested but spec.pitr is not set")
+	}
+
 	switch bcp.Status.GetStorageType(cluster) {
 	case api.BackupStorageAzure:
 		if bcp.Status.Azure == nil {
@@ -331,7 +338,7 @@ func RestoreJob(
 		}
 	}
 
-	envs, err := restoreJobEnvs(ctx, bcp, cr, cluster, destination, pitr)
+	envs, err := restoreJobEnvs(ctx, bcp, cr, cluster, destination, incrementals, pitr)
 	if err != nil {
 		return nil, errors.Wrap(err, "restore job envs")
 	}
@@ -419,6 +426,7 @@ func restoreJobEnvs(
 	cr *api.PerconaXtraDBClusterRestore,
 	cluster *api.PerconaXtraDBCluster,
 	destination api.PXCBackupDestination,
+	incrementals []string,
 	pitr bool,
 ) ([]corev1.EnvVar, error) {
 	if bcp.Status.GetStorageType(cluster) == api.BackupStorageFilesystem {
@@ -433,6 +441,9 @@ func restoreJobEnvs(
 		), nil
 	}
 	pxcUser := users.Xtrabackup
+	if pitr && cluster.CompareVersionWith("1.21.0") >= 0 {
+		pxcUser = users.Operator
+	}
 	verifyTLS := true
 	if cluster.Spec.Backup != nil && len(cluster.Spec.Backup.Storages) > 0 {
 		storage, ok := cluster.Spec.Backup.Storages[bcp.Spec.StorageName]
@@ -504,6 +515,13 @@ func restoreJobEnvs(
 		envs = append(envs, corev1.EnvVar{
 			Name:  "XTRABACKUP_ENABLED",
 			Value: "true",
+		})
+	}
+
+	if len(incrementals) > 0 {
+		envs = append(envs, corev1.EnvVar{
+			Name:  "BACKUP_INCREMENTALS_DEST",
+			Value: strings.Join(incrementals, ","),
 		})
 	}
 
@@ -582,6 +600,10 @@ func azureEnvs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBCluste
 		if len(storageAzure.ContainerPath) == 0 {
 			return nil, errors.New("container name is not specified in storage")
 		}
+		binlogContainerPath := storageAzure.ContainerPath
+		if cluster.CompareVersionWith("1.21.0") >= 0 {
+			binlogContainerPath = storageAzure.ContainerPathWithPrefix()
+		}
 		envs = append(envs, []corev1.EnvVar{
 			{
 				Name: "BINLOG_AZURE_STORAGE_ACCOUNT",
@@ -601,7 +623,7 @@ func azureEnvs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBCluste
 			},
 			{
 				Name:  "BINLOG_AZURE_CONTAINER_PATH",
-				Value: storageAzure.ContainerPath,
+				Value: binlogContainerPath,
 			},
 			{
 				Name:  "BINLOG_AZURE_ENDPOINT",
@@ -821,13 +843,22 @@ func xtrabackupContainer(cr *api.PerconaXtraDBClusterRestore, cluster *api.Perco
 	return container
 }
 
+func prepareJobEnvs(cluster *api.PerconaXtraDBCluster) []corev1.EnvVar {
+	if cluster.CompareVersionWith("1.21.0") < 0 {
+		return nil
+	}
+	return []corev1.EnvVar{
+		{
+			Name:  "XTRABACKUP_REDUCED_GRANTS",
+			Value: "true",
+		},
+	}
+}
+
 func xbMemoryUse(res corev1.ResourceRequirements) string {
 	var k8sQuantity resource.Quantity
-	if _, ok := res.Requests[corev1.ResourceMemory]; ok {
-		k8sQuantity = *res.Requests.Memory()
-	}
-	if _, ok := res.Limits[corev1.ResourceMemory]; ok {
-		k8sQuantity = *res.Limits.Memory()
+	if q := k8s.LimitOrRequest(res, corev1.ResourceMemory); q != nil {
+		k8sQuantity = *q
 	}
 
 	useMem := "100MB"
@@ -932,7 +963,7 @@ func PrepareJob(
 							Command:         []string{"/var/lib/mysql/prepare_restored_cluster.sh"},
 							SecurityContext: cluster.Spec.PXC.ContainerSecurityContext,
 							VolumeMounts:    volumeMounts,
-							Env:             []corev1.EnvVar{},
+							Env:             prepareJobEnvs(cluster),
 							Resources:       cluster.Spec.PXC.Resources,
 						},
 					},

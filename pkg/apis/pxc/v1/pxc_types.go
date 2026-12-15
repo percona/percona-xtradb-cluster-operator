@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -216,8 +217,13 @@ type InitContainerSpec struct {
 	ContainerSecurityContext *corev1.SecurityContext      `json:"containerSecurityContext,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || (has(self.resources) && ((has(self.resources.limits) && 'cpu' in self.resources.limits) || (has(self.resources.requests) && 'cpu' in self.resources.requests)) && ((has(self.resources.limits) && 'memory' in self.resources.limits) || (has(self.resources.requests) && 'memory' in self.resources.requests)))",message="pxc.resources must set cpu and memory (via limits or requests) when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || sign(quantity(string(has(self.resources.limits) && 'cpu' in self.resources.limits ? self.resources.limits['cpu'] : self.resources.requests['cpu']))) == 1",message="pxc.resources cpu must be greater than 0 when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || quantity(string(has(self.resources.limits) && 'memory' in self.resources.limits ? self.resources.limits['memory'] : self.resources.requests['memory'])).compareTo(quantity('12Mi')) >= 0",message="pxc.resources memory must be at least 12Mi when pxc.autoConfig.enabled is true"
+// +kubebuilder:validation:XValidation:rule="!(self.?autoConfig.?enabled.orValue(false)) || (has(self.autoConfig.version) && size(self.autoConfig.version) > 0)",message="pxc.autoConfig.version is required when pxc.autoConfig.enabled is true"
 type PXCSpec struct {
 	AutoRecovery        *bool                `json:"autoRecovery,omitempty"`
+	AutoConfig          AutoConfigSpec       `json:"autoConfig,omitempty"`
 	ReplicationChannels []ReplicationChannel `json:"replicationChannels,omitempty"`
 	Expose              ServiceExpose        `json:"expose,omitempty"`
 	// +kubebuilder:validation:Minimum=1
@@ -227,6 +233,33 @@ type PXCSpec struct {
 	MySQLAllocator string `json:"mysqlAllocator,omitempty"`
 
 	*PodSpec `json:",inline"`
+}
+
+type AutoConfigLoadType string
+
+const (
+	AutoConfigLoadTypeMostlyReads      AutoConfigLoadType = "mostlyReads"
+	AutoConfigLoadTypeSomeWrites       AutoConfigLoadType = "someWrites"
+	AutoConfigLoadTypeEqualReadsWrites AutoConfigLoadType = "equalReadsWrites"
+	AutoConfigLoadTypeHeavyWrites      AutoConfigLoadType = "heavyWrites"
+)
+
+type AutoConfigSpec struct {
+	Enabled *bool `json:"enabled,omitempty"`
+	// LoadType is the workload profile the configuration is calculated for.
+	// It is one of mostlyReads, someWrites, equalReadsWrites or heavyWrites and defaults to someWrites.
+	// +kubebuilder:validation:Enum=mostlyReads;someWrites;equalReadsWrites;heavyWrites
+	// +kubebuilder:default=someWrites
+	LoadType AutoConfigLoadType `json:"loadType,omitempty"`
+	// Version is the MySQL version the configuration is calculated for. It does
+	// not change which server is deployed. It must be MAJOR.MINOR.PATCH and is
+	// required when autoConfig is enabled.
+	// +kubebuilder:validation:Pattern=`^\d+\.\d+\.\d+$`
+	Version string `json:"version,omitempty"`
+}
+
+func (s AutoConfigSpec) IsEnabled() bool {
+	return s.Enabled != nil && *s.Enabled
 }
 
 // ServiceExpose defines the configuration options for exposing a k8s Service.
@@ -359,6 +392,25 @@ type PXCScheduledBackupSchedule struct {
 	Retention *PXCScheduledBackupRetention `json:"retention,omitempty"`
 	// +kubebuilder:validation:Required
 	StorageName string `json:"storageName,omitempty"`
+	// Type selects what the backups produced by this schedule copy: "full"
+	// copies the whole dataset, "incremental" copies only the pages changed
+	// since the previous backup in the chain.
+	// Must be one of "full" or "incremental". Defaults to "full".
+	// +kubebuilder:validation:Enum=full;incremental
+	// +kubebuilder:default:=full
+	Type PXCBackupType `json:"type,omitempty"`
+}
+
+func (cr *PerconaXtraDBCluster) setScheduledBackupTypeDefaults() {
+	if cr.Spec.Backup == nil || cr.CompareVersionWith("1.21.0") < 0 {
+		return
+	}
+
+	for i := range cr.Spec.Backup.Schedule {
+		if cr.Spec.Backup.Schedule[i].Type == "" {
+			cr.Spec.Backup.Schedule[i].Type = BackupTypeFull
+		}
+	}
 }
 
 type PXCScheduledBackupRetentionType string
@@ -703,24 +755,28 @@ type PodSpec struct {
 	TerminationGracePeriodSeconds *int64                        `json:"gracePeriod,omitempty"`
 
 	SchedulerName string `json:"schedulerName,omitempty"`
-	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use ReadinessProbes.initialDelaySeconds instead
-	ReadinessInitialDelaySeconds *int32       `json:"readinessDelaySec,omitempty"`
-	ReadinessProbes              corev1.Probe `json:"readinessProbes,omitempty"`
-	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use LivenessProbes.initialDelaySeconds instead
-	LivenessInitialDelaySeconds *int32                            `json:"livenessDelaySec,omitempty"`
-	LivenessProbes              corev1.Probe                      `json:"livenessProbes,omitempty"`
-	PodSecurityContext          *corev1.PodSecurityContext        `json:"podSecurityContext,omitempty"`
-	ContainerSecurityContext    *corev1.SecurityContext           `json:"containerSecurityContext,omitempty"`
-	ServiceAccountName          string                            `json:"serviceAccountName,omitempty"`
-	ImagePullPolicy             corev1.PullPolicy                 `json:"imagePullPolicy,omitempty"`
-	Sidecars                    []corev1.Container                `json:"sidecars,omitempty"`
-	SidecarVolumes              []corev1.Volume                   `json:"sidecarVolumes,omitempty"`
-	SidecarPVCs                 []corev1.PersistentVolumeClaim    `json:"sidecarPVCs,omitempty"`
-	ExtraPVCs                   []ExtraPVC                        `json:"extraPVCs,omitempty"`
-	RuntimeClassName            *string                           `json:"runtimeClassName,omitempty"`
-	HookScript                  string                            `json:"hookScript,omitempty"`
-	Lifecycle                   corev1.Lifecycle                  `json:"lifecycle,omitempty"`
-	TopologySpreadConstraints   []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
+	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use ReadinessProbe.initialDelaySeconds instead
+	ReadinessInitialDelaySeconds *int32 `json:"readinessDelaySec,omitempty"`
+	// Deprecated: Use readinessProbe instead. This field will be removed in 1.24.0.
+	ReadinessProbes corev1.Probe `json:"readinessProbes,omitempty"`
+	ReadinessProbe  corev1.Probe `json:"readinessProbe,omitempty"`
+	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use LivenessProbe.initialDelaySeconds instead
+	LivenessInitialDelaySeconds *int32 `json:"livenessDelaySec,omitempty"`
+	// Deprecated: Use livenessProbe instead. This field will be removed in 1.24.0.
+	LivenessProbes            corev1.Probe                      `json:"livenessProbes,omitempty"`
+	LivenessProbe             corev1.Probe                      `json:"livenessProbe,omitempty"`
+	PodSecurityContext        *corev1.PodSecurityContext        `json:"podSecurityContext,omitempty"`
+	ContainerSecurityContext  *corev1.SecurityContext           `json:"containerSecurityContext,omitempty"`
+	ServiceAccountName        string                            `json:"serviceAccountName,omitempty"`
+	ImagePullPolicy           corev1.PullPolicy                 `json:"imagePullPolicy,omitempty"`
+	Sidecars                  []corev1.Container                `json:"sidecars,omitempty"`
+	SidecarVolumes            []corev1.Volume                   `json:"sidecarVolumes,omitempty"`
+	SidecarPVCs               []corev1.PersistentVolumeClaim    `json:"sidecarPVCs,omitempty"`
+	ExtraPVCs                 []ExtraPVC                        `json:"extraPVCs,omitempty"`
+	RuntimeClassName          *string                           `json:"runtimeClassName,omitempty"`
+	HookScript                string                            `json:"hookScript,omitempty"`
+	Lifecycle                 corev1.Lifecycle                  `json:"lifecycle,omitempty"`
+	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
 }
 
 func (spec *PodSpec) HasSidecarInternalSecret(secret *corev1.Secret) bool {
@@ -862,11 +918,9 @@ type LogRotateSpec struct {
 }
 
 type PMMSpec struct {
-	Enabled    bool   `json:"enabled,omitempty"`
-	ServerHost string `json:"serverHost,omitempty"`
-	Image      string `json:"image,omitempty"`
-	// Deprecated, ServerUser is used for PMM2. PMM2 is reaching its EOL.
-	ServerUser               string                      `json:"serverUser,omitempty"`
+	Enabled                  bool                        `json:"enabled,omitempty"`
+	ServerHost               string                      `json:"serverHost,omitempty"`
+	Image                    string                      `json:"image,omitempty"`
 	CustomClusterName        string                      `json:"customClusterName,omitempty"`
 	PxcParams                string                      `json:"pxcParams,omitempty"`
 	ProxysqlParams           string                      `json:"proxysqlParams,omitempty"`
@@ -874,32 +928,23 @@ type PMMSpec struct {
 	ContainerSecurityContext *corev1.SecurityContext     `json:"containerSecurityContext,omitempty"`
 	ImagePullPolicy          corev1.PullPolicy           `json:"imagePullPolicy,omitempty"`
 	RuntimeClassName         *string                     `json:"runtimeClassName,omitempty"`
-	LivenessProbes           *corev1.Probe               `json:"livenessProbes,omitempty"`
-	ReadinessProbes          *corev1.Probe               `json:"readinessProbes,omitempty"`
+	// Deprecated: Use livenessProbe instead. This field will be removed in 1.24.0.
+	LivenessProbes *corev1.Probe `json:"livenessProbes,omitempty"`
+	LivenessProbe  *corev1.Probe `json:"livenessProbe,omitempty"`
+	// Deprecated: Use readinessProbe instead. This field will be removed in 1.24.0.
+	ReadinessProbes *corev1.Probe `json:"readinessProbes,omitempty"`
+	ReadinessProbe  *corev1.Probe `json:"readinessProbe,omitempty"`
 }
 
+// IsEnabled reports whether PMM is enabled and the secret holds the PMM
+// server token the pmm-client sidecar needs.
 func (spec *PMMSpec) IsEnabled(secret *corev1.Secret) bool {
-	return spec.Enabled && spec.HasSecret(secret)
+	return spec.Enabled && spec.HasToken(secret)
 }
 
-// HasSecret is used for supporting PMM2.
-func (spec *PMMSpec) HasSecret(secret *corev1.Secret) bool {
-	for _, key := range []string{users.PMMServer, users.PMMServerKey} {
-		if _, ok := secret.Data[key]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-// UseAPI is used for supporting PMM2.
-func (spec *PMMSpec) UseAPI(secret *corev1.Secret) bool {
-	if _, ok := secret.Data[users.PMMServerKey]; !ok {
-		if _, ok := secret.Data[users.PMMServer]; ok {
-			return false
-		}
-	}
-	return true
+// HasToken reports whether the secret holds a non-empty PMM server token.
+func (spec *PMMSpec) HasToken(secret *corev1.Secret) bool {
+	return len(secret.Data[users.PMMServerToken]) > 0
 }
 
 type BackupStorageSpec struct {
@@ -921,6 +966,52 @@ type BackupStorageSpec struct {
 	RuntimeClassName          *string                           `json:"runtimeClassName,omitempty"`
 	VerifyTLS                 *bool                             `json:"verifyTLS,omitempty"`
 	ContainerOptions          *BackupContainerOptions           `json:"containerOptions,omitempty"`
+}
+
+// Equals reports whether two storage specs refer to the same backup destination.
+// This compares only the CRD fields, if you need to actually resolve the storage accounts,
+// use IsUsingSameStorage instead.
+func (s *BackupStorageSpec) Equals(other *BackupStorageSpec) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+
+	if s.Type != other.Type {
+		return false
+	}
+
+	switch s.Type {
+	case BackupStorageS3:
+		// Bucket names are unique within an endpoint, so the CRD fields already
+		// identify the destination and no secret has to be read.
+		return s.S3.equals(other.S3)
+	case BackupStorageAzure:
+		return s.Azure.equals(other.Azure)
+	default:
+		return false
+	}
+}
+
+func (b *BackupStorageS3Spec) equals(other *BackupStorageS3Spec) bool {
+	if b == nil || other == nil {
+		return b == other
+	}
+
+	return b.Bucket == other.Bucket &&
+		b.Prefix == other.Prefix &&
+		b.Region == other.Region &&
+		b.EndpointURL == other.EndpointURL
+}
+
+func (b *BackupStorageAzureSpec) equals(other *BackupStorageAzureSpec) bool {
+	if b == nil || other == nil {
+		return b == other
+	}
+
+	return b.ContainerPath == other.ContainerPath &&
+		b.Prefix == other.Prefix &&
+		b.Endpoint == other.Endpoint &&
+		b.azureStorageAccount == other.azureStorageAccount
 }
 
 type BackupContainerOptions struct {
@@ -1090,7 +1181,15 @@ type BackupStorageAzureSpec struct {
 	StorageClass      string `json:"storageClass"`
 	BlockSize         int64  `json:"blockSize"`
 	Concurrency       int    `json:"concurrency"`
+
+	// Internal fields, used for verification purposes only during runtime.
+	// Not part of the CRD.
+	azureStorageAccount string `json:"-"`
 }
+
+// AzureStorageAccountNameKey is the key the Azure storage account name is held
+// under in a backup storage's credentials secret.
+const AzureStorageAccountNameKey = "AZURE_STORAGE_ACCOUNT_NAME"
 
 const (
 	AzureBlobStoragePrefix string = "azure://"
@@ -1108,11 +1207,22 @@ func (b *BackupStorageAzureSpec) ContainerAndPrefix() (string, string) {
 		prefix += "/"
 	}
 
-	if b.Prefix != "" {
-		prefix += strings.TrimSuffix(b.Prefix, "/")
+	if p := strings.TrimSuffix(b.Prefix, "/"); p != "" {
+		prefix = path.Clean(prefix + p)
 	}
 
 	return container, prefix
+}
+
+func (b *BackupStorageAzureSpec) ContainerPathWithPrefix() string {
+	if b.Prefix == "" {
+		return b.ContainerPath
+	}
+	container, prefix := b.ContainerAndPrefix()
+	if prefix == "" {
+		return container
+	}
+	return container + "/" + prefix
 }
 
 type VolumeSpec struct {
@@ -1513,6 +1623,8 @@ func (cr *PerconaXtraDBCluster) CheckNSetDefaults(serverVersion *version.ServerV
 				strg.Volume.reconcileOpts()
 			}
 		}
+
+		cr.setScheduledBackupTypeDefaults()
 	}
 
 	if len(c.Platform) == 0 {
@@ -1523,6 +1635,7 @@ func (cr *PerconaXtraDBCluster) CheckNSetDefaults(serverVersion *version.ServerV
 		}
 	}
 
+	cr.resolveDeprecatedProbes()
 	cr.setProbesDefaults()
 	cr.setPodSecurityContext()
 	cr.setPasswordGenerationOptionsDefaults()
@@ -1578,15 +1691,42 @@ const (
 	DefaultInitialDelaySeconds = 300
 )
 
+func (cr *PerconaXtraDBCluster) resolveDeprecatedProbes() {
+	resolvePodSpecProbes(cr.Spec.PXC.PodSpec)
+	if cr.Spec.HAProxy != nil {
+		resolvePodSpecProbes(&cr.Spec.HAProxy.PodSpec)
+	}
+	if cr.Spec.ProxySQL != nil {
+		resolvePodSpecProbes(&cr.Spec.ProxySQL.PodSpec)
+	}
+	if pmm := cr.Spec.PMM; pmm != nil {
+		if pmm.LivenessProbes != nil && pmm.LivenessProbe == nil {
+			pmm.LivenessProbe = pmm.LivenessProbes.DeepCopy()
+		}
+		if pmm.ReadinessProbes != nil && pmm.ReadinessProbe == nil {
+			pmm.ReadinessProbe = pmm.ReadinessProbes.DeepCopy()
+		}
+	}
+}
+
+func resolvePodSpecProbes(pod *PodSpec) {
+	if pod.LivenessProbes != (corev1.Probe{}) && pod.LivenessProbe == (corev1.Probe{}) {
+		pod.LivenessProbe = *pod.LivenessProbes.DeepCopy()
+	}
+	if pod.ReadinessProbes != (corev1.Probe{}) && pod.ReadinessProbe == (corev1.Probe{}) {
+		pod.ReadinessProbe = *pod.ReadinessProbes.DeepCopy()
+	}
+}
+
 func (cr *PerconaXtraDBCluster) setProbesDefaults() {
-	applyProbeDefaults(&cr.Spec.PXC.LivenessProbes, probeDefaults{
+	applyProbeDefaults(&cr.Spec.PXC.LivenessProbe, probeDefaults{
 		InitialDelaySeconds: DefaultInitialDelaySeconds,
 		TimeoutSeconds:      5,
 		SuccessThreshold:    1,
 		FailureThreshold:    3,
 	}, cr.Spec.PXC.LivenessInitialDelaySeconds)
 
-	applyProbeDefaults(&cr.Spec.PXC.ReadinessProbes, probeDefaults{
+	applyProbeDefaults(&cr.Spec.PXC.ReadinessProbe, probeDefaults{
 		InitialDelaySeconds: 15,
 		PeriodSeconds:       30,
 		TimeoutSeconds:      15,
@@ -1595,7 +1735,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 	}, cr.Spec.PXC.ReadinessInitialDelaySeconds)
 
 	if cr.Spec.HAProxyEnabled() {
-		applyProbeDefaults(&cr.Spec.HAProxy.ReadinessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.HAProxy.ReadinessProbe, probeDefaults{
 			InitialDelaySeconds: 15,
 			PeriodSeconds:       5,
 			TimeoutSeconds:      1,
@@ -1603,7 +1743,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 			FailureThreshold:    3,
 		}, cr.Spec.HAProxy.ReadinessInitialDelaySeconds)
 
-		applyProbeDefaults(&cr.Spec.HAProxy.LivenessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.HAProxy.LivenessProbe, probeDefaults{
 			InitialDelaySeconds: 60,
 			PeriodSeconds:       30,
 			TimeoutSeconds:      5,
@@ -1613,7 +1753,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 	}
 
 	if cr.Spec.ProxySQLEnabled() && cr.CompareVersionWith("1.21.0") >= 0 {
-		applyProbeDefaults(&cr.Spec.ProxySQL.ReadinessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.ProxySQL.ReadinessProbe, probeDefaults{
 			InitialDelaySeconds: 15,
 			PeriodSeconds:       5,
 			TimeoutSeconds:      5,
@@ -1621,7 +1761,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 			FailureThreshold:    3,
 		}, nil)
 
-		applyProbeDefaults(&cr.Spec.ProxySQL.LivenessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.ProxySQL.LivenessProbe, probeDefaults{
 			InitialDelaySeconds: 60,
 			PeriodSeconds:       30,
 			TimeoutSeconds:      5,

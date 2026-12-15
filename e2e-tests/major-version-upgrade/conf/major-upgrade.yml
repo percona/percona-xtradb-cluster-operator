@@ -57,7 +57,6 @@ spec:
     enabled: false
     image: -pmm
     serverHost: monitoring-service
-    serverUser: pmm
   backup:
     image: -backup
     imagePullPolicy: Always

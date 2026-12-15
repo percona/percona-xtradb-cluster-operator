@@ -8,6 +8,7 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -51,9 +52,31 @@ func GetInitImage(ctx context.Context, cr *api.PerconaXtraDBCluster, cli client.
 		return "", err
 	}
 	if cr.CompareVersionWith(version.Version()) != 0 {
-		imageName = strings.Split(imageName, ":")[0] + ":" + cr.Spec.CRVersion
+		imageName = imageWithTag(imageName, cr.Spec.CRVersion)
 	}
 	return imageName, nil
+}
+
+func LimitOrRequest(res corev1.ResourceRequirements, name corev1.ResourceName) *resource.Quantity {
+	if q, ok := res.Limits[name]; ok {
+		return &q
+	}
+	if q, ok := res.Requests[name]; ok {
+		return &q
+	}
+	return nil
+}
+
+// imageWithTag replaces the tag and digest of image with tag. A ':' before
+// the last '/' belongs to the registry host (registry:5000/...), not the tag.
+func imageWithTag(image, tag string) string {
+	if i := strings.Index(image, "@"); i >= 0 {
+		image = image[:i]
+	}
+	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
+		image = image[:i]
+	}
+	return image + ":" + tag
 }
 
 func IsPodReady(pod corev1.Pod) bool {

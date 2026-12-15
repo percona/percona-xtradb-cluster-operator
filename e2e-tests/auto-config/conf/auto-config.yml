@@ -1,0 +1,35 @@
+apiVersion: pxc.percona.com/v1
+kind: PerconaXtraDBCluster
+metadata:
+  name: auto-config
+spec:
+  secretsName: my-cluster-secrets
+  sslSecretName: some-name-ssl
+  sslInternalSecretName: some-name-ssl-internal
+  pxc:
+    size: 3
+    image: -pxc
+    autoConfig:
+      enabled: true
+    resources:
+      requests:
+        memory: 1Gi
+        cpu: 300m
+      limits:
+        memory: 2Gi
+        cpu: 1000m
+    volumeSpec:
+      persistentVolumeClaim:
+        resources:
+          requests:
+            storage: 12Gi
+    affinity:
+      antiAffinityTopologyKey: none
+  haproxy:
+    enabled: true
+    size: 3
+    image: -haproxy
+    affinity:
+      antiAffinityTopologyKey: none
+  pmm:
+    enabled: false

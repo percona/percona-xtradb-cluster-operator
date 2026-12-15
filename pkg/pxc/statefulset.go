@@ -81,7 +81,7 @@ func StatefulSet(
 
 	pmmC, err := sfs.PMMContainer(ctx, cl, cr.Spec.PMM, secret, cr)
 	if err != nil {
-		log.Info(`"pmm container error"`, "secrets", cr.Spec.SecretsName, "internalSecrets", "internal-"+cr.Name, "error", err)
+		log.Error(err, "pmm container error", "secrets", cr.Spec.SecretsName, "internalSecrets", "internal-"+cr.Name)
 	}
 	if pmmC != nil {
 		pod.Containers = append(pod.Containers, *pmmC)

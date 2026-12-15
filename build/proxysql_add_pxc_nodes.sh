@@ -26,7 +26,7 @@ function wait_for_mysql() {
 		log "[retry ${retry}] MySQL is not up yet... sleeping..."
 		sleep 1
 
-		((retry += 1))
+		retry=$((retry + 1))
 		if [[ $retry -ge 30 ]]; then
 			log "${h} is not up after ${retry} attempts!"
 			return 1
@@ -53,7 +53,7 @@ function wait_for_proxy() {
 		log "[retry ${retry}] ProxySQL is not up yet... sleeping..."
 		sleep 1
 
-		((retry += 1))
+		retry=$((retry + 1))
 		if [[ $retry -ge 30 ]]; then
 			log "ProxySQL is not up after ${retry} attempts!"
 			return 1
@@ -63,25 +63,35 @@ function wait_for_proxy() {
 	log "ProxySQL is up and running."
 }
 
-# proxysql-admin and percona-scheduler-admin rebuild mysql_servers and
-# mysql_users with separate DELETE and INSERT statements. Every invocation of
-# these tools (e.g. the operator's periodic --syncusers) starts with
-# SAVE MYSQL SERVERS/USERS FROM RUNTIME, which can restore the deleted rows
-# before they are re-inserted and fail the INSERT with a UNIQUE constraint
-# error. The commands are idempotent, so retrying them is safe.
-function retry() {
-	local max_attempts=5
-	local attempt=1
+# sync_query_rules replaces the per-user rules created by --add-query-rule
+# (CR version < 1.21.0) with two rules shared by all users.
+function sync_query_rules() {
+	# Read-only clusters with the scheduler never had query rules: the scheduler
+	# runs them in loadbal mode, where --add-query-rule is ignored.
+	if [[ ${PXC_READ_ONLY:-false} == "true" && ${SCHEDULER_ENABLED:-false} == "true" ]]; then
+		return 0
+	fi
 
-	until "$@"; do
-		if [[ ${attempt} -ge ${max_attempts} ]]; then
-			log "Command failed after ${attempt} attempts: $1"
-			return 1
-		fi
-		log "[attempt ${attempt}/${max_attempts}] $1 failed, retrying in 5 seconds..."
-		sleep 5
-		attempt=$((attempt + 1))
-	done
+	local tag="percona-operator:shared-read-write"
+	local legacy="username IS NOT NULL AND COALESCE(comment, '') = '' AND active = 1 AND apply = 1
+		AND ((destination_hostgroup = 11 AND match_digest = '^SELECT.*FOR UPDATE')
+		  OR (destination_hostgroup = 10 AND match_digest IN ('^SELECT', '^SELECT ')))"
+
+	if [[ "$(proxysql_admin_exec 127.0.0.1 "SELECT
+		(SELECT COUNT(*) FROM mysql_query_rules WHERE ${legacy}),
+		(SELECT COUNT(*) FROM mysql_query_rules WHERE comment = '${tag}');")" == $'0\t2' ]]; then
+		return 0
+	fi
+
+	log "Replacing per-user query rules with shared rules"
+	proxysql_admin_exec 127.0.0.1 "
+		DELETE FROM mysql_query_rules WHERE comment = '${tag}' OR (${legacy});
+		INSERT INTO mysql_query_rules (rule_id, active, match_digest, destination_hostgroup, apply, comment)
+			SELECT COALESCE(MAX(rule_id), 0) + 1, 1, '^SELECT.*FOR UPDATE', 11, 1, '${tag}' FROM mysql_query_rules;
+		INSERT INTO mysql_query_rules (rule_id, active, match_digest, destination_hostgroup, apply, comment)
+			SELECT COALESCE(MAX(rule_id), 0) + 1, 1, '^SELECT ', 10, 1, '${tag}' FROM mysql_query_rules;
+		LOAD MYSQL QUERY RULES TO RUNTIME;
+		SAVE MYSQL QUERY RULES TO DISK;"
 }
 
 function main() {
@@ -91,6 +101,10 @@ function main() {
 	local pod_zero
 	local update_weights
 	local hosts
+	local ADD_QUERY_RULE_ARG=""
+	if [[ ${SHARED_QUERY_RULES:-false} != "true" ]]; then
+		ADD_QUERY_RULE_ARG="--add-query-rule"
+	fi
 
 	sleep 15s # wait for evs.inactive_timeout
 
@@ -150,12 +164,12 @@ function main() {
 		fi
 
 		if [ "$(proxysql_admin_exec "127.0.0.1" 'SELECT count(*) FROM runtime_scheduler')" -eq 0 ]; then
-			retry percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --enable --force
+			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --enable --force
 		fi
 
 		# don't remove and re-add servers if not necessary
 		if [[ "$(proxysql_admin_exec 127.0.0.1 'SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers;')" != "${hosts}" ]]; then
-			retry percona-scheduler-admin \
+			percona-scheduler-admin \
 				--config-file="${PERCONA_SCHEDULER_CFG}" \
 				--write-node="${pod_zero}.${service}:3306" \
 				--update-cluster \
@@ -166,7 +180,7 @@ function main() {
 
 		# if PXC_READ_ONLY=false and there is no writer, we need to update the cluster
 		if [[ ${PXC_READ_ONLY} == "false" && "$(proxysql_admin_exec 127.0.0.1 'SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers WHERE hostgroup_id=11;')" == 0 ]]; then
-			retry percona-scheduler-admin \
+			percona-scheduler-admin \
 				--config-file="${PERCONA_SCHEDULER_CFG}" \
 				--write-node="${pod_zero}.${service}:3306" \
 				--update-cluster \
@@ -180,10 +194,10 @@ function main() {
 			proxysql_admin_exec "127.0.0.1" "${update_weights}; LOAD MYSQL SERVERS TO RUNTIME;"
 		fi
 
-		retry percona-scheduler-admin \
+		percona-scheduler-admin \
 			--config-file="${PERCONA_SCHEDULER_CFG}" \
 			--sync-multi-cluster-users \
-			--add-query-rule
+			$ADD_QUERY_RULE_ARG
 
 		percona-scheduler-admin \
 			--config-file="${PERCONA_SCHEDULER_CFG}" \
@@ -194,7 +208,7 @@ function main() {
 			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --disable
 		fi
 
-		retry proxysql-admin \
+		proxysql-admin \
 			--config-file=/etc/proxysql-admin.cnf \
 			--cluster-hostname="${pod_zero}.${service}" \
 			--enable \
@@ -204,11 +218,11 @@ function main() {
 			--disable-updates \
 			$SSL_ARG
 
-		retry proxysql-admin \
+		proxysql-admin \
 			--config-file=/etc/proxysql-admin.cnf \
 			--cluster-hostname="${pod_zero}.${service}" \
 			--sync-multi-cluster-users \
-			--add-query-rule \
+			$ADD_QUERY_RULE_ARG \
 			--disable-updates \
 			--force
 
@@ -216,6 +230,10 @@ function main() {
 			--config-file=/etc/proxysql-admin.cnf \
 			--cluster-hostname="${pod_zero}.${service}" \
 			--update-mysql-version
+	fi
+
+	if [[ ${SHARED_QUERY_RULES:-false} == "true" ]]; then
+		sync_query_rules
 	fi
 
 	log "All done!"

@@ -1,9 +1,15 @@
 package pxc
 
 import (
+	"database/sql"
+	stderrors "errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHostSyncedPrimary(t *testing.T) {
@@ -71,6 +77,82 @@ func TestHostSyncedPrimary(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, tt.want, hostSyncedPrimary(tt.nodes, tt.host))
+		})
+	}
+}
+
+func TestGetBinLogFirstTimestampCreatesMissingUDFs(t *testing.T) {
+	const (
+		query     = "SELECT get_first_record_timestamp_by_binlog(?) DIV 1000000"
+		installQ  = "SET SESSION wsrep_on = OFF; INSTALL COMPONENT 'file://component_binlog_utils_udf'; SET SESSION wsrep_on = ON;"
+		missing   = "Error 1305 (42000): FUNCTION mysql.get_first_record_timestamp_by_binlog does not exist"
+		denied    = "Error 1370 (42000): execute command denied to user 'xtrabackup'@'%'"
+		createErr = "Error 1044 (42000): Access denied for user 'xtrabackup'@'%' to database 'mysql'"
+	)
+
+	tests := map[string]struct {
+		setup      func(mock sqlmock.Sqlmock)
+		want       string
+		wantErrMsg []string
+	}{
+		"udfs exist": {
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"ts"}).AddRow("1797353218"))
+			},
+			want: "1797353218",
+		},
+		"8.4 component missing is installed and query retried": {
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.4.11-12.1"))
+				mock.ExpectQuery("SELECT component_urn FROM mysql.component").WillReturnError(sql.ErrNoRows)
+				mock.ExpectExec(installQ).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"ts"}).AddRow("1797353218"))
+			},
+			want: "1797353218",
+		},
+		"8.0 function create failure is returned": {
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.0.46-38.1"))
+				mock.ExpectQuery("SELECT 1 FROM mysql.func").WillReturnError(sql.ErrNoRows)
+				mock.ExpectExec("CREATE FUNCTION IF NOT EXISTS").WillReturnError(stderrors.New(createErr))
+			},
+			wantErrMsg: []string{missing, createErr},
+		},
+		"other errors do not create udfs": {
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(denied))
+			},
+			wantErrMsg: []string{denied},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(
+				func(expected, actual string) error {
+					if strings.Contains(actual, expected) {
+						return nil
+					}
+					return fmt.Errorf("query %q does not contain %q", actual, expected)
+				})))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			tc.setup(mock)
+
+			p := &PXC{db: db, host: "cluster1-pxc-0"}
+			got, err := p.GetBinLogFirstTimestamp(t.Context(), "binlog.000001")
+
+			require.NoError(t, mock.ExpectationsWereMet())
+			if tc.wantErrMsg != nil {
+				for _, msg := range tc.wantErrMsg {
+					require.ErrorContains(t, err, msg)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

@@ -82,6 +82,88 @@ function stop_keep_pod_down() {
 	wait ${loop_pid} 2>/dev/null || true
 }
 
+# syncusers_loop runs the same users sync command the operator execs in ProxySQL
+# pods on every reconcile, back to back, for as long as the given run file
+# exists. The caller removes the run file to stop. Errors are ignored: the loop
+# only has to make the race described in check_concurrent_add_pxc_nodes likely.
+function syncusers_loop() {
+	local pod=$1
+	local run_file=$2
+	local cmd=(proxysql-admin --syncusers --add-query-rule)
+
+	if [[ "$(kubectl_bin get pxc "${cluster}" -o jsonpath='{.spec.proxysql.scheduler.enabled}')" == "true" ]]; then
+		cmd=(percona-scheduler-admin --config-file=/tmp/scheduler-config.toml --syncusers --add-query-rule)
+	fi
+
+	while [[ -f ${run_file} ]]; do
+		kubectl exec "${pod}" -c proxysql -- "${cmd[@]}" >/dev/null 2>&1 || true
+	done
+}
+
+# stop_syncusers_loops removes the run file and waits for the given
+# syncusers_loop processes to finish their current iteration.
+function stop_syncusers_loops() {
+	local run_file=$1
+	shift
+
+	rm -f "${run_file}"
+	for pid in "$@"; do
+		wait "${pid}" 2>/dev/null || true
+	done
+}
+
+# check_concurrent_add_pxc_nodes runs proxysql_add_pxc_nodes.sh (what pxc-monit
+# runs on every PXC membership change) concurrently on all ProxySQL pods for the
+# given number of rounds and fails if any run fails. The operator periodically
+# execs `proxysql-admin --syncusers` (or `percona-scheduler-admin --syncusers`)
+# in ProxySQL pods, and these tools start with SAVE MYSQL SERVERS FROM RUNTIME.
+# If that happens between the DELETE and INSERT of --update-cluster
+# --remove-all-servers, the INSERT fails with
+# "UNIQUE constraint failed: mysql_servers.hostgroup_id, ...", which crashes
+# pxc-monit (K8SPXC-1833). To hit this race reliably, the users sync runs in a
+# loop on every ProxySQL pod during the check.
+function check_concurrent_add_pxc_nodes() {
+	local rounds=$1
+	local proxy_size pxc_size pxc_hosts
+	local sync_run_file="${tmp_dir}/syncusers-loop.run"
+	local sync_pids=()
+
+	proxy_size=$(kubectl_bin get pxc "${cluster}" -o jsonpath='{.spec.proxysql.size}')
+	pxc_size=$(kubectl_bin get pxc "${cluster}" -o jsonpath='{.spec.pxc.size}')
+	pxc_hosts=$(for i in $(seq 0 $((pxc_size - 1))); do
+		kubectl_bin exec "${cluster}-pxc-${i}" -c pxc -- hostname -f
+	done)
+
+	touch "${sync_run_file}"
+	for i in $(seq 0 $((proxy_size - 1))); do
+		syncusers_loop "${cluster}-proxysql-${i}" "${sync_run_file}" &
+		sync_pids+=($!)
+	done
+
+	for round in $(seq 1 "${rounds}"); do
+		log "concurrent proxysql_add_pxc_nodes.sh run: round ${round}/${rounds}"
+		local pids=()
+		for i in $(seq 0 $((proxy_size - 1))); do
+			# plain kubectl on purpose: kubectl_bin may retry and hide a failure
+			kubectl exec -i "${cluster}-proxysql-${i}" -c pxc-monit -- \
+				/opt/percona/proxysql_add_pxc_nodes.sh <<<"${pxc_hosts}" \
+				>"${tmp_dir}/add-pxc-nodes-${i}.log" 2>&1 &
+			pids+=($!)
+		done
+
+		for i in "${!pids[@]}"; do
+			if ! wait "${pids[${i}]}"; then
+				stop_syncusers_loops "${sync_run_file}" "${sync_pids[@]}"
+				cat "${tmp_dir}/add-pxc-nodes-${i}.log"
+				log "proxysql_add_pxc_nodes.sh failed in ${cluster}-proxysql-${i} (round ${round})"
+				exit 1
+			fi
+		done
+	done
+
+	stop_syncusers_loops "${sync_run_file}" "${sync_pids[@]}"
+}
+
 create_infra ${namespace}
 
 desc "create PXC cluster: ${cluster}"
@@ -116,42 +198,6 @@ log "mysql_servers are configured in ${cluster}-proxysql-0: OK"
 compare_mysql_servers "${cluster}-proxysql-1" "mysql-servers-1"
 log "mysql_servers are configured in ${cluster}-proxysql-1: OK"
 
-desc 'check ProxySQL pod restart does not crash pxc-monit (regression test for UNIQUE constraint on persisted scheduler/mysql_servers state)'
-
-kubectl_bin delete pod "${cluster}-proxysql-0"
-wait_pod "${cluster}-proxysql-0"
-
-retry=0
-until kubectl_bin logs "${cluster}-proxysql-0" -c pxc-monit --request-timeout=10s 2>/dev/null \
-	| grep -q '^\[[^]]*\] All done!$'; do
-	if [[ ${retry} -ge 60 ]]; then
-		echo "ERROR: timed out waiting for pxc-monit initialization in ${cluster}-proxysql-0."
-		kubectl_bin logs "${cluster}-proxysql-0" -c pxc-monit || true
-		exit 1
-	fi
-	sleep 5
-	((retry += 1))
-done
-
-restart_count_after=$(kubectl_bin get pod "${cluster}-proxysql-0" \
-	-o jsonpath='{.status.containerStatuses[?(@.name=="pxc-monit")].restartCount}')
-
-if [[ ${restart_count_after} -gt 0 ]]; then
-	echo "ERROR: pxc-monit container in ${cluster}-proxysql-0 restarted ${restart_count_after} time(s) after pod recreation."
-	echo "This likely means the init script crashed on a UNIQUE constraint violation against the persisted ProxySQL state."
-	kubectl_bin logs "${cluster}-proxysql-0" -c pxc-monit --previous || true
-	exit 1
-fi
-log "pxc-monit did not restart after ${cluster}-proxysql-0 was recreated: OK"
-
-wait_cluster_consistency "${cluster}" 3 2
-
-compare_scheduler "${cluster}-proxysql-0" "scheduler-0"
-log "scheduler is still correctly configured in ${cluster}-proxysql-0 after restart: OK"
-
-compare_mysql_servers "${cluster}-proxysql-0" "mysql-servers-0"
-log "mysql_servers are still correctly configured in ${cluster}-proxysql-0 after restart: OK"
-
 desc 'check disabling scheduler'
 kubectl_bin patch pxc ${cluster} --type=merge -p '{"spec": {"proxysql": {"scheduler": {"enabled": false}}}}'
 sleep_with_log 90
@@ -160,6 +206,10 @@ compare_scheduler "${cluster}-proxysql-0" "scheduler-0-disabled"
 log "scheduler is disabled in ${cluster}-proxysql-0: OK"
 compare_scheduler "${cluster}-proxysql-1" "scheduler-1-disabled"
 log "scheduler is disabled in ${cluster}-proxysql-1: OK"
+
+desc 'check concurrent pxc-monit runs with scheduler disabled'
+check_concurrent_add_pxc_nodes 6
+wait_cluster_consistency "${cluster}" 3 2
 kubectl get pod
 kubectl get pxc
 
@@ -171,6 +221,10 @@ compare_scheduler "${cluster}-proxysql-0" "scheduler-0"
 log "scheduler is enabled in ${cluster}-proxysql-0: OK"
 compare_scheduler "${cluster}-proxysql-1" "scheduler-1"
 log "scheduler is enabled in ${cluster}-proxysql-1: OK"
+
+desc 'check concurrent pxc-monit runs with scheduler enabled'
+check_concurrent_add_pxc_nodes 6
+wait_cluster_consistency "${cluster}" 3 2
 
 desc 'check PXC pod 1 is promoted to writer when pod-0 is down'
 

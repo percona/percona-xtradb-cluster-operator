@@ -207,6 +207,56 @@ func TestConfigureGroupKindConcurrency(t *testing.T) {
 	})
 }
 
+func TestConfigureCacheSyncTimeout(t *testing.T) {
+	t.Run("default cache sync timeout", func(t *testing.T) {
+		envs := parseEnvConfig(t)
+		options := ctrl.Options{}
+		err := configureCacheSyncTimeout(&options, envs)
+		require.NoError(t, err)
+
+		assert.Equal(t, 2*time.Minute, options.Controller.CacheSyncTimeout)
+	})
+
+	t.Run("custom cache sync timeout", func(t *testing.T) {
+		t.Setenv("PXCO_CACHE_SYNC_TIMEOUT", "15m")
+
+		envs := parseEnvConfig(t)
+		options := ctrl.Options{}
+		err := configureCacheSyncTimeout(&options, envs)
+		require.NoError(t, err)
+
+		assert.Equal(t, 15*time.Minute, options.Controller.CacheSyncTimeout)
+	})
+
+	t.Run("zero value rejected", func(t *testing.T) {
+		t.Setenv("PXCO_CACHE_SYNC_TIMEOUT", "0s")
+
+		envs := parseEnvConfig(t)
+		options := ctrl.Options{}
+		err := configureCacheSyncTimeout(&options, envs)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "PXCO_CACHE_SYNC_TIMEOUT")
+	})
+
+	t.Run("negative value rejected", func(t *testing.T) {
+		t.Setenv("PXCO_CACHE_SYNC_TIMEOUT", "-1m")
+
+		envs := parseEnvConfig(t)
+		options := ctrl.Options{}
+		err := configureCacheSyncTimeout(&options, envs)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "PXCO_CACHE_SYNC_TIMEOUT")
+	})
+
+	t.Run("invalid duration", func(t *testing.T) {
+		t.Setenv("PXCO_CACHE_SYNC_TIMEOUT", "invalid")
+
+		envs := new(envConfig)
+		err := envconfig.Process("", envs)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "PXCO_CACHE_SYNC_TIMEOUT")
+	})
+}
 func TestConfigureCache(t *testing.T) {
 	secretSelector := func(t *testing.T, options ctrl.Options) fields.Selector {
 		t.Helper()

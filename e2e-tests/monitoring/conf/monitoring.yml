@@ -60,13 +60,13 @@ spec:
       requests:
         cpu: 308m
         memory: 508M
-    readinessProbes:
+    readinessProbe:
       initialDelaySeconds: 15
       timeoutSeconds: 15
       periodSeconds: 30
       successThreshold: 1
       failureThreshold: 5
-    livenessProbes:
+    livenessProbe:
       initialDelaySeconds: 300
       timeoutSeconds: 5
       periodSeconds: 10

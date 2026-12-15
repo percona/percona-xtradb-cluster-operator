@@ -16,6 +16,10 @@ const (
 )
 
 const (
+	AnnotationReplicationPassStale = internalAnnotationPrefix + "replication-pass-stale"
+)
+
+const (
 	OperatorController           = "pxc-controller"
 	OperatorWebhookTLSSecretName = "pxc-webhook-ssl"
 )

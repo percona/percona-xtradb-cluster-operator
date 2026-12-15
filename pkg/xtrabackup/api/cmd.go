@@ -65,7 +65,7 @@ func withoutDefaultsFile(args []string) ([]string, string) {
 	var rest []string
 	var path string
 	for _, arg := range args {
-		if p, ok := strings.CutPrefix(arg, defaultsFilePrefix); ok {
+		if p, ok := strings.CutPrefix(strings.TrimSpace(arg), defaultsFilePrefix); ok {
 			if path == "" {
 				path = p
 			}

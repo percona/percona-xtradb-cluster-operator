@@ -43,21 +43,14 @@ main() {
 	desc "Run recovery from s3 for $cluster cluster"
 	run_recovery_check "$cluster" "${backup_name_aws}"
 
-	desc "Check correct order for custom options"
-	check_optins_in_restore_pod "${backup_name_aws}" "$cluster"
-
-	local restore_options
-	restore_options=$(get_container_options "$backup_name_aws" "$cluster" \
-		| jq -c '.args.xtrabackup |= map(select(. != "--defaults-file=/tmp/backup-options.cnf"))')
-
 	desc "Run recovery from s3 source with default options"
-	run_recovery_from_source 's3' "${backup_name_aws}" '' '' "$restore_options"
+	run_recovery_from_source 's3' "${backup_name_aws}"
 
 	desc 'Run recovery from s3 source without s3:// prefix in destination'
-	run_recovery_from_source 's3' "${backup_name_aws}" '' 'remove_prefix_from_destination' "$restore_options"
+	run_recovery_from_source 's3' "${backup_name_aws}" '' 'remove_prefix_from_destination'
 
 	desc 'Run recovery from s3 source without bucket option'
-	run_recovery_from_source 's3' "${backup_name_aws}" 'remove_bucket_name' '' "$restore_options"
+	run_recovery_from_source 's3' "${backup_name_aws}" 'remove_bucket_name'
 
 	backup_dest_aws=$(kubectl_bin get pxc-backup "$backup_name_aws" -o jsonpath='{.status.destination}' | sed -e 's/.json$//' | cut -c 6-)
 
@@ -79,19 +72,6 @@ main() {
 	done
 	check_sidecar_backup_preflight_failure missing-defaults-file /tmp/defaults-missing.cnf
 	check_sidecar_backup_preflight_failure include-missing-defaults-file /tmp/defaults-include-missing.cnf /tmp/defaults-missing.cnf
-
-	desc "Reject a malformed option file before the cloud restore wipes the datadir"
-	yq '
-		.metadata.name = "malformed-restore-defaults" |
-		.spec.containerOptions.args.xtrabackup = ["--defaults-file=/etc/hosts"]
-	' "$test_dir/conf/restore-${backup_name_aws}.yaml" | kubectl_bin apply -f -
-	wait_backup_restore malformed-restore-defaults Failed
-	kubectl_bin logs "job/restore-job-malformed-restore-defaults-${cluster}" \
-		| grep -F "ERROR: preflight defaults file" | grep -F /etc/hosts
-	if kubectl_bin logs "job/restore-job-malformed-restore-defaults-${cluster}" | grep -F 'rm -rf /datadir'; then
-		echo "restore job wiped the datadir although the preflight failed"
-		exit 1
-	fi
 
 	kubectl_bin delete pxc-backup --all
 

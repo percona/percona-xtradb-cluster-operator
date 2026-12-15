@@ -1605,7 +1605,7 @@ run_recovery_from_source() {
 	restore_json=$(jq ".metadata.name=\"$restore_name\"" "$test_dir/conf/restore-from-source-backup.json")
 
 	local container_options
-	container_options=${5-$(get_container_options "$backup_name" "$cluster")}
+	container_options=$(get_container_options "$backup_name" "$cluster")
 	if [[ -n $container_options ]]; then
 		restore_json=$(echo "$restore_json" | jq --argjson opts "$container_options" '.spec.containerOptions=$opts')
 	fi

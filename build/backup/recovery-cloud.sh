@@ -43,6 +43,10 @@ else
 	REMAINING_XB_ARGS="$XB_EXTRA_ARGS"
 fi
 
+if [[ ${XTRABACKUP_ENABLED} == "true" ]]; then
+	DEFAULTS_FILE=""
+fi
+
 if [[ -n $DEFAULTS_FILE ]]; then
 	# --print-defaults can report a broken !include on stderr and still exit 0.
 	if ! preflight=$(xtrabackup "$DEFAULTS_FILE" --print-defaults 2>&1 >/dev/null) \

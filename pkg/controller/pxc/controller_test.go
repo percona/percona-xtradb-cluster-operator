@@ -1601,8 +1601,8 @@ var _ = Describe("Liveness/Readiness Probes", Ordered, func() {
 			cr.ObjectMeta.Finalizers = []string{}
 
 			readiness, liveness := probes()
-			cr.Spec.PXC.ReadinessProbes = readiness
-			cr.Spec.PXC.LivenessProbes = liveness
+			cr.Spec.PXC.ReadinessProbe = readiness
+			cr.Spec.PXC.LivenessProbe = liveness
 
 			Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
 
@@ -1728,8 +1728,8 @@ var _ = Describe("Liveness/Readiness Probes", Ordered, func() {
 			cr.Spec.ProxySQL.Enabled = false
 
 			readiness, liveness := probes()
-			cr.Spec.HAProxy.ReadinessProbes = readiness
-			cr.Spec.HAProxy.LivenessProbes = liveness
+			cr.Spec.HAProxy.ReadinessProbe = readiness
+			cr.Spec.HAProxy.LivenessProbe = liveness
 
 			Expect(k8sClient.Create(ctx, cr)).Should(Succeed())
 

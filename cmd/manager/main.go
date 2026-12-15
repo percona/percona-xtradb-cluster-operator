@@ -85,7 +85,7 @@ func main() {
 		"buildTime", BuildTime, "goVersion", runtime.Version(), "os", runtime.GOOS, "arch", runtime.GOARCH)
 
 	if pxc.ValidateTelemetryEnv() != nil {
-		setupLog.Info("Invalid DISABLE_TELEMETRY value, telemetry is disabled", "value", os.Getenv("DISABLE_TELEMETRY"))
+		setupLog.Info("Invalid DISABLE_TELEMETRY value, telemetry stays enabled", "value", os.Getenv("DISABLE_TELEMETRY"))
 	}
 
 	namespace, err := k8s.GetWatchNamespace()

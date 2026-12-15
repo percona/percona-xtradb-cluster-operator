@@ -48,7 +48,3 @@ func HookScriptConfigMapName(clusterName, component string) string {
 func CustomConfigMapName(clusterName, component string) string {
 	return fmt.Sprintf("%s-%s", clusterName, component)
 }
-
-func AuthPolicyConfigMapName(clusterName string) string {
-	return fmt.Sprintf("%s-auth-policy", clusterName)
-}

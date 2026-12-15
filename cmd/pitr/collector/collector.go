@@ -120,14 +120,12 @@ type lastRun struct {
 type Config struct {
 	PXCServiceName     string `env:"PXC_SERVICE,required"`
 	PXCUser            string `env:"PXC_USER,required"`
-	PXCPass            string `env:"PXC_PASS,required"`
 	StorageType        string `env:"STORAGE_TYPE,required"`
 	BackupStorageS3    BackupS3
 	BackupStorageAzure BackupAzure
 	CollectSpanSec     float64 `env:"COLLECT_SPAN_SEC" envDefault:"60"`
 	VerifyTLS          bool    `env:"VERIFY_TLS" envDefault:"true"`
 	TimeoutSeconds     float64 `env:"TIMEOUT_SECONDS" envDefault:"60"`
-	GTIDCacheKey       string  `env:"GTID_CACHE_KEY"` // deprecated, the GTID cache is not used anymore
 }
 
 type BackupS3 struct {

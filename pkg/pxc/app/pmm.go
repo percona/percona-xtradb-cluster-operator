@@ -12,6 +12,41 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 )
 
+// pmmConfigFile returns the path of the config file pmm-agent writes on startup.
+// The file is placed directly in /tmp because pmm-agent doesn't create the parent directory.
+func pmmConfigFile(cr *api.PerconaXtraDBCluster) string {
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		return "/tmp/pmm-agent.yaml"
+	}
+	return "/usr/local/percona/pmm/config/pmm-agent.yaml"
+}
+
+// pmmTmpVolumeRequired reports whether the PMM container needs a writable /tmp volume
+// because it runs with a read-only root filesystem.
+func pmmTmpVolumeRequired(cr *api.PerconaXtraDBCluster) bool {
+	if cr.CompareVersionWith("1.21.0") < 0 {
+		return false
+	}
+	sc := cr.Spec.PMM.ContainerSecurityContext
+	return sc != nil && sc.ReadOnlyRootFilesystem != nil && *sc.ReadOnlyRootFilesystem
+}
+
+// AddPMMTmpVolume mounts a writable /tmp volume into the PMM container if it runs with
+// a read-only root filesystem. It returns the pod volumes, including the PMM tmp volume.
+// The volume is not shared with other containers because pmm-agent stores credentials in it.
+func AddPMMTmpVolume(cr *api.PerconaXtraDBCluster, pmmC *corev1.Container, volumes []corev1.Volume) []corev1.Volume {
+	if !pmmTmpVolumeRequired(cr) {
+		return volumes
+	}
+
+	pmmC.VolumeMounts = append(pmmC.VolumeMounts, corev1.VolumeMount{
+		Name:      naming.PMMTmpVolumeName,
+		MountPath: "/tmp",
+	})
+
+	return append(volumes, GetTmpVolume(naming.PMMTmpVolumeName))
+}
+
 func PMMClient(cr *api.PerconaXtraDBCluster, secret *corev1.Secret, envVarsSecret *corev1.Secret) (corev1.Container, error) {
 	if secret == nil {
 		return corev1.Container{}, fmt.Errorf("secret is nil")
@@ -77,7 +112,7 @@ func PMMClient(cr *api.PerconaXtraDBCluster, secret *corev1.Secret, envVarsSecre
 		},
 		{
 			Name:  "PMM_AGENT_CONFIG_FILE",
-			Value: "/usr/local/percona/pmm/config/pmm-agent.yaml",
+			Value: pmmConfigFile(cr),
 		},
 		{
 			Name:  "PMM_AGENT_SERVER_INSECURE_TLS",

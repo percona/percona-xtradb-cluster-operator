@@ -76,6 +76,7 @@ func TestPMMClient(t *testing.T) {
 					Name: "test-cluster",
 				},
 				Spec: api.PerconaXtraDBClusterSpec{
+					CRVersion: "1.21.0",
 					PMM: &api.PMMSpec{
 						ServerHost:               "pmm-server",
 						Image:                    "percona/pmm-3",
@@ -138,6 +139,7 @@ func TestPMMClient(t *testing.T) {
 			assert.Equal(t, "true", envMap["PMM_AGENT_SIDECAR"])
 			assert.Equal(t, "5", envMap["PMM_AGENT_SIDECAR_SLEEP"])
 			assert.Equal(t, "/tmp/pmm", envMap["PMM_AGENT_PATHS_TEMPDIR"])
+			assert.Equal(t, "/tmp/pmm-agent.yaml", envMap["PMM_AGENT_CONFIG_FILE"])
 			assert.Equal(t, "/var/lib/mysql/pmm-prerun.sh", envMap["PMM_AGENT_PRERUN_SCRIPT"])
 			assert.Equal(t, "foo-cluster", envMap["CLUSTER_NAME"])
 			assert.Equal(t, "$(PMM_PREFIX)$(POD_NAMESPACE)-$(POD_NAME)", envMap["PMM_AGENT_SETUP_NODE_NAME"])
@@ -177,6 +179,41 @@ func TestPMMClient(t *testing.T) {
 				assert.Equal(t, "/local/Status", container.ReadinessProbe.HTTPGet.Path)
 				assert.Equal(t, intstr.FromInt32(7777), container.ReadinessProbe.HTTPGet.Port)
 			}
+		})
+	}
+}
+
+func TestPMMClientConfigFile(t *testing.T) {
+	tests := map[string]struct {
+		crVersion string
+		expected  string
+	}{
+		"before 1.21.0": {
+			crVersion: "1.20.0",
+			expected:  "/usr/local/percona/pmm/config/pmm-agent.yaml",
+		},
+		"1.21.0": {
+			crVersion: "1.21.0",
+			expected:  "/tmp/pmm-agent.yaml",
+		},
+		"after 1.21.0": {
+			crVersion: "1.22.0",
+			expected:  "/tmp/pmm-agent.yaml",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := &api.PerconaXtraDBCluster{
+				Spec: api.PerconaXtraDBClusterSpec{
+					CRVersion: tt.crVersion,
+					PMM:       &api.PMMSpec{},
+				},
+			}
+
+			container, err := PMMClient(cr, &corev1.Secret{}, &corev1.Secret{})
+			assert.NoError(t, err)
+			assert.Contains(t, container.Env, corev1.EnvVar{Name: "PMM_AGENT_CONFIG_FILE", Value: tt.expected})
 		})
 	}
 }

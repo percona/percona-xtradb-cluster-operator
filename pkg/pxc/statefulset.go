@@ -15,6 +15,7 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
 )
 
 // StatefulSet returns StatefulSet according to app to podSpec provided.
@@ -84,6 +85,7 @@ func StatefulSet(
 		log.Error(err, "pmm container error", "secrets", cr.Spec.SecretsName, "internalSecrets", "internal-"+cr.Name)
 	}
 	if pmmC != nil {
+		pod.Volumes = app.AddPMMTmpVolume(cr, pmmC, pod.Volumes)
 		pod.Containers = append(pod.Containers, *pmmC)
 	}
 

@@ -1,0 +1,76 @@
+name: Auto-assign issues from CODEOWNERS
+on:
+  issues:
+    types: [opened, reopened]
+  workflow_dispatch:          # manual run: assigns all currently unassigned open issues
+  schedule:
+    - cron: '0 6 * * *'       # daily sweep: catches issues a failed or overlapping run missed
+
+# No concurrency group: GitHub keeps only one pending run per group and cancels
+# the rest, which would leave issues unassigned during a burst. Overlapping runs
+# can at worst skew the load balance slightly; the daily sweep covers misses.
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  assign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            // 1. Candidate pool = every individual user listed in .github/CODEOWNERS
+            // No ref: defaults to the default branch. schedule payloads carry no
+            // `repository`, so context.payload.repository is undefined there.
+            const { data } = await github.rest.repos.getContent({
+              ...context.repo,
+              path: '.github/CODEOWNERS',
+            });
+            const text = Buffer.from(data.content, 'base64').toString('utf8');
+            const team = [...new Set(
+              text.split('\n')
+                .map(l => l.replace(/#.*/, '').trim())
+                .filter(Boolean)
+                .flatMap(l => l.split(/\s+/).slice(1))
+                .filter(o => o.startsWith('@') && !o.includes('/'))
+                .map(o => o.slice(1))
+            )];
+            if (!team.length) return core.setFailed('No candidates found in CODEOWNERS');
+
+            // 2. Current load = open issues (not PRs) assigned to each person in this repo
+            const open = (await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, state: 'open', per_page: 100,
+            })).filter(i => !i.pull_request);
+
+            const load = Object.fromEntries(team.map(u => [u.toLowerCase(), 0]));
+            for (const i of open)
+              for (const a of i.assignees || [])
+                if (a.login.toLowerCase() in load) load[a.login.toLowerCase()]++;
+
+            // 3. Pick the least-loaded person (ties broken randomly), never the issue author
+            const pickFor = (issue) => {
+              const author = issue.user.login.toLowerCase();
+              const pool = team.filter(u => u.toLowerCase() !== author);
+              const min = Math.min(...pool.map(u => load[u.toLowerCase()]));
+              const best = pool.filter(u => load[u.toLowerCase()] === min);
+              return best[Math.floor(Math.random() * best.length)];
+            };
+
+            // 4. Which issues to handle
+            //    issues event: just this one; workflow_dispatch and schedule: every unassigned open issue
+            const targets = context.eventName === 'issues'
+              ? [context.payload.issue].filter(i => !i.assignees?.length)
+              : open.filter(i => !i.assignees?.length);
+
+            core.info('Load before: ' + JSON.stringify(load));
+            for (const issue of targets) {
+              const pick = pickFor(issue);
+              await github.rest.issues.addAssignees({
+                ...context.repo, issue_number: issue.number, assignees: [pick],
+              });
+              load[pick.toLowerCase()]++;
+              core.info(`#${issue.number} -> ${pick}`);
+            }
+            core.info(`Assigned ${targets.length} issue(s). Load after: ` + JSON.stringify(load));

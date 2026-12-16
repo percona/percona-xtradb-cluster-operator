@@ -79,6 +79,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - logrotate
           command:
@@ -103,6 +105,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /etc/percona-audit
+              name: audit-flag
         - args:
             - mysqld
           command:
@@ -146,6 +150,13 @@ spec:
               value: /var/lib/mysql/notify.sock
             - name: MYSQL_STATE_FILE
               value: /var/lib/mysql/mysql.state
+            - name: XTRABACKUP_REDUCED_GRANTS
+              value: "true"
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
           envFrom:
             - secretRef:
                 name: minimal-cluster-env-vars-pxc
@@ -277,6 +288,11 @@ spec:
             secretName: minimal-cluster-mysql-init
         - emptyDir: {}
           name: bin
+        - configMap:
+            defaultMode: 420
+            name: minimal-cluster-audit-flag
+            optional: true
+          name: audit-flag
   updateStrategy:
     rollingUpdate:
       partition: 0

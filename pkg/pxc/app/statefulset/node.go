@@ -33,6 +33,9 @@ const (
 
 	LogRotateConfigVolumeName = "logrotate-config"
 	LogRotateConfigDir        = "/opt/percona/logcollector/logrotate/conf.d"
+
+	AuditFlagVolumeName = "audit-flag"
+	AuditFlagMountPath  = "/etc/percona-audit"
 )
 
 type Node struct {
@@ -235,11 +238,11 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 		},
 		{
 			Name:  "LIVENESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(spec.LivenessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(spec.LivenessProbe.TimeoutSeconds),
 		},
 		{
 			Name:  "READINESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(spec.ReadinessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(spec.ReadinessProbe.TimeoutSeconds),
 		},
 	}...)
 	if cr.Spec.PXC.SSTRetryCount != nil {
@@ -266,8 +269,8 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 			MountPath: "/etc/mysql/init-file",
 		})
 
-		appc.ReadinessProbe = app.Probe(&cr.Spec.PXC.ReadinessProbes, "/var/lib/mysql/readiness-check.sh")
-		appc.LivenessProbe = app.Probe(&cr.Spec.PXC.LivenessProbes, "/var/lib/mysql/liveness-check.sh")
+		appc.ReadinessProbe = app.Probe(&cr.Spec.PXC.ReadinessProbe, "/var/lib/mysql/readiness-check.sh")
+		appc.LivenessProbe = app.Probe(&cr.Spec.PXC.LivenessProbe, "/var/lib/mysql/liveness-check.sh")
 	}
 
 	if cr.Spec.PXC != nil && (cr.Spec.PXC.Lifecycle.PostStart != nil || cr.Spec.PXC.Lifecycle.PreStop != nil) {
@@ -285,6 +288,20 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 				Value: "/var/lib/mysql/mysql.state",
 			},
 		}...)
+	}
+
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		appc.Env = append(appc.Env, corev1.EnvVar{
+			Name:  "XTRABACKUP_REDUCED_GRANTS",
+			Value: "true",
+		}, corev1.EnvVar{
+			Name: "POD_NAMESPACE",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath: "metadata.namespace",
+				},
+			},
+		})
 	}
 
 	if cr.CompareVersionWith("1.19.0") >= 0 {
@@ -546,6 +563,12 @@ func (c *Node) LogCollectorContainer(cr *api.PerconaXtraDBCluster, logPsecrets s
 		})
 	}
 
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		auditFlagMount := corev1.VolumeMount{Name: AuditFlagVolumeName, MountPath: AuditFlagMountPath}
+		logProcContainer.VolumeMounts = append(logProcContainer.VolumeMounts, auditFlagMount)
+		logRotContainer.VolumeMounts = append(logRotContainer.VolumeMounts, auditFlagMount)
+	}
+
 	return []corev1.Container{logProcContainer, logRotContainer}, nil
 }
 
@@ -779,6 +802,10 @@ func (c *Node) Volumes(ctx context.Context, podSpec *api.PodSpec, cr *api.Percon
 				})
 			}
 		}
+	}
+
+	if cr.CompareVersionWith("1.21.0") >= 0 && cr.Spec.LogCollector != nil && cr.Spec.LogCollector.Enabled {
+		vol.Volumes = append(vol.Volumes, app.GetConfigVolumes(AuditFlagVolumeName, config.AuditFlagConfigMapName(cr.Name)))
 	}
 
 	return vol, nil

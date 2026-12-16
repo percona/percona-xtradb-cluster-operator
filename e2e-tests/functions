@@ -6,6 +6,7 @@ GIT_BRANCH=${VERSION:-$(git rev-parse --abbrev-ref HEAD | sed -e 's^/^-^g; s^[.]
 API="pxc.percona.com/v1"
 OPERATOR_VERSION="$(grep 'crVersion' $(realpath $(dirname ${BASH_SOURCE[0]})/../deploy/cr.yaml) | awk '{print $2}')"
 MYSQL_VERSION=${MYSQL_VERSION:-"8.4"}
+MYSQL_AUTOCONFIG_VERSION=${MYSQL_AUTOCONFIG_VERSION:-"${MYSQL_VERSION}.0"}
 SKIP_REMOTE_BACKUPS=${SKIP_REMOTE_BACKUPS:-1}
 CERT_MANAGER_VER="1.20.2"
 SEAWEEDFS_VER="4.47.0"
@@ -525,7 +526,9 @@ compare_kubectl() {
 		expected_result=${expected_result//.yml/-eks.yml}
 	fi
 
-	if [[ $IMAGE_PXC =~ 8\.0 ]] && [ -f ${expected_result//.yml/-80.yml} ]; then
+	if [[ $IMAGE_PXC =~ 5\.7 ]] && [ -f ${expected_result//.yml/-57.yml} ]; then
+		expected_result=${expected_result//.yml/-57.yml}
+	elif [[ $IMAGE_PXC =~ 8\.0 ]] && [ -f ${expected_result//.yml/-80.yml} ]; then
 		expected_result=${expected_result//.yml/-80.yml}
 	elif [[ $IMAGE_PXC =~ 8\.4 ]] && [ -f ${expected_result//.yml/-84.yml} ]; then
 		expected_result=${expected_result//.yml/-84.yml}
@@ -607,6 +610,8 @@ compare_kubectl() {
 			del(.. | select(has("volume.kubernetes.io/selected-node"))."volume.kubernetes.io/selected-node") |
 			del(.. | select(has("percona.com/last-config-hash"))."percona.com/last-config-hash") |
 			del(.. | select(has("percona.com/configuration-hash"))."percona.com/configuration-hash") |
+			del(.. | select(has("percona.com/mysql-config-restarted-at"))."percona.com/mysql-config-restarted-at") |
+			del(.. | select(has("percona.com/logcollector-config-hash"))."percona.com/logcollector-config-hash") |
 			del(.. | select(has("percona.com/env-secret-config-hash"))."percona.com/env-secret-config-hash") |
 			del(.. | select(has("percona.com/ssl-hash"))."percona.com/ssl-hash") |
 			del(.. | select(has("percona.com/ssl-internal-hash"))."percona.com/ssl-internal-hash") |
@@ -830,6 +835,42 @@ check_proxysql_hostgroup() {
 			exit 1
 		fi
 	done
+}
+
+check_shared_query_rules() {
+	local cluster="$1"
+	local admin_pass proxy_size i result
+	admin_pass=$(getSecretData "internal-${cluster}" proxyadmin)
+	proxy_size=$(get_proxy_size "$cluster")
+
+	for ((i = 0; i < proxy_size; i++)); do
+		result=$(run_mysql_local \
+			"SELECT COUNT(*) FROM runtime_mysql_query_rules WHERE comment = 'percona-operator:shared-read-write' AND username IS NULL;
+			SELECT COUNT(*) FROM runtime_mysql_query_rules WHERE username IS NOT NULL;" \
+			"-h127.0.0.1 -P6032 -uproxyadmin -p'${admin_pass}'" "${cluster}-proxysql-${i}" proxysql)
+		if [[ ${result} != $'2\n0' ]]; then
+			echo "ERROR: expected 2 shared and 0 per-user query rules on ${cluster}-proxysql-${i}, got: ${result}" >&2
+			return 1
+		fi
+	done
+}
+
+test_query_rules_migration() {
+	local cluster="$1"
+	local pod="${cluster}-proxysql-0"
+	local admin_pass
+	admin_pass=$(getSecretData "internal-${cluster}" proxyadmin)
+
+	run_mysql_local \
+		"DELETE FROM mysql_query_rules;
+		INSERT INTO mysql_query_rules (rule_id, username, active, match_digest, destination_hostgroup, apply)
+		VALUES (100, 'root', 1, '^SELECT.*FOR UPDATE', 11, 1), (101, 'root', 1, '^SELECT ', 10, 1);
+		SAVE MYSQL QUERY RULES TO DISK;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -p'${admin_pass}'" "$pod" proxysql
+
+	kubectl_bin delete pod "$pod"
+	wait_pod "$pod"
+	retry 30 2 check_shared_query_rules "$cluster"
 }
 
 get_pod_name() {
@@ -1196,8 +1237,16 @@ cat_config() {
 		| $sed -e "s#image:.*-logcollector\$#image: $IMAGE_LOGCOLLECTOR#" \
 		| $sed -e "s~s3-storage-all-in-one.#namespace~s3-storage-all-in-one.$namespace~" \
 		| $sed -e "s#apply:.*#apply: Never#" \
-		| $sed -e "s#claimName:..*-backup-pvc\$#claimName: $pvc_name#"
+		| $sed -e "s#claimName:..*-backup-pvc\$#claimName: $pvc_name#" \
+		| set_autoconfig_version "$input_file"
+}
 
+set_autoconfig_version() {
+	if grep -q 'autoConfig:' "$1"; then
+		yq eval '(select(.spec.pxc.autoConfig != null) | .spec.pxc.autoConfig.version) = "'"${MYSQL_AUTOCONFIG_VERSION}"'"' -
+	else
+		cat
+	fi
 }
 
 apply_secrets() {
@@ -2634,6 +2683,7 @@ deploy_pmm_server() {
 		--set image.tag=${IMAGE_PMM_SERVER#*:} \
 		--set image.repository=${IMAGE_PMM_SERVER%:*} \
 		--set service.type=LoadBalancer \
+		--set secret.pmm_password="$(openssl rand -hex 16)" \
 		$additional_params \
 		--force
 
@@ -3405,4 +3455,158 @@ wait_cluster_initializing() {
 		fi
 	done
 	echo ".Ok"
+}
+
+audit_sql() {
+	local pod=$1
+	local sql=$2
+
+	kubectl_bin exec "$pod" -c pxc -- bash -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -s -e "$0"' "$sql"
+}
+
+audit_on_disk() {
+	local pod=$1
+	local marker=$2
+
+	kubectl_bin exec "$pod" -c pxc -- bash -c 'cat /var/lib/mysql/audit_filter* 2>/dev/null | grep -c -F -- "$0" || true' "$marker"
+}
+
+audit_capture_start() {
+	local pod=$1
+	local out=$2
+
+	kubectl logs -f "$pod" -c logs --since=1s >"$out" 2>/dev/null &
+	echo $!
+}
+
+audit_capture_stop() {
+	kill "$@" 2>/dev/null || :
+}
+
+audit_shipped() {
+	local capture=$1
+	local marker=$2
+	local key=${3:-file}
+
+	grep -F -- "$marker" "$capture" | jq -R -r --arg k "$key" 'fromjson? | .[$k] // ""' | grep -c 'audit_filter' || :
+}
+
+audit_events() {
+	local capture=$1
+
+	jq -R -r 'fromjson? | .file // ""' "$capture" | grep -c 'audit_filter' || :
+}
+
+audit_pod_state() {
+	local cluster=$1
+	local pod
+
+	for pod in $(kubectl_bin get pods -l "app.kubernetes.io/instance=$cluster,app.kubernetes.io/component=pxc" -o name | sort); do
+		pod=${pod#pod/}
+		echo "$pod $(kubectl_bin get pod "$pod" -o jsonpath='{.metadata.uid} {range .status.containerStatuses[*]}{.name}={.restartCount} {end}') $(audit_sql "$pod" "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Uptime'")"
+	done
+}
+
+audit_check_pods_unchanged() {
+	local cluster=$1
+	local before=$2
+	local now
+
+	now=$(audit_pod_state "$cluster")
+	if [[ "$(echo "$before" | awk '{$NF=""; print}')" != "$(echo "$now" | awk '{$NF=""; print}')" ]]; then
+		echo "pods changed: before [$before] now [$now]"
+		exit 1
+	fi
+	paste <(echo "$before" | awk '{print $NF}') <(echo "$now" | awk '{print $NF}') | while read -r b n; do
+		if [[ $n -lt $b ]]; then
+			echo "mysqld restarted: uptime $b -> $n"
+			exit 1
+		fi
+	done
+}
+
+wait_audit_state() {
+	local cluster=$1
+	local state=$2
+	local ready=${3:-}
+	local max_retry=${4:-120}
+	local retry=0
+	local got
+	local got_ready
+
+	until [[ $got == "$state" && (-z $ready || $got_ready == "$ready") ]]; do
+		got=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.state}')
+		got_ready=$(kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog.ready}')
+		sleep 5
+		((retry += 1))
+		if [[ $retry -ge $max_retry ]]; then
+			kubectl_bin get pxc "$cluster" -o jsonpath='{.status.auditLog}'
+			echo "status.auditLog.state is $got, ready $got_ready; expected $state $ready"
+			exit 1
+		fi
+	done
+}
+
+wait_audit_rules_changed() {
+	local cluster=$1
+	local old_hash=$2
+
+	retry 120 5 audit_rules_changed "$cluster" "$old_hash"
+	retry 120 1 pxc_generation_observed "$cluster"
+}
+
+audit_rules_changed() {
+	local hash
+
+	hash=$(audit_rules_hash "$1")
+	[[ -n $hash && $hash != "$2" ]]
+}
+
+pxc_generation_observed() {
+	kubectl_bin get pxc "$1" -o json | jq -e '.status.observedGeneration == .metadata.generation' >/dev/null
+}
+
+audit_rules_hash() {
+	local cluster=$1
+
+	kubectl_bin get configmap "$cluster-audit-state" -o jsonpath='{.data.state}' | jq -r '.rulesHash // empty'
+}
+
+audit_operator_rows() {
+	local pod=$1
+
+	if [[ "$(audit_sql "$pod" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='mysql' AND table_name='audit_log_user'")" == "0" ]]; then
+		echo 0
+		return
+	fi
+	audit_sql "$pod" "SELECT (SELECT COUNT(*) FROM mysql.audit_log_user WHERE filtername LIKE 'percona\\_operator\\_audit\\_%') + (SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name LIKE 'percona\\_operator\\_audit\\_%')"
+}
+
+audit_wait_link() {
+	local want=$1
+	shift
+	local pod retry
+
+	for pod in "$@"; do
+		retry=0
+		until kubectl_bin exec "$pod" -c logs -- bash -c 'if [ "$0" = present ]; then [ -L /tmp/fluentbit/audit/audit_filter.log ]; else [ ! -L /tmp/fluentbit/audit/audit_filter.log ]; fi' "$want"; do
+			sleep 5
+			((retry += 1))
+			if [[ $retry -ge 36 ]]; then
+				echo "$pod: audit link not $want after 3 minutes"
+				exit 1
+			fi
+		done
+	done
+}
+
+audit_check_offset_db() {
+	local pod
+
+	for pod in "$@"; do
+		kubectl_bin exec "$pod" -c logs -- test -f /var/lib/mysql/flb_audit.db || {
+			echo "$pod: /var/lib/mysql/flb_audit.db is not on disk"
+			exit 1
+		}
+	done
 }

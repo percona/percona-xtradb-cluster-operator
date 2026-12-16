@@ -10,6 +10,7 @@ fail() {
 	exit 1
 }
 
+$dir/auto-config/run || fail "auto-config"
 $dir/auto-tuning/run || fail "auto-tuning"
 $dir/backup-storage-tls/run || fail "backup-storage-tls"
 $dir/big-data/run || fail "big-data"
@@ -23,6 +24,7 @@ $dir/demand-backup-cloud-pxb-gcs/run || fail "demand-backup-cloud-pxb-gcs"
 $dir/demand-backup-encrypted-with-tls/run || fail "demand-backup-encrypted-with-tls"
 $dir/demand-backup-encrypted-with-tls-s3/run || fail "demand-backup-encrypted-with-tls-s3"
 $dir/demand-backup/run || fail "demand-backup"
+$dir/demand-backup-incremental-pxb/run || fail "demand-backup-incremental-pxb"
 $dir/demand-backup-local-s3/run || fail "demand-backup-local-s3"
 $dir/haproxy/run || fail "haproxy"
 $dir/ignore-labels-annotations/run || fail "ignore-labels-annotations"

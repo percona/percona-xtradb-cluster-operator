@@ -31,6 +31,22 @@ spec:
     affinity:
       antiAffinityTopologyKey: none
     envVarsSecret: my-env-var-secrets
+  proxysql:
+    enabled: false
+    size: 2
+    image: -proxysql
+    resources:
+      requests:
+        memory: 500M
+        cpu: 300m
+    volumeSpec:
+      persistentVolumeClaim:
+        resources:
+          requests:
+            storage: 2Gi
+    affinity:
+      antiAffinityTopologyKey: none
+    envVarsSecret: my-env-var-secrets
   pmm:
     enabled: true
     image: perconalab/pmm-client:3.1.0
@@ -44,13 +60,13 @@ spec:
       requests:
         cpu: 308m
         memory: 508M
-    readinessProbes:
+    readinessProbe:
       initialDelaySeconds: 15
       timeoutSeconds: 15
       periodSeconds: 30
       successThreshold: 1
       failureThreshold: 5
-    livenessProbes:
+    livenessProbe:
       initialDelaySeconds: 300
       timeoutSeconds: 5
       periodSeconds: 10

@@ -16,7 +16,9 @@ import (
 	"github.com/kelseyhightower/envconfig"
 	uzap "go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -38,6 +40,9 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/webhook"
 )
+
+// helmReleaseSecretType is the type Helm gives the Secrets that store release revisions.
+const helmReleaseSecretType = "helm.sh/release.v1"
 
 var (
 	GitCommit string
@@ -109,6 +114,13 @@ func main() {
 		"enabled", features.ShowEnabled(fgCtx),
 	)
 
+	// Setup Scheme for k8s resources. The cache options reference corev1.Secret,
+	// so core types must be in the scheme before the manager is created.
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		setupLog.Error(err, "")
+		os.Exit(1)
+	}
+
 	options := ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsServer.Options{
@@ -135,14 +147,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Add support for MultiNamespace set in WATCH_NAMESPACE
-	if len(namespace) > 0 {
-		namespaces := make(map[string]cache.Config)
-		for _, ns := range append(strings.Split(namespace, ","), operatorNamespace) {
-			namespaces[ns] = cache.Config{}
-		}
-		options.Cache.DefaultNamespaces = namespaces
+	err = configureCacheSyncTimeout(&options, envs)
+	if err != nil {
+		setupLog.Error(err, "failed to configure cache sync timeout")
+		os.Exit(1)
 	}
+
+	configureCache(&options, namespace, operatorNamespace)
 
 	// Get a config to talk to the apiserver
 	config, err := ctrl.GetConfig()
@@ -158,12 +169,6 @@ func main() {
 	}
 
 	setupLog.Info("Registering Components.")
-
-	// Setup Scheme for k8s resources
-	if err := clientgoscheme.AddToScheme(mgr.GetScheme()); err != nil {
-		setupLog.Error(err, "")
-		os.Exit(1)
-	}
 
 	// Setup Scheme for PXC resources
 	if err := apis.AddToScheme(mgr.GetScheme()); err != nil {
@@ -270,6 +275,11 @@ type envConfig struct {
 	RenewDeadline    time.Duration `default:"10s" envconfig:"PXCO_LEADER_ELECTION_RENEW_DEADLINE"`
 	RetryPeriod      time.Duration `default:"2s" envconfig:"PXCO_LEADER_ELECTION_RETRY_PERIOD"`
 
+	// CacheSyncTimeout is the time limit to wait for syncing caches of the
+	// controllers. The controller-runtime default (2 minutes) may not be
+	// enough when the operator watches a large number of namespaces.
+	CacheSyncTimeout time.Duration `default:"2m" envconfig:"PXCO_CACHE_SYNC_TIMEOUT"`
+
 	FeatureGates string `envconfig:"PXCO_FEATURE_GATES"`
 
 	Workers *int `envconfig:"MAX_CONCURRENT_RECONCILES"`
@@ -296,6 +306,29 @@ func configureLeaderElection(options *ctrl.Options, envs *envConfig, operatorNam
 	return nil
 }
 
+// configureCache limits the informer cache to the namespaces in
+// WATCH_NAMESPACE, if set, and keeps Helm release Secrets out of it. The PXC
+// controller watches Secrets, cluster-wide in cluster-wide mode, so the cache
+// otherwise grows with every Helm release revision in the cluster, which the
+// operator never reads.
+func configureCache(options *ctrl.Options, watchNamespace, operatorNamespace string) {
+	// Add support for MultiNamespace set in WATCH_NAMESPACE
+	if len(watchNamespace) > 0 {
+		namespaces := make(map[string]cache.Config)
+		for _, ns := range append(strings.Split(watchNamespace, ","), operatorNamespace) {
+			namespaces[ns] = cache.Config{}
+		}
+		options.Cache.DefaultNamespaces = namespaces
+	}
+
+	options.Cache.ByObject = map[client.Object]cache.ByObject{
+		&corev1.Secret{}: {
+			Field: fields.OneTermNotEqualSelector("type", helmReleaseSecretType),
+		},
+	}
+	setupLog.Info("Excluding Helm release Secrets from the cache", "secretType", helmReleaseSecretType)
+}
+
 func configureGroupKindConcurrency(options *ctrl.Options, envs *envConfig) error {
 	groupKinds := []string{
 		"PerconaXtraDBCluster." + pxcv1.SchemeGroupVersion.Group,
@@ -317,5 +350,13 @@ func configureGroupKindConcurrency(options *ctrl.Options, envs *envConfig) error
 			options.Controller.GroupKindConcurrency[gk] = *envs.Workers
 		}
 	}
+	return nil
+}
+
+func configureCacheSyncTimeout(options *ctrl.Options, envs *envConfig) error {
+	if envs.CacheSyncTimeout <= 0 {
+		return fmt.Errorf("PXCO_CACHE_SYNC_TIMEOUT must be a positive duration: %s", envs.CacheSyncTimeout)
+	}
+	options.Controller.CacheSyncTimeout = envs.CacheSyncTimeout
 	return nil
 }

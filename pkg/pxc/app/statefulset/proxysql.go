@@ -203,11 +203,11 @@ func (c *Proxy) AppContainer(ctx context.Context, _ client.Client, spec *api.Pod
 	}
 
 	if cr.CompareVersionWith("1.21.0") >= 0 {
-		appc.ReadinessProbe = cr.Spec.ProxySQL.ReadinessProbes.DeepCopy()
+		appc.ReadinessProbe = cr.Spec.ProxySQL.ReadinessProbe.DeepCopy()
 		if pb := appc.ReadinessProbe; pb.Exec == nil && pb.HTTPGet == nil && pb.TCPSocket == nil && pb.GRPC == nil {
 			appc.ReadinessProbe = app.Probe(pb, "/opt/percona/proxysql_readiness_check.sh")
 		}
-		appc.LivenessProbe = cr.Spec.ProxySQL.LivenessProbes.DeepCopy()
+		appc.LivenessProbe = cr.Spec.ProxySQL.LivenessProbe.DeepCopy()
 		if pb := appc.LivenessProbe; pb.Exec == nil && pb.HTTPGet == nil && pb.TCPSocket == nil && pb.GRPC == nil {
 			appc.LivenessProbe = app.Probe(pb, "/opt/percona/proxysql_liveness_check.sh")
 		}
@@ -220,11 +220,11 @@ func (c *Proxy) AppContainer(ctx context.Context, _ client.Client, spec *api.Pod
 		appc.Env = append(appc.Env, []corev1.EnvVar{
 			{
 				Name:  "LIVENESS_CHECK_TIMEOUT",
-				Value: strconv.FormatInt(int64(cr.Spec.ProxySQL.LivenessProbes.TimeoutSeconds), 10),
+				Value: strconv.FormatInt(int64(cr.Spec.ProxySQL.LivenessProbe.TimeoutSeconds), 10),
 			},
 			{
 				Name:  "READINESS_CHECK_TIMEOUT",
-				Value: strconv.FormatInt(int64(cr.Spec.ProxySQL.ReadinessProbes.TimeoutSeconds), 10),
+				Value: strconv.FormatInt(int64(cr.Spec.ProxySQL.ReadinessProbe.TimeoutSeconds), 10),
 			},
 		}...)
 	}
@@ -422,6 +422,10 @@ func (c *Proxy) SidecarContainers(ctx context.Context, cl client.Client, spec *a
 		})
 	}
 
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		pxcMonit.Env = append(pxcMonit.Env, corev1.EnvVar{Name: "SHARED_QUERY_RULES", Value: "true"})
+	}
+
 	containers := []corev1.Container{pxcMonit}
 	// we are disabling ProxySQL cluster mode in case scheduler is enabled
 	// therefore we don't need proxysqlMonit container
@@ -488,7 +492,7 @@ func (c *Proxy) PMMContainer(ctx context.Context, cl client.Client, spec *api.PM
 	}
 
 	envVarsSecret := &corev1.Secret{}
-	err := cl.Get(ctx, types.NamespacedName{Name: cr.Spec.PXC.EnvVarsSecretName, Namespace: cr.Namespace}, envVarsSecret)
+	err := cl.Get(ctx, types.NamespacedName{Name: cr.Spec.ProxySQL.EnvVarsSecretName, Namespace: cr.Namespace}, envVarsSecret)
 	if client.IgnoreNotFound(err) != nil {
 		return nil, errors.Wrap(err, "get env vars secret")
 	}
@@ -499,6 +503,28 @@ func (c *Proxy) PMMContainer(ctx context.Context, cl client.Client, spec *api.PM
 	}
 
 	pmmContainer.Env = append(pmmContainer.Env, pmmProxySQLEnvVars(spec.ProxysqlParams)...)
+
+	dbUser := users.Monitor
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		dbUser = users.ProxyStats
+	}
+	for i := range pmmContainer.Env {
+		if pmmContainer.Env[i].Name == "DB_USER" {
+			pmmContainer.Env[i].Value = dbUser
+		}
+	}
+
+	pBool := true
+	pmmContainer.EnvFrom = []corev1.EnvFromSource{
+		{
+			SecretRef: &corev1.SecretEnvSource{
+				LocalObjectReference: corev1.LocalObjectReference{
+					Name: cr.Spec.ProxySQL.EnvVarsSecretName,
+				},
+				Optional: &pBool,
+			},
+		},
+	}
 
 	return &pmmContainer, nil
 }

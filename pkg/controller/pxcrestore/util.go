@@ -28,6 +28,10 @@ func getBackupFromBackupSource(cr *api.PerconaXtraDBClusterRestore) (*api.Percon
 	status.LastScheduled = nil
 	addMissingDestinationPrefix(status)
 
+	if status.Type == "" && status.Destination.IsIncremental() {
+		status.Type = api.BackupTypeIncremental
+	}
+
 	if cr.Spec.PITR != nil {
 		// In case of BackupSource, we do not know the latest restorable time,
 		// so we assume the user provides a valid date and set it here so that validation

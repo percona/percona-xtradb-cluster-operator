@@ -70,76 +70,45 @@ recover_joiner_after_sst_retry_limit() {
 		rm -f /var/lib/mysql/sst_retry_limit_reached /var/lib/mysql/sst_retry_count
 }
 
-detect_active_donor() {
+# Every group member logs which donor Galera selected for a joiner, e.g.:
+# Member 3.0 (some-name-pxc-3) requested state transfer from 'some-name-pxc-1,some-name-pxc-2,'. Selected 1.0 (some-name-pxc-1)(SYNCED) as donor.
+get_selected_donor() {
+	local observer_pod=$1
+	local joiner_pod=$2
+	local attempt=$3
+
+	kubectl_bin logs "$observer_pod" -c pxc 2>/dev/null \
+		| grep -oE "\(${joiner_pod}\) requested state transfer from .* Selected [0-9.]+ \([a-z0-9-]+\)" \
+		| sed -n "${attempt}p" \
+		| sed -E 's/.*Selected [0-9.]+ \(([a-z0-9-]+)\)$/\1/'
+}
+
+is_active_donor() {
 	local root_pass=$1
-	shift
-	local max_retry="${1:-240}"
-	shift
-	local retry=0
-	local donor_pod
-	local donor_rejects_queries
+	local donor_pod=$2
 	local local_state
 
-	echo -n "waiting to detect active donor" >&2
-	while :; do
-		for donor_pod in "$@"; do
-			donor_rejects_queries=$(run_mysql_local "SHOW GLOBAL VARIABLES LIKE 'wsrep_sst_donor_rejects_queries';" "-h127.0.0.1 -P3306 -uroot -p'${root_pass}'" "$donor_pod" \
-				| awk '$1 == "wsrep_sst_donor_rejects_queries" {print $2}')
-			local_state=$(run_mysql_local "SHOW GLOBAL STATUS LIKE 'wsrep_local_state_comment';" "-h127.0.0.1 -P3306 -uroot -p'${root_pass}'" "$donor_pod" \
-				| awk '$1 == "wsrep_local_state_comment" {print $2}')
-
-			if [[ $donor_rejects_queries == "ON" || $local_state == "Donor/Desynced" ]]; then
-				#echo >&2
-				echo "$donor_pod"
-				return 0
-			fi
-		done
-
-		sleep 1
-		echo -n . >&2
-		retry=$((retry + 1))
-		if [[ $retry -ge $max_retry ]]; then
-			echo >&2
-			echo "ERROR: active donor was not detected"
-			for donor_pod in "$@"; do
-				kubectl_bin describe pod "$donor_pod" || :
-				kubectl_bin logs "$donor_pod" -c pxc || :
-			done
-			exit 1
-		fi
-	done
+	local_state=$(run_mysql_local "SHOW GLOBAL STATUS LIKE 'wsrep_local_state_comment';" "-h127.0.0.1 -P3306 -uroot -p'${root_pass}'" "$donor_pod" \
+		| awk '$1 == "wsrep_local_state_comment" {print $2}')
+	[[ $local_state == "Donor/Desynced" ]]
 }
 
 interrupt_donor_during_sst() {
 	local root_pass=$1
 	local joiner_pod=$2
-	local current_restart_count=$3
-	local target_restart_count=$((current_restart_count + 1))
-	local donor_pod
-	local donor_candidates=("${@:4}")
+	local observer_pod=$3
+	local attempt=$4
+	local donor_candidates=("${@:5}")
 	local retry=0
-	local observed_restart_count
+	local donor_pod
+	local pod
 
-	echo -n "waiting for pod/$joiner_pod restartCount=$current_restart_count SST attempt"
-	while :; do
-		observed_restart_count="$(get_pxc_restart_count "$joiner_pod" 2>/dev/null || echo 0)"
-
-		if [[ $observed_restart_count == "$current_restart_count" ]]; then
-			if kubectl_bin exec "$joiner_pod" -c pxc -- test -f /var/lib/mysql/sst_in_progress >/dev/null 2>&1; then
-				echo
-				break
-			fi
-
-			if kubectl_bin logs "$joiner_pod" -c pxc 2>/dev/null | grep -q 'Waiting for SST streaming to complete!'; then
-				echo
-				break
-			fi
-		elif [[ $observed_restart_count -gt $current_restart_count ]]; then
-			if kubectl_bin logs "$joiner_pod" -c pxc 2>/dev/null | grep -q 'SST retry limit reached.'; then
-				echo
-				echo "pod/$joiner_pod reached the SST retry limit before donor interruption on attempt $target_restart_count"
-				return
-			fi
+	echo -n "waiting for pod/$joiner_pod to get a donor for SST attempt $attempt"
+	until donor_pod=$(get_selected_donor "$observer_pod" "$joiner_pod" "$attempt") && [[ -n $donor_pod ]]; do
+		if kubectl_bin logs "$joiner_pod" -c pxc 2>/dev/null | grep -q 'SST retry limit reached.'; then
+			echo
+			echo "pod/$joiner_pod reached the SST retry limit before SST attempt $attempt"
+			return
 		fi
 
 		sleep 1
@@ -147,25 +116,46 @@ interrupt_donor_during_sst() {
 		retry=$((retry + 1))
 		if [[ $retry -ge 600 ]]; then
 			echo
-			echo "ERROR: pod/$joiner_pod restartCount=$current_restart_count did not enter SST"
+			echo "ERROR: no donor was selected for pod/$joiner_pod SST attempt $attempt"
 			kubectl_bin describe pod "$joiner_pod" || :
 			kubectl_bin logs "$joiner_pod" -c pxc || :
-			kubectl_bin logs "$joiner_pod" -c pxc --previous || :
+			kubectl_bin logs "$observer_pod" -c pxc || :
 			exit 1
 		fi
 	done
+	echo
 
-	donor_pod=$(detect_active_donor "$root_pass" 120 "${donor_candidates[@]}")
-	echo "interrupting donor pod/$donor_pod during SST attempt $((current_restart_count + 1))"
+	if [[ " ${donor_candidates[*]} " != *" $donor_pod "* ]]; then
+		echo "ERROR: unexpected donor pod/$donor_pod selected for SST attempt $attempt, expected one of: ${donor_candidates[*]}"
+		exit 1
+	fi
+
+	# The donor deleted in the previous attempt may still be rejoining. Keep at
+	# most one PXC pod down at a time; the SST rate limit (rlimit in the cluster
+	# config) keeps this attempt running meanwhile.
+	for pod in "${donor_candidates[@]}"; do
+		if [[ $pod != "$donor_pod" ]]; then
+			wait_pod "$pod"
+		fi
+	done
+
+	if ! is_active_donor "$root_pass" "$donor_pod"; then
+		echo "ERROR: pod/$donor_pod finished SST attempt $attempt before it could be interrupted"
+		kubectl_bin logs "$donor_pod" -c pxc || :
+		kubectl_bin logs "$joiner_pod" -c pxc || :
+		exit 1
+	fi
+
+	echo "interrupting donor pod/$donor_pod during SST attempt $attempt"
 	kubectl_bin delete pod "$donor_pod" --wait=false --grace-period=0 --force
 
-	wait_for_pxc_restart_count "$joiner_pod" "$target_restart_count" 600
-	wait_pod "$donor_pod"
+	wait_for_pxc_restart_count "$joiner_pod" "$attempt" 600
 }
 
 main() {
 	local cluster="some-name"
 	local joiner_pod="${cluster}-pxc-3"
+	local observer_pod="${cluster}-pxc-0"
 	local donor_candidates=("${cluster}-pxc-1" "${cluster}-pxc-2")
 
 	create_infra "$namespace"
@@ -206,8 +196,8 @@ main() {
 	echo
 
 	desc 'interrupt SST twice so the joiner exhausts allowed retries'
-	interrupt_donor_during_sst "$root_pass" "$joiner_pod" 0 "${donor_candidates[@]}"
-	interrupt_donor_during_sst "$root_pass" "$joiner_pod" 1 "${donor_candidates[@]}"
+	interrupt_donor_during_sst "$root_pass" "$joiner_pod" "$observer_pod" 1 "${donor_candidates[@]}"
+	interrupt_donor_during_sst "$root_pass" "$joiner_pod" "$observer_pod" 2 "${donor_candidates[@]}"
 
 	desc 'verify the joiner stops restarting after the retry limit is reached'
 	retry=0
@@ -258,6 +248,7 @@ main() {
 	local donor_result
 	local donor_pod
 	for donor_pod in "${donor_candidates[@]}"; do
+		wait_pod "$donor_pod"
 		donor_result=$(run_mysql_local 'SELECT COUNT(*) FROM myApp.myApp;' "-h127.0.0.1 -P3306 -uroot -p'${root_pass}'" "$donor_pod")
 		if [[ $donor_result != "1" ]]; then
 			echo "ERROR: donor data check failed for pod/$donor_pod, expected row count 1, got '$donor_result'"

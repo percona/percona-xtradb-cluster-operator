@@ -8,6 +8,7 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
@@ -54,6 +55,16 @@ func GetInitImage(ctx context.Context, cr *api.PerconaXtraDBCluster, cli client.
 		imageName = imageWithTag(imageName, cr.Spec.CRVersion)
 	}
 	return imageName, nil
+}
+
+func LimitOrRequest(res corev1.ResourceRequirements, name corev1.ResourceName) *resource.Quantity {
+	if q, ok := res.Limits[name]; ok {
+		return &q
+	}
+	if q, ok := res.Requests[name]; ok {
+		return &q
+	}
+	return nil
 }
 
 // imageWithTag replaces the tag and digest of image with tag. A ':' before

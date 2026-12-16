@@ -26,10 +26,14 @@ import (
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/util/gtid"
 )
 
-const collectorPasswordPath = "/etc/mysql/mysql-users-secret/xtrabackup"
+const (
+	collectorPasswordPath = "/etc/mysql/mysql-users-secret/xtrabackup"
+	operatorPasswordPath  = "/etc/mysql/mysql-users-secret/operator"
+)
 
 var (
 	pxcBinlogCollectorBackupSuccess = prometheus.NewCounter(
@@ -101,6 +105,7 @@ type Collector struct {
 	pxcServiceName  string      // k8s service name for PXC, its for get correct host for connection
 	pxcUser         string      // user for connection to PXC
 	pxcPass         string      // password for connection to PXC
+	operatorPass    string      // password of the operator user, used to create the 8.0 collector functions
 	lastRun         lastRun     // what the last successful run read, to skip runs with nothing new
 }
 
@@ -204,19 +209,20 @@ func New(ctx context.Context, c Config) (*Collector, error) {
 		return nil, errors.New("unknown STORAGE_TYPE")
 	}
 
-	file, err := os.Open(collectorPasswordPath)
+	pxcPass, err := os.ReadFile(collectorPasswordPath)
 	if err != nil {
-		return nil, errors.Wrap(err, "open file")
+		return nil, errors.Wrap(err, "read xtrabackup password")
 	}
-	pxcPass, err := io.ReadAll(file)
+	operatorPass, err := os.ReadFile(operatorPasswordPath)
 	if err != nil {
-		return nil, errors.Wrap(err, "read password")
+		return nil, errors.Wrap(err, "read operator password")
 	}
 
 	collector := &Collector{
 		storage:        s,
 		pxcUser:        c.PXCUser,
 		pxcPass:        string(pxcPass),
+		operatorPass:   string(operatorPass),
 		pxcServiceName: c.PXCServiceName,
 	}
 	collector.hosts = collector.pxcHosts()
@@ -284,7 +290,9 @@ func (c *Collector) CreateCollectorFunctions(ctx context.Context) error {
 	create := func(node string) error {
 		nodeArr := strings.Split(node, ":")
 		host := nodeArr[0]
-		db, err := pxc.NewPXC(host, c.pxcUser, c.pxcPass)
+		// CREATE FUNCTION ... SONAME needs INSERT on the whole mysql schema,
+		// which we keep off the xtrabackup user, so we connect as operator here.
+		db, err := pxc.NewPXC(host, users.Operator, c.operatorPass)
 		if err != nil {
 			return errors.Errorf("creating connection for host %s: %v", host, err)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
@@ -55,6 +56,15 @@ type ReplicationChannelSource struct {
 
 var ErrNotFound = errors.New("not found")
 
+var ErrInvalidVariableName = errors.New("invalid global variable name")
+
+var (
+	ErrUnknownVariable    = errors.New("unknown system variable")
+	ErrReadOnlyVariable   = errors.New("read-only system variable")
+	ErrIncorrectArguments = errors.New("incorrect arguments to SET")
+	ErrValueRejected      = errors.New("server rejected the value")
+)
+
 func New(ctx context.Context, client client.Client, namespace, secretName, user, host string, port int32, timeout int32) (Database, error) {
 	secretObj := corev1.Secret{}
 	err := client.Get(
@@ -91,6 +101,7 @@ func New(ctx context.Context, client client.Client, namespace, secretName, user,
 
 	err = db.Ping()
 	if err != nil {
+		_ = db.Close()
 		return Database{}, err
 	}
 
@@ -359,6 +370,16 @@ func (p *Database) PresentInHostgroup(host string, hostgroup int) (bool, error) 
 	return true, nil
 }
 
+func (p *Database) OnlineServersCount(hostgroup int) (int, error) {
+	var count int
+	err := p.db.QueryRow("SELECT COUNT(*) FROM runtime_mysql_servers WHERE hostgroup_id = ? AND status = 'ONLINE'", hostgroup).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+
+	return count, nil
+}
+
 func (p *Database) PrimaryHost() (string, error) {
 	var host string
 	err := p.db.QueryRow("SELECT hostname FROM runtime_mysql_servers WHERE hostgroup_id = ?", WriterHostgroupID).Scan(&host)
@@ -463,6 +484,61 @@ func (p *Database) ReadVariable(variable string) (string, error) {
 	}
 
 	return value, nil
+}
+
+var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+var sqlNumberRegex = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+func (p *Database) SetGlobalVariable(name, value string) error {
+	if !variableNameRegex.MatchString(name) {
+		return errors.Wrapf(ErrInvalidVariableName, "%q", name)
+	}
+	query, args := setGlobalQuery(name, value)
+	_, err := p.db.Exec(query, args...)
+	return setVariableError(err)
+}
+
+// strings are bound so the driver escapes them for the server's sql_mode
+func setGlobalQuery(name, value string) (string, []any) {
+	if sqlNumberRegex.MatchString(value) || value == "ON" || value == "OFF" {
+		return fmt.Sprintf("SET GLOBAL %s = %s", name, value), nil
+	}
+	return fmt.Sprintf("SET GLOBAL %s = ?", name), []any{value}
+}
+
+// server error codes from https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html
+const (
+	errWrongArguments          = 1210 // ER_WRONG_ARGUMENTS
+	errUnknownSystemVariable   = 1193 // ER_UNKNOWN_SYSTEM_VARIABLE
+	errIncorrectGlobalLocalVar = 1238 // ER_INCORRECT_GLOBAL_LOCAL_VAR
+)
+
+func setVariableError(err error) error {
+	var mysqlErr *mysql.MySQLError
+	if !errors.As(err, &mysqlErr) {
+		return err
+	}
+	switch mysqlErr.Number {
+	case errUnknownSystemVariable:
+		return fmt.Errorf("%w: %w", ErrUnknownVariable, err)
+	case errIncorrectGlobalLocalVar:
+		return fmt.Errorf("%w: %w", ErrReadOnlyVariable, err)
+	case errWrongArguments:
+		return fmt.Errorf("%w: %w", ErrIncorrectArguments, err)
+	}
+	return fmt.Errorf("%w: %w", ErrValueRejected, err)
+}
+
+func (p *Database) GlobalVariable(name string) (string, error) {
+	if !variableNameRegex.MatchString(name) {
+		return "", errors.Wrapf(ErrInvalidVariableName, "%q", name)
+	}
+	var value sql.NullString
+	if err := p.db.QueryRow(fmt.Sprintf("SELECT @@GLOBAL.%s", name)).Scan(&value); err != nil {
+		return "", err
+	}
+	return value.String, nil
 }
 
 func (p *Database) Close() error {

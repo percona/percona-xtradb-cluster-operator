@@ -15,12 +15,44 @@ function run_backup() {
 		| kubectl_bin apply -f -
 }
 
-function check_active_backup_count() {
-	active_backup_count=$(kubectl_bin get pxc-backup | grep -E 'Starting|Running' | wc -l)
-	if [[ ${active_backup_count} -gt 1 ]]; then
-		log "There are ${active_backup_count} active backups. 'allowParallel: false' doesn't work properly"
-		exit 1
-	fi
+function wait_backups_one_at_a_time() {
+	local total=$1
+	local states active failed succeeded=0 retry=0
+
+	set +o xtrace
+	echo -n "waiting for ${total} backups to succeed one at a time"
+	until [[ ${succeeded} -eq ${total} ]]; do
+		states=$(kubectl_bin get pxc-backup -o jsonpath='{range .items[*]}{.status.state}{"\n"}{end}')
+		active=$(echo "${states}" | awk '/^(Starting|Running)$/' | wc -l)
+		failed=$(echo "${states}" | awk '/^Failed$/' | wc -l)
+		succeeded=$(echo "${states}" | awk '/^Succeeded$/' | wc -l)
+
+		if [[ ${active} -gt 1 ]]; then
+			echo
+			kubectl_bin get pxc-backup
+			log "There are ${active} active backups. 'allowParallel: false' doesn't work properly"
+			exit 1
+		fi
+		if [[ ${failed} -gt 0 ]]; then
+			echo
+			kubectl_bin get pxc-backup
+			log "${failed} backup(s) failed"
+			exit 1
+		fi
+
+		let retry+=1
+		if [[ ${retry} -ge 600 ]]; then
+			echo
+			kubectl_bin get pxc-backup
+			kubectl_bin logs ${OPERATOR_NS:+-n $OPERATOR_NS} $(get_operator_pod)
+			echo "max retry count ${retry} reached. something went wrong with operator or kubernetes cluster"
+			exit 1
+		fi
+		sleep 1
+		echo -n .
+	done
+	echo
+	set_debug
 }
 
 create_infra ${namespace}
@@ -51,22 +83,7 @@ run_backup backup3
 run_backup backup4
 
 wait_cluster_consistency ${cluster} 3 2
-sleep 5
-check_active_backup_count
-
-for i in $(seq 0 3); do
-	sleep 5
-	check_active_backup_count
-	holder=$(kubectl_bin get lease pxc-${cluster}-backup-lock -o jsonpath={.spec.holderIdentity} | cut -d'-' -f1)
-	log "Backup lock holder: ${holder}"
-	wait_backup ${holder}
-done
-
-# explicitly check all backups to ensure all succeeded
-wait_backup backup1
-wait_backup backup2
-wait_backup backup3
-wait_backup backup4
+wait_backups_one_at_a_time 4
 
 log "test passed"
 

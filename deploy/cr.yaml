@@ -70,6 +70,10 @@ spec:
     size: 3
     image: perconalab/percona-xtradb-cluster-operator:main-pxc8.4
     autoRecovery: true
+    autoConfig:
+      enabled: true
+      loadType: someWrites
+      version: 8.4.0
 #    extraPVCs:
 #      - name: extra-data-volume
 #        claimName: kech-extra-storage
@@ -77,6 +81,34 @@ spec:
 #        subPath: mysql
 #        readOnly: false
 #    mysqlAllocator: jemalloc
+#    auditLog:
+#      enabled: false
+#      filter: |
+#        {
+#          "filter": {
+#            "class": [
+#              { "name": "connection" },
+#              {
+#                "name": "general",
+#                "event": {
+#                  "name": "status",
+#                  "log": {
+#                    "or": [
+#                      { "field": { "name": "general_sql_command.str", "value": "create_table" } },
+#                      { "field": { "name": "general_sql_command.str", "value": "alter_table" } },
+#                      { "field": { "name": "general_sql_command.str", "value": "drop_table" } },
+#                      { "field": { "name": "general_sql_command.str", "value": "create_user" } }
+#                    ]
+#                  }
+#                }
+#              }
+#            ]
+#          }
+#        }
+#      userFilters:
+#        - user: app@%
+#          filter: |
+#            {"filter": {"log": true}}
 #    expose:
 #      enabled: true
 #      type: LoadBalancer
@@ -124,13 +156,13 @@ spec:
 #      iam.amazonaws.com/role: role-arn
 #    labels:
 #      rack: rack-22
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 15
 #      periodSeconds: 30
 #      successThreshold: 1
 #      failureThreshold: 5
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 300
 #      timeoutSeconds: 5
 #      periodSeconds: 10
@@ -160,13 +192,13 @@ spec:
 #          cpu: 200m
 #    envVarsSecret: my-env-var-secrets
     resources:
-      requests:
-        memory: 1G
-        cpu: 600m
+      limits:
+        cpu: "4"
+        memory: 8Gi
 #        ephemeral-storage: 1G
-#      limits:
-#        memory: 1G
-#        cpu: "1"
+      requests:
+        cpu: "2"
+        memory: 4Gi
 #        ephemeral-storage: 1G
 #    nodeSelector:
 #      disktype: ssd
@@ -211,7 +243,7 @@ spec:
 #          apiGroup: snapshot.storage.k8s.io
         resources:
           requests:
-            storage: 6G
+            storage: 30Gi
     gracePeriod: 600
 #    lifecycle:
 #      preStop:
@@ -283,13 +315,13 @@ spec:
 #      iam.amazonaws.com/role: role-arn
 #    labels:
 #      rack: rack-22
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 1
 #      periodSeconds: 5
 #      successThreshold: 1
 #      failureThreshold: 3
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 60
 #      timeoutSeconds: 5
 #      periodSeconds: 30
@@ -471,13 +503,13 @@ spec:
 #      nodeCheckIntervalMilliseconds: 2000
 #      maxConnections: 1000
 #    schedulerName: mycustom-scheduler
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 5
 #      periodSeconds: 5
 #      successThreshold: 1
 #      failureThreshold: 3
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 60
 #      timeoutSeconds: 5
 #      periodSeconds: 30
@@ -655,13 +687,13 @@ spec:
 #    proxysqlParams: "--custom-labels=CUSTOM-LABELS"
 #    containerSecurityContext:
 #      privileged: false
-#    readinessProbes:
+#    readinessProbe:
 #      initialDelaySeconds: 15
 #      timeoutSeconds: 15
 #      periodSeconds: 30
 #      successThreshold: 1
 #      failureThreshold: 5
-#    livenessProbes:
+#    livenessProbe:
 #      initialDelaySeconds: 300
 #      timeoutSeconds: 5
 #      periodSeconds: 10
@@ -815,7 +847,7 @@ spec:
             accessModes: [ "ReadWriteOnce" ]
             resources:
               requests:
-                storage: 6G
+                storage: 30Gi
     schedule:
 #      - name: "sat-night-backup"
 #        schedule: "0 0 * * 6"

@@ -301,6 +301,12 @@ function check_concurrent_add_pxc_nodes() {
 				log "proxysql_add_pxc_nodes.sh failed in ${cluster}-proxysql-${i} (round ${round})"
 				exit 1
 			fi
+			if ! grep -q -- '--remove-all-servers' "${tmp_dir}/add-pxc-nodes-${i}.log"; then
+				stop_syncusers_loops "${proxy_pods[@]}" -- "${sync_pids[@]}"
+				cat "${tmp_dir}/add-pxc-nodes-${i}.log"
+				log "proxysql_add_pxc_nodes.sh did not rebuild servers in ${cluster}-proxysql-${i} (round ${round})"
+				exit 1
+			fi
 		done
 	done
 

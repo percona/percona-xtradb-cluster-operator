@@ -276,9 +276,10 @@ function check_concurrent_add_pxc_nodes() {
 	done)
 
 	for i in $(seq 0 $((proxy_size - 1))); do
-		proxy_pods+=("${cluster}-proxysql-${i}")
-		kubectl_bin exec "${cluster}-proxysql-${i}" -c proxysql -- touch "${SYNCUSERS_RUN_FILE}"
-		syncusers_loop "${cluster}-proxysql-${i}" &
+		local pod="${cluster}-proxysql-${i}"
+		proxy_pods+=("${pod}")
+		kubectl_bin exec "${pod}" -c proxysql -- touch "${SYNCUSERS_RUN_FILE}"
+		syncusers_loop "${pod}" &
 		sync_pids+=($!)
 	done
 

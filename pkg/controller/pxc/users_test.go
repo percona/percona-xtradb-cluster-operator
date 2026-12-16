@@ -33,6 +33,7 @@ func TestReplicationPassStaleOnReplica(t *testing.T) {
 			},
 			PMM: &api.PMMSpec{Enabled: true},
 		},
+		Status: api.PerconaXtraDBClusterStatus{Status: api.AppStateReady},
 	}
 	secrets := &corev1.Secret{
 		Data: map[string][]byte{
@@ -42,7 +43,7 @@ func TestReplicationPassStaleOnReplica(t *testing.T) {
 	}
 	internalSecrets := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "internal-cluster", Namespace: "ns"},
-		Data:       map[string][]byte{users.Replication: []byte("pass")},
+		Data:       map[string][]byte{users.Replication: []byte("old")},
 	}
 	key := client.ObjectKeyFromObject(internalSecrets)
 
@@ -55,6 +56,8 @@ func TestReplicationPassStaleOnReplica(t *testing.T) {
 	got := &corev1.Secret{}
 	require.NoError(t, r.client.Get(t.Context(), key, got))
 	assert.Equal(t, "true", got.Annotations[naming.AnnotationReplicationPassStale])
+	assert.Equal(t, "true", got.Annotations[naming.AnnotationReplicationChannelPassOutdated])
+	assert.Equal(t, "pass", string(got.Data[users.Replication]))
 	assert.Equal(t, "token", string(got.Data[users.PMMServerToken]))
 }
 

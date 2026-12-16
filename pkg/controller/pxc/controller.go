@@ -498,7 +498,7 @@ func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request r
 	}
 
 	if o.CompareVersionWith("1.9.0") >= 0 {
-		err = r.reconcileReplication(ctx, o, userReconcileResult.updateReplicationPassword)
+		err = r.reconcileReplication(ctx, o)
 		if err != nil {
 			log.Info("reconcile replication error", "err", err.Error())
 		}

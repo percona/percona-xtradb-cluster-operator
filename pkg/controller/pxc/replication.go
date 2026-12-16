@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/hashicorp/go-version"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
@@ -97,7 +98,7 @@ func (r *ReconcilePerconaXtraDBCluster) removeOutdatedServices(ctx context.Conte
 	return nil
 }
 
-func (r *ReconcilePerconaXtraDBCluster) reconcileReplication(ctx context.Context, cr *api.PerconaXtraDBCluster, replicaPassUpdated bool) error {
+func (r *ReconcilePerconaXtraDBCluster) reconcileReplication(ctx context.Context, cr *api.PerconaXtraDBCluster) error {
 	log := logf.FromContext(ctx)
 
 	if cr.Status.PXC.Ready < 1 || cr.Spec.Pause {
@@ -235,10 +236,14 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileReplication(ctx context.Context
 		return errors.Wrap(err, "get secrets")
 	}
 
-	if replicaPassUpdated {
+	if _, ok := sysUsersSecretObj.Annotations[naming.AnnotationReplicationChannelPassOutdated]; ok {
 		err = handleReplicaPasswordChange(primaryDB, string(sysUsersSecretObj.Data[users.Replication]))
 		if err != nil {
 			return errors.Wrap(err, "failed to change replication password")
+		}
+		err = k8s.DeannotateObject(ctx, r.client, &sysUsersSecretObj, naming.AnnotationReplicationChannelPassOutdated)
+		if err != nil {
+			return errors.Wrapf(err, "remove %s annotation from internal users secret", naming.AnnotationReplicationChannelPassOutdated)
 		}
 	}
 
@@ -282,6 +287,8 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileReplication(ctx context.Context
 }
 
 func handleReplicaPasswordChange(db queries.Database, newPass string) error {
+	const mySQLErrChannelDoesNotExist = 3074
+
 	channels, err := db.CurrentReplicationChannels()
 	if err != nil {
 		return errors.Wrap(err, "get current replication channels")
@@ -289,6 +296,9 @@ func handleReplicaPasswordChange(db queries.Database, newPass string) error {
 
 	for _, channel := range channels {
 		err := db.ChangeChannelPassword(channel, newPass)
+		if errors.Is(err, &mysql.MySQLError{Number: mySQLErrChannelDoesNotExist}) {
+			continue
+		}
 		if err != nil {
 			return errors.Wrapf(err, "change password for channel %s", channel)
 		}

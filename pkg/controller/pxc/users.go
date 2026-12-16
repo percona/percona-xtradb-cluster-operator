@@ -39,17 +39,15 @@ var privSystemUserAddedIn = version.Must(version.NewVersion("8.0.16"))
 var PassNotPropagatedError = errors.New("password not yet propagated")
 
 type userUpdateActions struct {
-	restartPXC            bool
-	restartProxySQL       bool
-	restartHAProxy        bool
-	updateReplicationPass bool
+	restartPXC      bool
+	restartProxySQL bool
+	restartHAProxy  bool
 }
 
 type ReconcileUsersResult struct {
-	pxcAnnotations            map[string]string
-	proxysqlAnnotations       map[string]string
-	haproxyAnnotations        map[string]string
-	updateReplicationPassword bool
+	pxcAnnotations      map[string]string
+	proxysqlAnnotations map[string]string
+	haproxyAnnotations  map[string]string
 }
 
 func (r *ReconcilePerconaXtraDBCluster) reconcileUsers(
@@ -113,9 +111,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileUsers(
 	}
 	newSecretDataHash := sha256Hash(newSysData)
 
-	result := &ReconcileUsersResult{
-		updateReplicationPassword: actions.updateReplicationPass,
-	}
+	result := &ReconcileUsersResult{}
 
 	if actions.restartProxySQL && cr.ProxySQLEnabled() {
 		log.Info("Proxy pods will be restarted", "last-applied-secret", newSecretDataHash)
@@ -788,11 +784,14 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Contex
 		}
 		orig := internalSecrets.DeepCopy()
 		internalSecrets.Data[user.Name] = secrets.Data[user.Name]
+		if internalSecrets.Annotations == nil {
+			internalSecrets.Annotations = make(map[string]string)
+		}
+		internalSecrets.Annotations[naming.AnnotationReplicationChannelPassOutdated] = "true"
 		if err := r.client.Patch(ctx, internalSecrets, client.MergeFrom(orig)); err != nil {
 			return errors.Wrap(err, "update internal users secrets replication user password")
 		}
 		log.Info("Internal secrets updated", "user", user.Name)
-		actions.updateReplicationPass = true
 		return nil
 	}
 
@@ -833,6 +832,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Contex
 	orig := internalSecrets.DeepCopy()
 	internalSecrets.Data[user.Name] = secrets.Data[user.Name]
 	delete(internalSecrets.Annotations, naming.AnnotationReplicationPassStale)
+	delete(internalSecrets.Annotations, naming.AnnotationReplicationChannelPassOutdated)
 	err = r.client.Patch(ctx, internalSecrets, client.MergeFrom(orig))
 	if err != nil {
 		return errors.Wrap(err, "update internal users secrets replication user password")
@@ -845,7 +845,6 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Contex
 	}
 	log.Info("Old password discarded", "user", user.Name)
 
-	actions.updateReplicationPass = true
 	return nil
 }
 

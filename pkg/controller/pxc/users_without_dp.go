@@ -346,7 +346,6 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUserWithoutDP(ctx conte
 	}
 	log.Info("Internal secrets updated", "user", user.Name)
 
-	actions.updateReplicationPass = true
 	return nil
 }
 

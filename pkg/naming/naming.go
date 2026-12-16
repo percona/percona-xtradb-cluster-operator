@@ -16,7 +16,8 @@ const (
 )
 
 const (
-	AnnotationReplicationPassStale = internalAnnotationPrefix + "replication-pass-stale"
+	AnnotationReplicationPassStale           = internalAnnotationPrefix + "replication-pass-stale"
+	AnnotationReplicationChannelPassOutdated = internalAnnotationPrefix + "replication-channel-pass-outdated"
 	// AnnotationBaseBackupName records the object-storage leaf name of the full
 	// backup an incremental backup is chained to.
 	AnnotationBaseBackupName = annotationPrefix + "base-backup-name"

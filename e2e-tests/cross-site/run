@@ -38,6 +38,24 @@ get_errant_gtids() {
 	run_mysql "SELECT GTID_SUBTRACT('${replica_gtids}', '${source_gtids}');" "-h $replica_primary_endpoint -uroot -proot_password"
 }
 
+# wait_internal_replication_password waits until the replication password is saved to the internal secret
+# and, on a replica cluster, applied to the replication channels
+wait_internal_replication_password() {
+	local ns=$1
+	local cluster=$2
+	local password=$3
+	local retry=0
+	local current outdated
+
+	until [[ $current == "$password" && -z $outdated ]]; do
+		[ $retry -ge 60 ] && echo "Replication password is not applied on ${cluster} after 5 min" && exit 1
+		[ $retry -gt 0 ] && sleep 5
+		current=$(kubectl_bin get secret "internal-${cluster}" -n "$ns" -o jsonpath='{.data.replication}' | base64 --decode)
+		outdated=$(kubectl_bin get secret "internal-${cluster}" -n "$ns" -o jsonpath='{.metadata.annotations.internal\.percona\.com/replication-channel-pass-outdated}')
+		retry=$((retry + 1))
+	done
+}
+
 main() {
 	local source_cluster="cross-site-source"
 	local replica_cluster="cross-site-replica"
@@ -147,6 +165,13 @@ main() {
 		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
 		exit 1
 	fi
+
+	desc "change replication password on source and replica clusters while replication is running"
+	kubectl_bin patch secret my-cluster-secrets -n "$namespace" -p '{"data":{"replication": "'$(echo -n new_replication_password | base64)'"}}'
+	wait_internal_replication_password "$namespace" "$source_cluster" "new_replication_password"
+	kubectl_bin patch secret my-cluster-secrets -n "$replica_namespace" -p '{"data":{"replication": "'$(echo -n new_replication_password | base64)'"}}'
+	wait_internal_replication_password "$replica_namespace" "$replica_cluster" "new_replication_password"
+	wait_replication_channel "$replica_primary_endpoint" "source_to_replica"
 
 	desc "change monitor password only on replica cluster"
 	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n replica_only_password | base64)'"}}'

@@ -8971,6 +8971,32 @@ spec:
                     additionalProperties:
                       type: string
                     type: object
+                  auditLog:
+                    properties:
+                      enabled:
+                        type: boolean
+                      filter:
+                        maxLength: 16384
+                        type: string
+                      userFilters:
+                        items:
+                          properties:
+                            filter:
+                              maxLength: 16384
+                              minLength: 1
+                              type: string
+                            user:
+                              pattern: ^[^@*|%]{1,32}@[^@*|]{1,255}$
+                              type: string
+                          required:
+                          - filter
+                          - user
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - user
+                        x-kubernetes-list-type: map
+                    type: object
                   autoConfig:
                     properties:
                       enabled:
@@ -11979,6 +12005,19 @@ spec:
             type: object
           status:
             properties:
+              auditLog:
+                properties:
+                  message:
+                    type: string
+                  ready:
+                    format: int32
+                    type: integer
+                  size:
+                    format: int32
+                    type: integer
+                  state:
+                    type: string
+                type: object
               backup:
                 properties:
                   image:

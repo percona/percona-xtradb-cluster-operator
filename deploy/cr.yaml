@@ -81,6 +81,34 @@ spec:
 #        subPath: mysql
 #        readOnly: false
 #    mysqlAllocator: jemalloc
+#    auditLog:
+#      enabled: false
+#      filter: |
+#        {
+#          "filter": {
+#            "class": [
+#              { "name": "connection" },
+#              {
+#                "name": "general",
+#                "event": {
+#                  "name": "status",
+#                  "log": {
+#                    "or": [
+#                      { "field": { "name": "general_sql_command.str", "value": "create_table" } },
+#                      { "field": { "name": "general_sql_command.str", "value": "alter_table" } },
+#                      { "field": { "name": "general_sql_command.str", "value": "drop_table" } },
+#                      { "field": { "name": "general_sql_command.str", "value": "create_user" } }
+#                    ]
+#                  }
+#                }
+#              }
+#            ]
+#          }
+#        }
+#      userFilters:
+#        - user: app@%
+#          filter: |
+#            {"filter": {"log": true}}
 #    expose:
 #      enabled: true
 #      type: LoadBalancer

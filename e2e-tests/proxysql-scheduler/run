@@ -259,22 +259,30 @@ function stop_syncusers_loops() {
 # membership or there is no writer, so on a healthy cluster it is a no-op. This
 # forces it to run --update-cluster --remove-all-servers. The change is loaded to
 # runtime, so SAVE MYSQL SERVERS FROM RUNTIME done by the users sync does not
-# restore the removed rows.
+# restore the removed rows afterwards. The users sync loops are already running,
+# and a SAVE between the DELETE and the LOAD restores the node, so the removal is
+# retried until runtime_mysql_servers no longer has all PXC nodes.
 function force_pxc_nodes_rebuild() {
 	local proxy_pod=$1
 	local pxc_pod=$2
 	local pxc_size=$3
+	local uri="-h127.0.0.1 -P6032 -uproxyadmin -padmin_password"
 	local hosts
+	local retry=0
 
-	run_mysql_local "DELETE FROM mysql_servers WHERE hostname LIKE '${pxc_pod}.%'; LOAD MYSQL SERVERS TO RUNTIME;" \
-		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${proxy_pod}"
+	until [[ ${retry} -ge 10 ]]; do
+		run_mysql_local "DELETE FROM mysql_servers WHERE hostname LIKE '${pxc_pod}.%'; LOAD MYSQL SERVERS TO RUNTIME;" \
+			"${uri}" "${proxy_pod}"
+		hosts=$(run_mysql_local "SELECT COUNT(DISTINCT(hostname)) FROM runtime_mysql_servers;" "${uri}" "${proxy_pod}")
+		if [[ ${hosts} != "${pxc_size}" ]]; then
+			return 0
+		fi
+		sleep 1
+		let retry+=1
+	done
 
-	hosts=$(run_mysql_local "SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers;" \
-		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${proxy_pod}")
-	if [[ ${hosts} == "${pxc_size}" ]]; then
-		log "failed to remove ${pxc_pod} from mysql_servers in ${proxy_pod}"
-		exit 1
-	fi
+	log "failed to remove ${pxc_pod} from mysql_servers in ${proxy_pod} after ${retry} attempts"
+	exit 1
 }
 
 # check_concurrent_add_pxc_nodes runs proxysql_add_pxc_nodes.sh (what pxc-monit

@@ -253,6 +253,30 @@ function stop_syncusers_loops() {
 	done
 }
 
+# force_pxc_nodes_rebuild removes the given PXC pod from mysql_servers (config and
+# runtime) in a ProxySQL pod. With the scheduler enabled, proxysql_add_pxc_nodes.sh
+# rebuilds the server list only if the hostname count does not match the PXC
+# membership or there is no writer, so on a healthy cluster it is a no-op. This
+# forces it to run --update-cluster --remove-all-servers. The change is loaded to
+# runtime, so SAVE MYSQL SERVERS FROM RUNTIME done by the users sync does not
+# restore the removed rows.
+function force_pxc_nodes_rebuild() {
+	local proxy_pod=$1
+	local pxc_pod=$2
+	local pxc_size=$3
+	local hosts
+
+	run_mysql_local "DELETE FROM mysql_servers WHERE hostname LIKE '${pxc_pod}.%'; LOAD MYSQL SERVERS TO RUNTIME;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${proxy_pod}"
+
+	hosts=$(run_mysql_local "SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${proxy_pod}")
+	if [[ ${hosts} == "${pxc_size}" ]]; then
+		log "failed to remove ${pxc_pod} from mysql_servers in ${proxy_pod}"
+		exit 1
+	fi
+}
+
 # check_concurrent_add_pxc_nodes runs proxysql_add_pxc_nodes.sh (what pxc-monit
 # runs on every PXC membership change) concurrently on all ProxySQL pods for the
 # given number of rounds and fails if any run fails. The operator periodically
@@ -262,10 +286,13 @@ function stop_syncusers_loops() {
 # --remove-all-servers, the INSERT fails with
 # "UNIQUE constraint failed: mysql_servers.hostgroup_id, ...", which crashes
 # pxc-monit (K8SPXC-1833). To hit this race reliably, the users sync runs in a
-# loop on every ProxySQL pod during the check.
+# loop on every ProxySQL pod during the check. Before each round one PXC node is
+# removed from mysql_servers (see force_pxc_nodes_rebuild), so the rebuild path
+# runs in scheduler-enabled mode too, and each run log is checked to confirm
+# --remove-all-servers was executed.
 function check_concurrent_add_pxc_nodes() {
 	local rounds=$1
-	local proxy_size pxc_size pxc_hosts
+	local proxy_size pxc_size pxc_hosts last_pxc_pod
 	local proxy_pods=()
 	local sync_pids=()
 
@@ -274,6 +301,7 @@ function check_concurrent_add_pxc_nodes() {
 	pxc_hosts=$(for i in $(seq 0 $((pxc_size - 1))); do
 		kubectl_bin exec "${cluster}-pxc-${i}" -c pxc -- hostname -f
 	done)
+	last_pxc_pod="${cluster}-pxc-$((pxc_size - 1))"
 
 	for i in $(seq 0 $((proxy_size - 1))); do
 		local pod="${cluster}-proxysql-${i}"
@@ -285,6 +313,10 @@ function check_concurrent_add_pxc_nodes() {
 
 	for round in $(seq 1 "${rounds}"); do
 		log "concurrent proxysql_add_pxc_nodes.sh run: round ${round}/${rounds}"
+		for pod in "${proxy_pods[@]}"; do
+			force_pxc_nodes_rebuild "${pod}" "${last_pxc_pod}" "${pxc_size}"
+		done
+
 		local pids=()
 		for i in $(seq 0 $((proxy_size - 1))); do
 			# plain kubectl on purpose: kubectl_bin may retry and hide a failure

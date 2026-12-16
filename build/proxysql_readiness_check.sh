@@ -19,23 +19,15 @@ STATE_FILE=${READINESS_STATE_FILE:-/tmp/proxysql-readiness.last}
 STATE_MAX_AGE=${READINESS_STATE_MAX_AGE:-300}
 MYSQL_ACCESS_DENIED_ERROR='ERROR 1045'
 
-ERR_FILE=$(mktemp)
-trap 'rm -f "$ERR_FILE"' EXIT
-
 # run_admin_query runs a query against the admin interface.
-# Stdout is stored in QUERY_OUT, stderr in QUERY_ERR.
-# Returns the mysql client exit code.
+# Combined stdout/stderr is stored in QUERY_OUT (no temp files, so the probe
+# works on a read-only filesystem). Returns the mysql client exit code.
 run_admin_query() {
 	local pass=$1
 	local query=$2
-	local rc
 
 	QUERY_OUT=$(MYSQL_PWD="$pass" /usr/bin/timeout "$TIMEOUT" /usr/bin/mysql -nNE -u"$ADMIN_USER" \
-		-h127.0.0.1 -P"$PROXYSQL_ADMIN_PORT" -e "$query" 2>"$ERR_FILE")
-	rc=$?
-	QUERY_ERR=$(cat "$ERR_FILE")
-
-	return $rc
+		-h127.0.0.1 -P"$PROXYSQL_ADMIN_PORT" -e "$query" 2>&1)
 }
 
 # save_state_and_exit stores the probe result (0 - ready, 1 - not ready)
@@ -58,7 +50,7 @@ exit_with_last_state() {
 
 	if read -r ts result <"$STATE_FILE" 2>/dev/null && [[ $ts =~ ^[0-9]+$ && $result =~ ^[01]$ ]]; then
 		now=$(date +%s)
-		if ((now - ts <= STATE_MAX_AGE)); then
+		if ((now >= ts && now - ts <= STATE_MAX_AGE)); then
 			echo "ProxySQL admin interface rejected credentials (${MYSQL_ACCESS_DENIED_ERROR}), using last result from $((now - ts))s ago: ${result}" >&2
 			exit "$result"
 		fi
@@ -84,16 +76,16 @@ QUERY="SELECT COUNT(*) FROM runtime_mysql_servers WHERE hostgroup_id IN (10, 11)
 
 for pass in "${passwords[@]}"; do
 	if run_admin_query "$pass" "$QUERY"; then
-		STATUS=$(sed -n -e '2p' <<<"$QUERY_OUT" | tr -d '[:space:]')
+		STATUS=$(tail -n 1 <<<"$QUERY_OUT" | tr -d '[:space:]')
 		if [[ ${STATUS} =~ ^[0-9]+$ ]] && ((STATUS >= 1)); then
 			save_state_and_exit 0
 		fi
 		save_state_and_exit 1
 	fi
 
-	if [[ $QUERY_ERR != *"$MYSQL_ACCESS_DENIED_ERROR"* ]]; then
+	if [[ $QUERY_OUT != *"$MYSQL_ACCESS_DENIED_ERROR"* ]]; then
 		# connection refused, timeout or any other non-auth error
-		echo "$QUERY_ERR" >&2
+		echo "$QUERY_OUT" >&2
 		save_state_and_exit 1
 	fi
 done

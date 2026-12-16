@@ -13,23 +13,15 @@ ADMIN_USER="${PROXY_ADMIN_USER:-admin}"
 TIMEOUT=${LIVENESS_CHECK_TIMEOUT:-10}
 MYSQL_ACCESS_DENIED_ERROR='ERROR 1045'
 
-ERR_FILE=$(mktemp)
-trap 'rm -f "$ERR_FILE"' EXIT
-
 # run_admin_query runs a query against the admin interface.
-# Stdout is stored in QUERY_OUT, stderr in QUERY_ERR.
-# Returns the mysql client exit code.
+# Combined stdout/stderr is stored in QUERY_OUT (no temp files, so the probe
+# works on a read-only filesystem). Returns the mysql client exit code.
 run_admin_query() {
 	local pass=$1
 	local query=$2
-	local rc
 
 	QUERY_OUT=$(MYSQL_PWD="$pass" /usr/bin/timeout "$TIMEOUT" /usr/bin/mysql -nNE -u"$ADMIN_USER" \
-		-h127.0.0.1 -P"$PROXYSQL_ADMIN_PORT" -e "$query" 2>"$ERR_FILE")
-	rc=$?
-	QUERY_ERR=$(cat "$ERR_FILE")
-
-	return $rc
+		-h127.0.0.1 -P"$PROXYSQL_ADMIN_PORT" -e "$query" 2>&1)
 }
 
 # The mounted secret file is the source of truth. PROXY_ADMIN_PASSWORD is
@@ -42,16 +34,16 @@ fi
 
 for pass in "${passwords[@]}"; do
 	if run_admin_query "$pass" 'select 1;'; then
-		STATUS=$(sed -n -e '2p' <<<"$QUERY_OUT" | tr -d '[:space:]')
+		STATUS=$(tail -n 1 <<<"$QUERY_OUT" | tr -d '[:space:]')
 		if [[ ${STATUS} == "1" ]]; then
 			exit 0
 		fi
 		exit 1
 	fi
 
-	if [[ $QUERY_ERR != *"$MYSQL_ACCESS_DENIED_ERROR"* ]]; then
+	if [[ $QUERY_OUT != *"$MYSQL_ACCESS_DENIED_ERROR"* ]]; then
 		# connection refused, timeout or any other non-auth error
-		echo "$QUERY_ERR" >&2
+		echo "$QUERY_OUT" >&2
 		exit 1
 	fi
 done

@@ -462,28 +462,11 @@ func (r *ReconcilePerconaXtraDBCluster) handleMonitorUser(ctx context.Context, c
 		}
 	}
 
-	if cr.Status.Status != api.AppStateReady && !r.invalidPasswordApplied(cr.Status) {
-		return nil
+	if cr.IsReadOnly() {
+		return r.syncReplicaMonitorUser(ctx, cr, internalSecrets, user, actions)
 	}
 
-	if cr.IsReadOnly() {
-		updated, err := r.syncReplicaUserPass(ctx, cr, internalSecrets, user)
-		if err != nil || !updated {
-			return err
-		}
-		if cr.Spec.ProxySQLEnabled() {
-			if err := r.updateProxyUser(ctx, cr, internalSecrets, user); err != nil {
-				return errors.Wrap(err, "update monitor users pass")
-			}
-			log.Info("Proxy user updated", "user", user.Name)
-		}
-		actions.restartProxySQL = true
-		if cr.Spec.PMM != nil && cr.Spec.PMM.IsEnabled(internalSecrets) {
-			actions.restartPXC = true
-		}
-		if cr.Spec.PXC.Sidecars != nil && cr.Spec.PXC.HasSidecarInternalSecret(internalSecrets) {
-			actions.restartPXC = true
-		}
+	if cr.Status.Status != api.AppStateReady && !r.invalidPasswordApplied(cr.Status) {
 		return nil
 	}
 
@@ -570,6 +553,49 @@ func (r *ReconcilePerconaXtraDBCluster) handleMonitorUser(ctx context.Context, c
 		return errors.Wrap(err, "discard monitor old password")
 	}
 	log.Info("Old password discarded", "user", user.Name)
+
+	return nil
+}
+
+// syncReplicaMonitorUser applies the monitor password replicated from the source cluster to the replica cluster
+func (r *ReconcilePerconaXtraDBCluster) syncReplicaMonitorUser(ctx context.Context, cr *api.PerconaXtraDBCluster, internalSecrets *corev1.Secret, user *users.SysUser, actions *userUpdateActions) error {
+	log := logf.FromContext(ctx)
+
+	updated, err := r.syncReplicaUserPass(ctx, cr, internalSecrets, user)
+	if err != nil {
+		return err
+	}
+	if updated {
+		actions.restartProxySQL = true
+		if cr.Spec.PMM != nil && cr.Spec.PMM.IsEnabled(internalSecrets) {
+			actions.restartPXC = true
+		}
+		if cr.Spec.PXC.Sidecars != nil && cr.Spec.PXC.HasSidecarInternalSecret(internalSecrets) {
+			actions.restartPXC = true
+		}
+	}
+
+	_, proxyPassOutdated := internalSecrets.Annotations[naming.AnnotationProxySQLMonitorPassOutdated]
+	if !proxyPassOutdated || !cr.ProxySQLEnabled() || cr.Spec.Pause {
+		return nil
+	}
+
+	appliedUser := &users.SysUser{
+		Name:  user.Name,
+		Pass:  string(internalSecrets.Data[user.Name]),
+		Hosts: user.Hosts,
+	}
+	if err := r.updateProxyUser(ctx, cr, internalSecrets, appliedUser); err != nil {
+		log.Error(err, "failed to update proxy user, will retry", "user", user.Name)
+		return nil
+	}
+	log.Info("Proxy user updated", "user", user.Name)
+
+	orig := internalSecrets.DeepCopy()
+	delete(internalSecrets.Annotations, naming.AnnotationProxySQLMonitorPassOutdated)
+	if err := r.client.Patch(ctx, internalSecrets, client.MergeFrom(orig)); err != nil {
+		return errors.Wrapf(err, "remove %s annotation from internal users secret", naming.AnnotationProxySQLMonitorPassOutdated)
+	}
 
 	return nil
 }
@@ -1175,7 +1201,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateProxyUser(ctx context.Context, cr 
 	}
 
 	update := func(i int) error {
-		um, err := users.NewManager(cr.Name+"-proxysql-"+strconv.Itoa(i)+"."+cr.Name+"-proxysql-unready."+cr.Namespace+":6032", users.ProxyAdmin, string(internalSecrets.Data[users.ProxyAdmin]), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
+		um, err := r.newUserManager(cr.Name+"-proxysql-"+strconv.Itoa(i)+"."+cr.Name+"-proxysql-unready."+cr.Namespace+":6032", users.ProxyAdmin, string(internalSecrets.Data[users.ProxyAdmin]), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 		if err != nil {
 			return errors.Wrap(err, "new users manager")
 		}
@@ -1387,6 +1413,14 @@ func (r *ReconcilePerconaXtraDBCluster) updateMySQLInitFile(ctx context.Context,
 	return err
 }
 
+// newUserManager creates a users.Manager connected to addr
+func (r *ReconcilePerconaXtraDBCluster) newUserManager(addr, user, pass string, timeout int32) (users.Manager, error) {
+	if r.newUserManagerFunc != nil {
+		return r.newUserManagerFunc(addr, user, pass, timeout)
+	}
+	return users.NewManager(addr, user, pass, timeout)
+}
+
 // syncReplicaUserPass updates the user password in the internal secret once the new password is replicated from the source cluster
 func (r *ReconcilePerconaXtraDBCluster) syncReplicaUserPass(ctx context.Context, cr *api.PerconaXtraDBCluster, internalSecrets *corev1.Secret, user *users.SysUser) (bool, error) {
 	log := logf.FromContext(ctx)
@@ -1396,7 +1430,7 @@ func (r *ReconcilePerconaXtraDBCluster) syncReplicaUserPass(ctx context.Context,
 	}
 
 	addr := cr.Name + "-pxc-unready." + cr.Namespace + ":33062"
-	um, err := users.NewManager(addr, user.Name, user.Pass, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
+	um, err := r.newUserManager(addr, user.Name, user.Pass, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 	if err != nil {
 		return false, errors.Wrap(err, "new users manager")
 	}
@@ -1412,6 +1446,11 @@ func (r *ReconcilePerconaXtraDBCluster) syncReplicaUserPass(ctx context.Context,
 		log.Info("Waiting for password change to be replicated from source cluster. "+
 			"Password of a system user on a replica cluster must be changed on the source cluster",
 			"user", user.Name)
+		return false, nil
+	}
+	if err != nil && cr.Status.Status != api.AppStateReady {
+		log.Info("Unable to check if password change is replicated from source cluster, will retry",
+			"user", user.Name, "error", err.Error())
 		return false, nil
 	}
 	if err != nil {
@@ -1430,6 +1469,12 @@ func (r *ReconcilePerconaXtraDBCluster) syncReplicaUserPass(ctx context.Context,
 
 	orig := internalSecrets.DeepCopy()
 	internalSecrets.Data[user.Name] = []byte(user.Pass)
+	if user.Name == users.Monitor && cr.ProxySQLEnabled() {
+		if internalSecrets.Annotations == nil {
+			internalSecrets.Annotations = make(map[string]string)
+		}
+		internalSecrets.Annotations[naming.AnnotationProxySQLMonitorPassOutdated] = "true"
+	}
 	if err := r.client.Patch(ctx, internalSecrets, client.MergeFrom(orig)); err != nil {
 		return false, errors.Wrapf(err, "update internal users secrets %s user password", user.Name)
 	}

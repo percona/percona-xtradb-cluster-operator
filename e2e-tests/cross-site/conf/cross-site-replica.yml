@@ -21,6 +21,8 @@ spec:
   pxc:
     size: 3
     image: -pxc
+    livenessProbe:
+      failureThreshold: 60
     expose:
       enabled: true
       type: ClusterIp

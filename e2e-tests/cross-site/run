@@ -56,6 +56,21 @@ wait_internal_replication_password() {
 	done
 }
 
+# wait_monitor_password_discarded waits until the cluster stops accepting the monitor password
+wait_monitor_password_discarded() {
+	local host=$1
+	local password=$2
+	local retry=0
+	local out
+
+	until [[ $out == *"ERROR 1045"* ]]; do
+		[ $retry -ge 60 ] && echo "Old monitor password still works on ${host} after 5 min. Last output: '${out}'" && exit 1
+		[ $retry -gt 0 ] && sleep 5
+		out=$(run_mysql "SELECT 1" "-h $host -umonitor -p${password}") || :
+		retry=$((retry + 1))
+	done
+}
+
 main() {
 	local source_cluster="cross-site-source"
 	local replica_cluster="cross-site-replica"
@@ -186,6 +201,29 @@ main() {
 		exit 1
 	fi
 	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n new_monitor_password | base64)'"}}'
+
+	desc "change monitor password on replica cluster after the source cluster discards the old one"
+	wait_cluster_consistency "$replica_cluster" 3 2
+	kubectl_bin patch secret my-cluster-secrets -n "$namespace" -p '{"data":{"monitor": "'$(echo -n late_monitor_password | base64)'"}}'
+	wait_monitor_password_discarded "$replica_primary_endpoint" "new_monitor_password"
+	retry=0
+	until [[ "$(kubectl_bin get pxc "$replica_cluster" -o jsonpath='{.status.state}')" != "ready" ]]; do
+		[ $retry -ge 60 ] && echo "Replica cluster is still ready with outdated monitor password after 5 min" && exit 1
+		sleep 5
+		retry=$((retry + 1))
+	done
+	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n late_monitor_password | base64)'"}}'
+	wait_cluster_consistency "$replica_cluster" 3 2
+	if [[ "$(getSecretData "internal-${replica_cluster}" monitor)" != "late_monitor_password" ]]; then
+		echo "Replica cluster didn't apply the monitor password replicated from the source cluster"
+		exit 1
+	fi
+	wait_replication_channel "$replica_primary_endpoint" "source_to_replica"
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
 
 	run_backup "$replica_cluster" "backup-local-s3-replica"
 

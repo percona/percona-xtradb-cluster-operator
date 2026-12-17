@@ -4,11 +4,9 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/pkg/errors"
 
-	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
 
@@ -17,7 +15,11 @@ func (s *appServer) GetLogs(req *api.GetLogsRequest, stream api.XtrabackupServic
 
 	log.Info("Getting logs", "backup_name", req.BackupName)
 
-	logFile, err := os.Open(filepath.Join(naming.BackupLogDir, req.BackupName+".log"))
+	logPath, err := backupLogPath(req.BackupName)
+	if err != nil {
+		return err
+	}
+	logFile, err := os.Open(logPath)
 	if err != nil {
 		return errors.Wrap(err, "failed to open log file")
 	}

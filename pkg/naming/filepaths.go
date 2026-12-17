@@ -18,3 +18,7 @@ const (
 	BackupLogDir              = "/var/log/xtrabackup"
 	MySQLUsersSecretMountPath = "/etc/mysql/mysql-users-secret"
 )
+
+// EnvXtrabackupUserPassword is the xtrabackup user's password in the sidecar
+// and the backup job.
+const EnvXtrabackupUserPassword = "XTRABACKUP_USER_PASS"

@@ -9,6 +9,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 	"github.com/pkg/errors"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -52,6 +53,21 @@ func New() (api.XtrabackupServiceServer, error) {
 		tableSpaceEncryptionEnabled: tableSpaceEncryptionEnabled,
 		mysqlVersion:                goversion.Must(goversion.NewVersion(mysqlVer)),
 	}, nil
+}
+
+// NewGRPCServer returns a gRPC server with the app server registered on it.
+func NewGRPCServer() (*grpc.Server, error) {
+	app, err := New()
+	if err != nil {
+		return nil, errors.Wrap(err, "create app server")
+	}
+	return newGRPCServer(app, zap.New().WithName("xtrabackup-server"), getUserPassword), nil
+}
+
+func newGRPCServer(app api.XtrabackupServiceServer, log logr.Logger, getPassword passwordFunc) *grpc.Server {
+	server := grpc.NewServer(serverOptions(log, getPassword)...)
+	api.RegisterXtrabackupServiceServer(server, app)
+	return server
 }
 
 func vaultKeyringFileExists() bool {

@@ -156,3 +156,121 @@ func TestGetBinLogFirstTimestampCreatesMissingUDFs(t *testing.T) {
 		})
 	}
 }
+
+func TestGetBinLogFirstTimestampInstallsUDFsAsInstaller(t *testing.T) {
+	const (
+		query     = "SELECT get_first_record_timestamp_by_binlog(?) DIV 1000000"
+		missing   = "Error 1305 (42000): FUNCTION mysql.get_first_record_timestamp_by_binlog does not exist"
+		installQ  = "SET SESSION wsrep_on = OFF; INSTALL COMPONENT 'file://component_binlog_utils_udf'; SET SESSION wsrep_on = ON;"
+		createErr = "Error 1044 (42000): Access denied for user 'operator'@'%' to database 'mysql'"
+		connErr   = "dial tcp: connection refused"
+	)
+
+	tests := map[string]struct {
+		version    string
+		setupConn  func(mock sqlmock.Sqlmock)
+		setupInst  func(mock sqlmock.Sqlmock)
+		connectErr error
+		want       string
+		wantErrMsg []string
+	}{
+		"8.4 component is installed by the installer and the query retried on the original connection": {
+			setupConn: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"ts"}).AddRow("1797353218"))
+			},
+			setupInst: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.4.11-12.1"))
+				mock.ExpectQuery("SELECT component_urn FROM mysql.component").WillReturnError(sql.ErrNoRows)
+				mock.ExpectExec(installQ).WillReturnResult(sqlmock.NewResult(0, 0))
+			},
+			want: "1797353218",
+		},
+		"8.0 functions are created by the installer and the query retried on the original connection": {
+			setupConn: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"ts"}).AddRow("1797353218"))
+			},
+			setupInst: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.0.46-38.1"))
+				for range collectorFunctions() {
+					mock.ExpectQuery("SELECT 1 FROM mysql.func").WillReturnError(sql.ErrNoRows)
+					mock.ExpectExec("CREATE FUNCTION IF NOT EXISTS").WillReturnResult(sqlmock.NewResult(0, 0))
+				}
+			},
+			want: "1797353218",
+		},
+		"installer error is returned": {
+			setupConn: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+			},
+			setupInst: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.0.46-38.1"))
+				mock.ExpectQuery("SELECT 1 FROM mysql.func").WillReturnError(sql.ErrNoRows)
+				mock.ExpectExec("CREATE FUNCTION IF NOT EXISTS").WillReturnError(stderrors.New(createErr))
+			},
+			wantErrMsg: []string{missing, createErr},
+		},
+		"installer connection error is returned": {
+			setupConn: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+			},
+			setupInst:  func(sqlmock.Sqlmock) {},
+			connectErr: stderrors.New(connErr),
+			wantErrMsg: []string{missing, connErr, "connect to cluster1-pxc-0 as operator"},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			connDB, connMock := newContainsMock(t)
+			instDB, instMock := newContainsMock(t)
+			tc.setupConn(connMock)
+			tc.setupInst(instMock)
+
+			var gotHost, gotUser, gotPass string
+			p := &PXC{
+				db:      connDB,
+				host:    "cluster1-pxc-0",
+				udfUser: "operator",
+				udfPass: "operator-pass",
+				connect: func(host, user, pass string) (*PXC, error) {
+					gotHost, gotUser, gotPass = host, user, pass
+					if tc.connectErr != nil {
+						return nil, tc.connectErr
+					}
+					return &PXC{db: instDB, host: host}, nil
+				},
+			}
+			got, err := p.GetBinLogFirstTimestamp(t.Context(), "binlog.000001")
+
+			require.NoError(t, connMock.ExpectationsWereMet())
+			require.NoError(t, instMock.ExpectationsWereMet())
+			assert.Equal(t, "cluster1-pxc-0", gotHost)
+			assert.Equal(t, "operator", gotUser)
+			assert.Equal(t, "operator-pass", gotPass)
+			if tc.wantErrMsg != nil {
+				for _, msg := range tc.wantErrMsg {
+					require.ErrorContains(t, err, msg)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func newContainsMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(
+		func(expected, actual string) error {
+			if strings.Contains(actual, expected) {
+				return nil
+			}
+			return fmt.Errorf("query %q does not contain %q", actual, expected)
+		})))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db, mock
+}

@@ -23,6 +23,7 @@ type PXC struct {
 	host    string  // host for connection
 	udfUser string  // user that creates missing binlog UDFs, empty means the connection user
 	udfPass string
+	connect func(host, user, pass string) (*PXC, error)
 }
 
 type Option func(*PXC)
@@ -63,6 +64,7 @@ func NewPXC(addr string, user, pass string, opts ...Option) (*PXC, error) {
 
 	pxc.db = mysqlDB
 	pxc.host = addr
+	pxc.connect = func(host, user, pass string) (*PXC, error) { return NewPXC(host, user, pass) }
 
 	return &pxc, nil
 }
@@ -158,7 +160,7 @@ func (p *PXC) retryWithBinlogUDFs(ctx context.Context, scan func() error) error 
 func (p *PXC) ensureBinlogUDFs(ctx context.Context) error {
 	installer := p
 	if p.udfUser != "" {
-		db, err := NewPXC(p.host, p.udfUser, p.udfPass)
+		db, err := p.connect(p.host, p.udfUser, p.udfPass)
 		if err != nil {
 			return errors.Wrapf(err, "connect to %s as %s", p.host, p.udfUser)
 		}

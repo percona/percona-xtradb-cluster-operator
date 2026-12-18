@@ -340,6 +340,12 @@ compare_mysql_servers "${cluster}-proxysql-1" "mysql-servers-1"
 log "status message is gone when the writer is back: OK"
 
 desc 'check disabling scheduler'
+# Pause the scheduler first: a paused scheduler must be removed too.
+# Save it to disk so the paused state survives the ProxySQL restart.
+for pod in "${cluster}-proxysql-0" "${cluster}-proxysql-1"; do
+	run_mysql_local "UPDATE scheduler SET active=0; LOAD SCHEDULER TO RUNTIME; SAVE SCHEDULER TO DISK;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${pod}"
+done
 kubectl_bin patch pxc ${cluster} --type=merge -p '{"spec": {"proxysql": {"scheduler": {"enabled": false}}}}'
 sleep_with_log 90
 wait_cluster_consistency "${cluster}" 3 2

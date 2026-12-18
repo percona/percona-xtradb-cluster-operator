@@ -94,6 +94,16 @@ function sync_query_rules() {
 		SAVE MYSQL QUERY RULES TO DISK;"
 }
 
+# scheduler_configured succeeds if ProxySQL has a percona-scheduler-admin
+# scheduler entry, whether it is active or paused (active=0).
+function scheduler_configured() {
+	local rc=0
+	percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --is-enabled >/dev/null 2>&1 || rc=$?
+	# --is-enabled exits with 0 if the entry is active, 1 if there is no entry,
+	# and 2 if the entry exists but is paused.
+	[[ ${rc} -eq 0 || ${rc} -eq 2 ]]
+}
+
 function main() {
 	log "Running $0"
 
@@ -161,6 +171,13 @@ function main() {
 
 			log "Cleaning proxysql_servers..."
 			proxysql_admin_exec "127.0.0.1" "DELETE FROM proxysql_servers; LOAD PROXYSQL SERVERS TO RUNTIME;"
+
+			# A paused scheduler entry left over from an earlier scheduler mode
+			# would stop --enable below from running, so remove it first.
+			if scheduler_configured; then
+				log "Cleaning leftover setup from percona-scheduler-admin..."
+				percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --disable
+			fi
 		fi
 
 		if [ "$(proxysql_admin_exec "127.0.0.1" 'SELECT count(*) FROM runtime_scheduler')" -eq 0 ]; then
@@ -203,7 +220,7 @@ function main() {
 			--config-file="${PERCONA_SCHEDULER_CFG}" \
 			--update-mysql-version
 	else
-		if percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --is-enabled >/dev/null 2>&1; then
+		if scheduler_configured; then
 			log "Cleaning setup from percona-scheduler-admin..."
 			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --disable
 		fi

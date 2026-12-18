@@ -108,14 +108,35 @@ done
 
 desc 'check that proxysql readinessProbe/livenessProbe scripts actually detect a broken admin interface'
 proxysql_pod=$(kubectl_bin get pod -l app.kubernetes.io/component=proxysql --no-headers -o custom-columns=":metadata.name" | head -1)
-if kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'PROXY_ADMIN_USER=nonexistent-admin /opt/percona/proxysql_readiness_check.sh'; then
+# a custom state file is used so the real readiness probe state is not affected
+if kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'PROXYSQL_ADMIN_PORT=1 READINESS_STATE_FILE=/tmp/e2e-readiness.last /opt/percona/proxysql_readiness_check.sh'; then
 	echo "proxysql_readiness_check.sh should exit non-zero when the admin interface is unreachable"
 	exit 1
 fi
-if kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'PROXY_ADMIN_USER=nonexistent-admin /opt/percona/proxysql_liveness_check.sh'; then
+if kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'PROXYSQL_ADMIN_PORT=1 /opt/percona/proxysql_liveness_check.sh'; then
 	echo "proxysql_liveness_check.sh should exit non-zero when the admin interface is unreachable"
 	exit 1
 fi
+
+desc 'check that proxysql probes tolerate access denied errors (proxyadmin password rotation)'
+if ! kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'PROXY_ADMIN_USER=nonexistent-admin /opt/percona/proxysql_liveness_check.sh'; then
+	echo "proxysql_liveness_check.sh should treat access denied as alive"
+	exit 1
+fi
+# the real readiness probe has just stored a fresh "ready" result
+if ! kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'PROXY_ADMIN_USER=nonexistent-admin /opt/percona/proxysql_readiness_check.sh'; then
+	echo "proxysql_readiness_check.sh should reuse the recent result on access denied"
+	exit 1
+fi
+if kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'PROXY_ADMIN_USER=nonexistent-admin READINESS_STATE_FILE=/tmp/e2e-missing-readiness.last /opt/percona/proxysql_readiness_check.sh'; then
+	echo "proxysql_readiness_check.sh should fail on access denied when there is no recent result"
+	exit 1
+fi
+if kubectl_bin exec "${proxysql_pod}" -c proxysql -- bash -c 'echo "1 0" >/tmp/e2e-stale-readiness.last; PROXY_ADMIN_USER=nonexistent-admin READINESS_STATE_FILE=/tmp/e2e-stale-readiness.last /opt/percona/proxysql_readiness_check.sh'; then
+	echo "proxysql_readiness_check.sh should fail on access denied when the last result is stale"
+	exit 1
+fi
+kubectl_bin exec "${proxysql_pod}" -c proxysql -- rm -f /tmp/e2e-readiness.last /tmp/e2e-stale-readiness.last
 # the scripts must still succeed against the real admin user once the simulated failure is gone
 kubectl_bin exec "${proxysql_pod}" -c proxysql -- /opt/percona/proxysql_readiness_check.sh
 kubectl_bin exec "${proxysql_pod}" -c proxysql -- /opt/percona/proxysql_liveness_check.sh

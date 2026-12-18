@@ -53,6 +53,8 @@ spec:
     serverHost: monitoring-service
     customClusterName: "foo-custom-cluster-name"
     pxcParams: "--disable-tablestats-limit=2000"
+    containerSecurityContext:
+      readOnlyRootFilesystem: true
     resources:
       limits:
         cpu: 1000m

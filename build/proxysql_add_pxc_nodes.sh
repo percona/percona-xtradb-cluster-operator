@@ -94,6 +94,27 @@ function sync_query_rules() {
 		SAVE MYSQL QUERY RULES TO DISK;"
 }
 
+# proxysql-admin and percona-scheduler-admin rebuild mysql_servers and
+# mysql_users with separate DELETE and INSERT statements. Every invocation of
+# these tools (e.g. the operator's periodic --syncusers) starts with
+# SAVE MYSQL SERVERS/USERS FROM RUNTIME, which can restore the deleted rows
+# before they are re-inserted and fail the INSERT with a UNIQUE constraint
+# error. The commands are idempotent, so retrying them is safe.
+function retry() {
+	local max_attempts=5
+	local attempt=1
+
+	until "$@"; do
+		if [[ ${attempt} -ge ${max_attempts} ]]; then
+			log "Command failed after ${attempt} attempts: $1"
+			return 1
+		fi
+		log "[attempt ${attempt}/${max_attempts}] $1 failed, retrying in 5 seconds..."
+		sleep 5
+		attempt=$((attempt + 1))
+	done
+}
+
 function main() {
 	log "Running $0"
 
@@ -164,12 +185,12 @@ function main() {
 		fi
 
 		if [ "$(proxysql_admin_exec "127.0.0.1" 'SELECT count(*) FROM runtime_scheduler')" -eq 0 ]; then
-			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --enable --force
+			retry percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --enable --force
 		fi
 
 		# don't remove and re-add servers if not necessary
 		if [[ "$(proxysql_admin_exec 127.0.0.1 'SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers;')" != "${hosts}" ]]; then
-			percona-scheduler-admin \
+			retry percona-scheduler-admin \
 				--config-file="${PERCONA_SCHEDULER_CFG}" \
 				--write-node="${pod_zero}.${service}:3306" \
 				--update-cluster \
@@ -180,7 +201,7 @@ function main() {
 
 		# if PXC_READ_ONLY=false and there is no writer, we need to update the cluster
 		if [[ ${PXC_READ_ONLY} == "false" && "$(proxysql_admin_exec 127.0.0.1 'SELECT COUNT(DISTINCT(hostname)) FROM mysql_servers WHERE hostgroup_id=11;')" == 0 ]]; then
-			percona-scheduler-admin \
+			retry percona-scheduler-admin \
 				--config-file="${PERCONA_SCHEDULER_CFG}" \
 				--write-node="${pod_zero}.${service}:3306" \
 				--update-cluster \
@@ -194,7 +215,7 @@ function main() {
 			proxysql_admin_exec "127.0.0.1" "${update_weights}; LOAD MYSQL SERVERS TO RUNTIME;"
 		fi
 
-		percona-scheduler-admin \
+		retry percona-scheduler-admin \
 			--config-file="${PERCONA_SCHEDULER_CFG}" \
 			--sync-multi-cluster-users \
 			$ADD_QUERY_RULE_ARG
@@ -208,7 +229,7 @@ function main() {
 			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --disable
 		fi
 
-		proxysql-admin \
+		retry proxysql-admin \
 			--config-file=/etc/proxysql-admin.cnf \
 			--cluster-hostname="${pod_zero}.${service}" \
 			--enable \
@@ -218,7 +239,7 @@ function main() {
 			--disable-updates \
 			$SSL_ARG
 
-		proxysql-admin \
+		retry proxysql-admin \
 			--config-file=/etc/proxysql-admin.cnf \
 			--cluster-hostname="${pod_zero}.${service}" \
 			--sync-multi-cluster-users \

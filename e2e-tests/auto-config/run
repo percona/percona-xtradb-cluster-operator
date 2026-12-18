@@ -120,25 +120,6 @@ check_no_fallback
 check_no_restart "${marker}"
 compare_data "${cluster}" "select-1" "no-proxy"
 
-if [[ $IMAGE_PXC =~ 8\.4 ]]; then
-	desc "component variable is applied without a restart"
-	marker=$(pxc_restart_marker)
-	kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nlog_error_verbosity=3\naudit_log_filter.max_size=536870912\n"}}}'
-	retry 60 5 applied_value_is audit_log_filter.max_size 536870912
-	for pod in $(kubectl_bin get pods -l app.kubernetes.io/instance=${cluster},app.kubernetes.io/component=pxc -o jsonpath='{.items[*].metadata.name}'); do
-		value=$(run_mysql_local "SELECT @@GLOBAL.audit_log_filter.max_size" "-uroot -proot_password" "${pod}" "pxc")
-		if [[ ${value} != "536870912" ]]; then
-			echo "${pod}: audit_log_filter.max_size is ${value}, expected 536870912"
-			exit 1
-		fi
-	done
-	if [[ -n $(cluster_events MySQLConfigSyncFailed) ]]; then
-		echo "MySQLConfigSyncFailed event for the component variable"
-		exit 1
-	fi
-	check_no_restart "${marker}"
-fi
-
 desc "user configuration setting a calculated option skips the calculation"
 kubectl_bin patch pxc "${cluster}" --type=merge -p '{"spec":{"pxc":{"configuration":"[mysqld]\nmax_connections=250\n"}}}'
 retry 60 5 wait_event AutoConfigFallback

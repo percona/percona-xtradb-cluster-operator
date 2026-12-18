@@ -1308,6 +1308,76 @@ func TestExecuteConfigurationTemplate(t *testing.T) {
 	}
 }
 
+func TestBackupContainerOptionsValidateDefaultsFile(t *testing.T) {
+	opts := func(args ...string) *BackupContainerOptions {
+		return &BackupContainerOptions{Args: BackupContainerArgs{Xtrabackup: args}}
+	}
+
+	tests := map[string]struct {
+		options *BackupContainerOptions
+		wantErr string
+	}{
+		"no container options": {},
+		"no options file": {
+			options: opts("--parallel=2"),
+		},
+		"defaults file first": {
+			options: opts("--defaults-file=/tmp/my.cnf", "--parallel=2"),
+		},
+		"defaults file after other arguments": {
+			options: opts("--parallel=2", "--defaults-file=/tmp/my.cnf"),
+		},
+		"repeated defaults file": {
+			options: opts("--defaults-file=/tmp/my.cnf", "--defaults-file=/tmp/another.cnf"),
+		},
+		"whitespace around defaults file": {
+			options: opts(" --defaults-file=/tmp/my.cnf "),
+		},
+		"relative path": {
+			options: opts("--defaults-file=my.cnf"),
+			wantErr: "must be absolute",
+		},
+		"relative path with leading whitespace": {
+			options: opts(" --defaults-file=./my.cnf"),
+			wantErr: "must be absolute",
+		},
+		"empty path": {
+			options: opts("--defaults-file="),
+			wantErr: "--defaults-file must use --defaults-file=<path> syntax",
+		},
+		"blank path": {
+			options: opts("--defaults-file= "),
+			wantErr: "--defaults-file must use --defaults-file=<path> syntax",
+		},
+		"path in a separate argument": {
+			options: opts("--defaults-file", "my.cnf"),
+			wantErr: "--defaults-file must use --defaults-file=<path> syntax",
+		},
+		"path after a space": {
+			options: opts("--parallel=2", "--defaults-file my.cnf"),
+			wantErr: "--defaults-file must use --defaults-file=<path> syntax",
+		},
+		"path with whitespace": {
+			options: opts("--defaults-file=my file.cnf"),
+			wantErr: "--defaults-file must use --defaults-file=<path> syntax",
+		},
+		"defaults extra file": {
+			options: opts("--defaults-extra-file=other.cnf"),
+			wantErr: "--defaults-extra-file is not supported",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := tt.options.ValidateDefaultsFile()
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestAuditLogManaged(t *testing.T) {
 	crWith := func(crVersion string, pxc *PXCSpec) *PerconaXtraDBCluster {
 		return &PerconaXtraDBCluster{Spec: PerconaXtraDBClusterSpec{CRVersion: crVersion, PXC: pxc}}

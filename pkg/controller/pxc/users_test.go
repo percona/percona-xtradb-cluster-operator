@@ -4,20 +4,89 @@ import (
 	"context"
 	"io"
 	"strconv"
+	"strings"
 	"testing"
 
-	"github.com/hashicorp/go-version"
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/go-sql-driver/mysql"
+	v "github.com/hashicorp/go-version"
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	restclient "k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
+
+func TestReplicationPassStaleOnReplica(t *testing.T) {
+	cr := &api.PerconaXtraDBCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+		Spec: api.PerconaXtraDBClusterSpec{
+			CRVersion: version.Version(),
+			PXC: &api.PXCSpec{
+				PodSpec:             &api.PodSpec{},
+				ReplicationChannels: []api.ReplicationChannel{{Name: "ch", IsSource: false}},
+			},
+			PMM: &api.PMMSpec{Enabled: true},
+		},
+		Status: api.PerconaXtraDBClusterStatus{Status: api.AppStateReady},
+	}
+	secrets := &corev1.Secret{
+		Data: map[string][]byte{
+			users.Replication:    []byte("pass"),
+			users.PMMServerToken: []byte("token"),
+		},
+	}
+	internalSecrets := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "internal-cluster", Namespace: "ns"},
+		Data:       map[string][]byte{users.Replication: []byte("old")},
+	}
+	key := client.ObjectKeyFromObject(internalSecrets)
+
+	r := buildFakeClient([]runtime.Object{internalSecrets.DeepCopy()})
+	require.NoError(t, r.client.Get(t.Context(), key, internalSecrets))
+
+	require.NoError(t, r.handleReplicationUser(t.Context(), cr, secrets, internalSecrets, &userUpdateActions{}))
+	require.NoError(t, r.handlePMMUser(t.Context(), cr, secrets, internalSecrets, &userUpdateActions{}))
+
+	got := &corev1.Secret{}
+	require.NoError(t, r.client.Get(t.Context(), key, got))
+	assert.Equal(t, "true", got.Annotations[naming.AnnotationReplicationPassStale])
+	assert.Equal(t, "true", got.Annotations[naming.AnnotationReplicationChannelPassOutdated])
+	assert.Equal(t, "pass", string(got.Data[users.Replication]))
+	assert.Equal(t, "token", string(got.Data[users.PMMServerToken]))
+}
+
+func TestUpdateMySQLInitFileAppendsNewPassword(t *testing.T) {
+	cr := &api.PerconaXtraDBCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+	}
+	user := &users.SysUser{Name: users.Root, Pass: "new", Hosts: []string{"localhost", "%"}}
+	oldStatements := "ALTER USER 'root'@'localhost' IDENTIFIED BY 'old';\n" +
+		"ALTER USER 'root'@'%' IDENTIFIED BY 'old';\n"
+	initSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-mysql-init", Namespace: "ns"},
+		Data:       map[string][]byte{"init.sql": []byte(oldStatements)},
+	}
+
+	r := buildFakeClient([]runtime.Object{initSecret})
+	require.NoError(t, r.updateMySQLInitFile(t.Context(), cr, &corev1.Secret{}, user))
+
+	got := &corev1.Secret{}
+	require.NoError(t, r.client.Get(t.Context(), client.ObjectKeyFromObject(initSecret), got))
+	assert.Equal(t, oldStatements+
+		"ALTER USER 'root'@'localhost' IDENTIFIED BY 'new';\n"+
+		"ALTER USER 'root'@'%' IDENTIFIED BY 'new';\n",
+		string(got.Data["init.sql"]))
+}
 
 type execCall struct {
 	pod       string
@@ -138,7 +207,7 @@ func TestMonitorAuditAdminAnnotation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cr := newCR("c", "ns")
 			cr.Spec.CRVersion = tt.crVersion
-			assert.Equal(t, tt.want, monitorAuditAdminAnnotation(cr, version.Must(version.NewVersion(tt.mysql))))
+			assert.Equal(t, tt.want, monitorAuditAdminAnnotation(cr, v.Must(v.NewVersion(tt.mysql))))
 		})
 	}
 }
@@ -171,4 +240,151 @@ func TestXtrabackupGrants(t *testing.T) {
 			assert.Equal(t, tt.want, xtrabackupGrants(cr))
 		})
 	}
+}
+
+var (
+	errMySQLUnreachable  = errors.New("dial tcp: connection refused")
+	errMySQLAccessDenied = &mysql.MySQLError{Number: 1045, Message: "Access denied"}
+)
+
+func mockUserManagers(t *testing.T, pxc, proxysql func(sqlmock.Sqlmock)) func(addr, user, pass string, timeout int32) (users.Manager, error) {
+	return func(addr, _, _ string, _ int32) (users.Manager, error) {
+		db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true), sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+
+		if strings.HasSuffix(addr, ":6032") {
+			require.NotNil(t, proxysql, "unexpected connection to ProxySQL")
+			proxysql(mock)
+		} else {
+			require.NotNil(t, pxc, "unexpected connection to PXC")
+			pxc(mock)
+		}
+		mock.ExpectClose()
+		t.Cleanup(func() { assert.NoError(t, mock.ExpectationsWereMet()) })
+
+		return users.NewManagerFromDB(db), nil
+	}
+}
+
+func newReplicaCR(state api.AppState) *api.PerconaXtraDBCluster {
+	return &api.PerconaXtraDBCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
+		Spec: api.PerconaXtraDBClusterSpec{
+			CRVersion: version.Version(),
+			PXC: &api.PXCSpec{
+				PodSpec:             &api.PodSpec{},
+				ReplicationChannels: []api.ReplicationChannel{{Name: "ch", IsSource: false}},
+			},
+		},
+		Status: api.PerconaXtraDBClusterStatus{Status: state},
+	}
+}
+
+func newReplicaInternalSecret() *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "internal-cluster", Namespace: "ns"},
+		Data: map[string][]byte{
+			users.Monitor:    []byte("old"),
+			users.ProxyAdmin: []byte("admin"),
+		},
+	}
+}
+
+func TestHandleMonitorUserOnReplica(t *testing.T) {
+	tests := map[string]struct {
+		state    api.AppState
+		pxcPing  error
+		wantPass string
+		wantErr  bool
+	}{
+		"ready, password replicated": {
+			state: api.AppStateReady, wantPass: "new",
+		},
+		"ready, password not replicated": {
+			state: api.AppStateReady, pxcPing: errMySQLAccessDenied, wantPass: "old",
+		},
+		"ready, pxc unreachable": {
+			state: api.AppStateReady, pxcPing: errMySQLUnreachable, wantPass: "old", wantErr: true,
+		},
+		"not ready because probes fail with the old password": {
+			state: api.AppStateInit, wantPass: "new",
+		},
+		"error, password replicated": {
+			state: api.AppStateError, wantPass: "new",
+		},
+		"not ready, password not replicated": {
+			state: api.AppStateInit, pxcPing: errMySQLAccessDenied, wantPass: "old",
+		},
+		"not ready, pxc unreachable": {
+			state: api.AppStateInit, pxcPing: errMySQLUnreachable, wantPass: "old",
+		},
+		"paused": {
+			state: api.AppStatePaused, pxcPing: errMySQLUnreachable, wantPass: "old",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newReplicaCR(tt.state)
+			secrets := &corev1.Secret{Data: map[string][]byte{users.Monitor: []byte("new")}}
+			internalSecrets := newReplicaInternalSecret()
+			key := client.ObjectKeyFromObject(internalSecrets)
+
+			r := buildFakeClient([]runtime.Object{internalSecrets.DeepCopy()})
+			r.newUserManagerFunc = mockUserManagers(t, func(mock sqlmock.Sqlmock) { mock.ExpectPing().WillReturnError(tt.pxcPing) }, nil)
+			require.NoError(t, r.client.Get(t.Context(), key, internalSecrets))
+
+			err := r.handleMonitorUser(t.Context(), cr, secrets, internalSecrets, &userUpdateActions{})
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			got := &corev1.Secret{}
+			require.NoError(t, r.client.Get(t.Context(), key, got))
+			assert.Equal(t, tt.wantPass, string(got.Data[users.Monitor]))
+			assert.NotContains(t, got.Annotations, naming.AnnotationProxySQLMonitorPassOutdated)
+		})
+	}
+}
+
+func TestHandleMonitorUserOnReplicaRetriesProxySQL(t *testing.T) {
+	cr := newReplicaCR(api.AppStateInit)
+	cr.Spec.ProxySQL = &api.ProxySQLSpec{PodSpec: api.PodSpec{Enabled: true, Size: 1}}
+	secrets := &corev1.Secret{Data: map[string][]byte{users.Monitor: []byte("new")}}
+	internalSecrets := newReplicaInternalSecret()
+	key := client.ObjectKeyFromObject(internalSecrets)
+
+	r := buildFakeClient([]runtime.Object{internalSecrets.DeepCopy()})
+	require.NoError(t, r.client.Get(t.Context(), key, internalSecrets))
+
+	r.newUserManagerFunc = mockUserManagers(t, func(mock sqlmock.Sqlmock) { mock.ExpectPing() }, func(mock sqlmock.Sqlmock) {
+		mock.ExpectExec("UPDATE global_variables SET variable_value=? WHERE variable_name='mysql-monitor_password'").WillReturnError(errMySQLUnreachable)
+	})
+	actions := &userUpdateActions{}
+	require.NoError(t, r.handleMonitorUser(t.Context(), cr, secrets, internalSecrets, actions))
+	assert.True(t, actions.restartProxySQL)
+
+	got := &corev1.Secret{}
+	require.NoError(t, r.client.Get(t.Context(), key, got))
+	assert.Equal(t, "new", string(got.Data[users.Monitor]))
+	assert.Equal(t, "true", got.Annotations[naming.AnnotationProxySQLMonitorPassOutdated])
+
+	r.newUserManagerFunc = mockUserManagers(t, func(mock sqlmock.Sqlmock) { mock.ExpectPing().WillReturnError(errMySQLAccessDenied) }, func(mock sqlmock.Sqlmock) {
+		ok := sqlmock.NewResult(0, 1)
+		mock.ExpectExec("UPDATE global_variables SET variable_value=? WHERE variable_name='mysql-monitor_password'").WithArgs("new").WillReturnResult(ok)
+		mock.ExpectExec("LOAD MYSQL VARIABLES TO RUNTIME").WillReturnResult(ok)
+		mock.ExpectExec("SAVE MYSQL VARIABLES TO DISK").WillReturnResult(ok)
+		mock.ExpectExec("UPDATE global_variables SET variable_value=? WHERE variable_name='admin-stats_credentials'").WithArgs(users.ProxyStats + ":new").WillReturnResult(ok)
+		mock.ExpectExec("LOAD ADMIN VARIABLES TO RUNTIME").WillReturnResult(ok)
+		mock.ExpectExec("SAVE ADMIN VARIABLES TO DISK").WillReturnResult(ok)
+	})
+	secrets.Data[users.Monitor] = []byte("not-replicated")
+	require.NoError(t, r.handleMonitorUser(t.Context(), cr, secrets, got, &userUpdateActions{}))
+
+	got = &corev1.Secret{}
+	require.NoError(t, r.client.Get(t.Context(), key, got))
+	assert.Equal(t, "new", string(got.Data[users.Monitor]))
+	assert.NotContains(t, got.Annotations, naming.AnnotationProxySQLMonitorPassOutdated)
 }

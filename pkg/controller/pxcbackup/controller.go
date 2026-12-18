@@ -1015,13 +1015,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) runS3BackupFinalizer(ctx context.C
 		return errors.New("s3 storage is not specified")
 	}
 
-	sec := corev1.Secret{}
-	err := r.client.Get(ctx,
-		types.NamespacedName{Name: cr.Status.S3.CredentialsSecret, Namespace: cr.Namespace}, &sec)
-	if err != nil {
-		return errors.Wrap(err, "failed to get secret")
-	}
-
 	opts, err := storage.GetOptionsFromBackup(ctx, r.client, nil, cr)
 	if err != nil {
 		return errors.Wrap(err, "get storage options")

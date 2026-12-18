@@ -39,6 +39,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/binlogcollector"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
@@ -709,7 +710,12 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 		return nil, errors.Wrap(err, "build the sidecar config for the predecessor")
 	}
 
-	client, closeConn, err := r.newXtrabackupClientFunc(ctx, node.FQDN)
+	password, err := r.xtrabackupPassword(ctx, cluster)
+	if err != nil {
+		return nil, errors.Wrap(err, "get the xtrabackup user password")
+	}
+
+	client, closeConn, err := r.newXtrabackupClientFunc(ctx, node.FQDN, password)
 	if err != nil {
 		return nil, errors.Wrapf(errTransient, "connect to the xtrabackup sidecar on %s: %v", node.FQDN, err)
 	}
@@ -725,12 +731,31 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 	return info, nil
 }
 
+func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupPassword(ctx context.Context, cluster *api.PerconaXtraDBCluster) (string, error) {
+	name := "internal-" + cluster.Name
+
+	secret := new(corev1.Secret)
+	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, secret); err != nil {
+		if k8sErrors.IsNotFound(err) {
+			return "", errors.Wrapf(err, "get secret %s", name)
+		}
+		return "", errors.Wrapf(errTransient, "get secret %s: %v", name, err)
+	}
+
+	password := string(secret.Data[users.Xtrabackup])
+	if password == "" {
+		return "", errors.Errorf("secret %s has no password for user %s", name, users.Xtrabackup)
+	}
+	return password, nil
+}
+
 // transientRPC reports whether a call failed on the way out rather than on its
 // merits. The sidecar's own refusals arrive as Unknown, so only the transport
-// codes count.
+// codes count. Unauthenticated is here too, since the sidecar can pick up a new
+// password a bit later than the operator.
 func transientRPC(err error) bool {
 	switch status.Code(err) {
-	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.ResourceExhausted:
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.ResourceExhausted, codes.Unauthenticated:
 		return true
 	default:
 		return false

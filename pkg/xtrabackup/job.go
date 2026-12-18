@@ -12,7 +12,9 @@ import (
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 )
 
 func JobSpec(
@@ -119,6 +121,12 @@ func xtrabackupJobEnvVars(
 		{
 			Name:  "BACKUP_NAME",
 			Value: backup.Name,
+		},
+		{
+			Name: naming.EnvXtrabackupUserPassword,
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: app.SecretKeySelector("internal-"+cluster.Name, users.Xtrabackup),
+			},
 		},
 	}
 

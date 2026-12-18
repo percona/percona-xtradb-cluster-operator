@@ -593,7 +593,7 @@ func (c *Node) XtrabackupContainer(ctx context.Context, cr *api.PerconaXtraDBClu
 				},
 			},
 			{
-				Name: "XTRABACKUP_USER_PASS",
+				Name: naming.EnvXtrabackupUserPassword,
 				ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: app.SecretKeySelector(cr.Spec.SecretsName, users.Xtrabackup),
 				},
@@ -641,11 +641,18 @@ func (c *Node) XtrabackupContainer(ctx context.Context, cr *api.PerconaXtraDBClu
 		},
 	}
 	if cr.CompareVersionWith("1.21.0") >= 0 {
-		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-			Name:      "config",
-			MountPath: naming.CustomConfigMountPath,
-			ReadOnly:  true,
-		})
+		container.VolumeMounts = append(container.VolumeMounts,
+			corev1.VolumeMount{
+				Name:      naming.XtrabackupUserSecretVolumeName,
+				MountPath: naming.MySQLUsersSecretMountPath,
+				ReadOnly:  true,
+			},
+			corev1.VolumeMount{
+				Name:      "config",
+				MountPath: naming.CustomConfigMountPath,
+				ReadOnly:  true,
+			},
+		)
 	}
 	return container, nil
 }

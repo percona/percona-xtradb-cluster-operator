@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
@@ -41,6 +42,18 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 	defer s.backupStatus.removeBackupConfig()
 
 	ctx := stream.Context()
+	backupPass, err := getUserPassword()
+	if err != nil {
+		logger.Error(err, "failed to get backup user password")
+		return errors.Wrap(err, "get backup user password")
+	}
+	g, gCtx := errgroup.WithContext(ctx)
+	xtrabackup, err := req.BackupConfig.NewXtrabackupCmd(
+		gCtx, users.Xtrabackup, backupPass, s.mysqlVersion, s.tableSpaceEncryptionEnabled, naming.CustomConfigMountPath)
+	if err != nil {
+		logger.Error(err, "failed to configure xtrabackup")
+		return errors.Wrap(err, "configure xtrabackup")
+	}
 
 	logger.Info("Checking if backup exists")
 	exists, err := s.backupExists(ctx, req.BackupConfig)
@@ -55,13 +68,6 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 		}
 	}
 
-	backupUser := users.Xtrabackup
-	backupPass, err := getUserPassword()
-	if err != nil {
-		logger.Error(err, "failed to get backup user password")
-		return errors.Wrap(err, "get backup user password")
-	}
-
 	// Read it before the backup starts: the password can change while a long
 	// backup is running.
 	clusterUUID, err := readWsrepClusterStateUUID(ctx, backupPass)
@@ -70,10 +76,6 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 		return errors.Wrap(err, "read wsrep_cluster_state_uuid")
 	}
 
-	g, gCtx := errgroup.WithContext(ctx)
-
-	xtrabackup := req.BackupConfig.NewXtrabackupCmd(
-		gCtx, backupUser, backupPass, s.mysqlVersion, s.tableSpaceEncryptionEnabled)
 	xbOut, err := xtrabackup.StdoutPipe()
 	if err != nil {
 		logger.Error(err, "xtrabackup stdout pipe failed")

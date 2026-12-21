@@ -254,14 +254,14 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 
 		if errors.Is(err, errSuspendedDeadlineExceeded) {
 			log.Info("cleaning up suspended backup job")
-			if err := r.cleanUpJob(ctx, cluster, cr); err != nil {
+			if err := r.cleanUpJob(ctx, cr); err != nil {
 				return reconcile.Result{}, errors.Wrap(err, "clean up suspended job")
 			}
 		}
 
 		if errors.Is(err, errRunningDeadlineExceeded) {
 			log.Info("running deadline exceeded, deleting the job and its pods")
-			if err := r.cleanUpJob(ctx, cluster, cr); err != nil {
+			if err := r.cleanUpJob(ctx, cr); err != nil {
 				return reconcile.Result{}, errors.Wrap(err, "clean up running deadline exceeded job")
 			}
 		}
@@ -388,6 +388,14 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 	storage *api.BackupStorageSpec,
 ) (*batchv1.Job, error) {
 	log := logf.FromContext(ctx)
+
+	existing, err := r.getBackupJob(ctx, cr)
+	if err == nil {
+		return existing, nil
+	}
+	if !k8sErrors.IsNotFound(err) {
+		return nil, errors.Wrap(err, "get backup job")
+	}
 
 	bcp := backup.New(cluster)
 	job := bcp.Job(cr, cluster)
@@ -1583,7 +1591,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupJob(
 
 func (r *ReconcilePerconaXtraDBClusterBackup) cleanUpJob(
 	ctx context.Context,
-	cluster *api.PerconaXtraDBCluster,
 	cr *api.PerconaXtraDBClusterBackup,
 ) error {
 	job, err := r.getBackupJob(ctx, cr)

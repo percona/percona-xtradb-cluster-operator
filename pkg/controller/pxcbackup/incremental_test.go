@@ -972,6 +972,80 @@ func TestIncrementalStartLSN(t *testing.T) {
 	}
 }
 
+// createBackupJob must not resolve the incremental LSN once the Job exists,
+// even if the cache has not seen the Job yet: the sidecar would re-read the
+// predecessor from storage, and a storage error would fail a running backup.
+func TestCreateBackupJobSkipsLSNLookupWhenJobExists(t *testing.T) {
+	const incrDest = incrBaseDest + ".incr/cluster1-2026-11-03-11:00:00-incr"
+
+	type jobLocation int
+	const (
+		jobNowhere jobLocation = iota
+		jobInCache
+		jobOnlyInAPIServer
+	)
+
+	tests := map[string]struct {
+		job         jobLocation
+		expectedErr string
+	}{
+		"job in the cache is returned without asking the sidecar": {
+			job: jobInCache,
+		},
+		"job the cache has not seen yet is found on the apiserver": {
+			job: jobOnlyInAPIServer,
+		},
+		"without a job the predecessor is read and its errors are reported": {
+			job:         jobNowhere,
+			expectedErr: "resolve where the incremental backup starts",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest),
+				withSourcePod(incrBaseSourcePod),
+				withState(api.BackupRunning),
+			)
+			cluster := incrCluster("1.21.0", true)
+			cluster.Spec.InitImage = "percona/init:test"
+
+			job := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: naming.BackupJobName(cr.Name), Namespace: incrNamespace},
+			}
+
+			cached := []client.Object{cr, cluster, fullBackup("base-full", incrBaseDest, 0)}
+			if tt.job == jobInCache {
+				cached = append(cached, job.DeepCopy())
+			}
+			r := incrReconciler(t, cached...)
+
+			if tt.job == jobOnlyInAPIServer {
+				r.apiReader = incrReconciler(t, job.DeepCopy()).client
+			}
+
+			sidecar := &stubSidecar{err: status.Error(codes.Unknown, "read xtrabackup_checkpoints: 503 Slow Down")}
+			r.newXtrabackupClientFunc = stubSidecarFunc(sidecar)
+
+			got, err := r.createBackupJob(contextWithSidecarGate(t, true), cr, cluster, incrS3Storage())
+
+			if tt.expectedErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.expectedErr)
+				assert.NotEmpty(t, sidecar.seen)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, job.Name, got.Name)
+			assert.Empty(t, sidecar.seen, "the sidecar must not be asked once the job exists")
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // chain-safe deletion
 // ---------------------------------------------------------------------------

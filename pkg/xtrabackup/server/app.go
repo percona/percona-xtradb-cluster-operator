@@ -55,7 +55,6 @@ func New() (api.XtrabackupServiceServer, error) {
 	}, nil
 }
 
-// NewGRPCServer returns a gRPC server with the app server registered on it.
 func NewGRPCServer() (*grpc.Server, error) {
 	app, err := New()
 	if err != nil {

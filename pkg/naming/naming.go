@@ -43,9 +43,8 @@ const (
 )
 
 const (
-	DataVolumeName             = "datadir"
-	BinVolumeName              = "bin"
-	MySQLUsersSecretVolumeName = "mysql-users-secret-file"
-	// XtrabackupUserSecretVolumeName is the volume with the xtrabackup user.
+	DataVolumeName                 = "datadir"
+	BinVolumeName                  = "bin"
+	MySQLUsersSecretVolumeName     = "mysql-users-secret-file"
 	XtrabackupUserSecretVolumeName = "xtrabackup-user-secret-file"
 )

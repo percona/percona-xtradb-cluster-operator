@@ -9,7 +9,6 @@ import (
 	"google.golang.org/grpc"
 )
 
-// UserKey is the gRPC metadata key for the user.
 const UserKey = "user"
 
 type userInfo struct {
@@ -17,7 +16,6 @@ type userInfo struct {
 	password string
 }
 
-// WithUser sets the user for all calls on a connection.
 func WithUser(user, password string) grpc.DialOption {
 	return grpc.WithPerRPCCredentials(userInfo{user: user, password: password})
 }

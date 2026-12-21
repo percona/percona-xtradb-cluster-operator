@@ -774,6 +774,7 @@ func TestIncrementalStartLSN(t *testing.T) {
 		// sidecar overrides the stub; nil means one that answers normally.
 		sidecar         *stubSidecar
 		expectTransient bool
+		expectMismatch  bool
 		noUserSecret    bool
 		// expected is the predecessor the sidecar should be asked about;
 		// empty means no predecessor, so no LSN and no call at all.
@@ -858,16 +859,17 @@ func TestIncrementalStartLSN(t *testing.T) {
 			expectedErr:     "could not be reached",
 		},
 		// The sidecar can pick up a new password a bit later than the operator.
-		"a sidecar that still has the old password is retried too": {
+		// Reconcile retries this for a while, then fails the backup.
+		"a sidecar that still has the old password is reported as such": {
 			cr: incrBackup("incr-1",
 				withBackupType(api.BackupTypeIncremental),
 				withBaseAnnotation(incrBaseLeaf),
 				withDestination(incrDest(1)),
 				withState(api.BackupStarting),
 			),
-			sidecar:         &stubSidecar{err: status.Error(codes.Unauthenticated, "unknown user")},
-			expectTransient: true,
-			expectedErr:     "could not be reached",
+			sidecar:        &stubSidecar{err: status.Error(codes.Unauthenticated, "unknown user")},
+			expectMismatch: true,
+			expectedErr:    "has another password",
 		},
 		"a missing user secret fails the backup": {
 			cr: incrBackup("incr-1",
@@ -983,6 +985,11 @@ func TestIncrementalStartLSN(t *testing.T) {
 						"an unreachable sidecar must not fail the backup, since a failed member closes the chain")
 				} else {
 					assert.NotErrorIs(t, err, errTransient)
+				}
+				if tt.expectMismatch {
+					assert.ErrorIs(t, err, errPasswordMismatch)
+				} else {
+					assert.NotErrorIs(t, err, errPasswordMismatch)
 				}
 				return
 			}

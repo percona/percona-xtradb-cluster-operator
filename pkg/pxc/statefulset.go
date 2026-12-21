@@ -80,7 +80,7 @@ func StatefulSet(
 			},
 		})
 		if cr.CompareVersionWith("1.21.0") >= 0 {
-			userVolume := app.GetSecretVolumes(naming.XtrabackupUserSecretVolumeName, "internal-"+cr.Name, false)
+			userVolume := app.GetSecretVolumes(naming.XtrabackupUserSecretVolumeName, naming.InternalSecretName(cr), false)
 			userVolume.Secret.Items = []corev1.KeyToPath{{Key: users.Xtrabackup, Path: users.Xtrabackup}}
 			pod.Volumes = append(pod.Volumes, userVolume)
 		}
@@ -88,7 +88,7 @@ func StatefulSet(
 
 	pmmC, err := sfs.PMMContainer(ctx, cl, cr.Spec.PMM, secret, cr)
 	if err != nil {
-		log.Error(err, "pmm container error", "secrets", cr.Spec.SecretsName, "internalSecrets", "internal-"+cr.Name)
+		log.Error(err, "pmm container error", "secrets", cr.Spec.SecretsName, "internalSecrets", naming.InternalSecretName(cr))
 	}
 	if pmmC != nil {
 		pod.Containers = append(pod.Containers, *pmmC)

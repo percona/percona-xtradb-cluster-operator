@@ -125,7 +125,7 @@ func xtrabackupJobEnvVars(
 		{
 			Name: naming.EnvXtrabackupUserPassword,
 			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: app.SecretKeySelector("internal-"+cluster.Name, users.Xtrabackup),
+				SecretKeyRef: app.SecretKeySelector(naming.InternalSecretName(cluster), users.Xtrabackup),
 			},
 		},
 	}

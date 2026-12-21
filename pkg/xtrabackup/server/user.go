@@ -21,7 +21,6 @@ import (
 
 type passwordFunc func() (string, error)
 
-// getUserPassword returns the current password of the xtrabackup user.
 func getUserPassword() (string, error) {
 	return readUserPassword(filepath.Join(naming.MySQLUsersSecretMountPath, users.Xtrabackup))
 }
@@ -45,7 +44,6 @@ func readUserPassword(path string) (string, error) {
 	return password, nil
 }
 
-// serverOptions sets up the xtrabackup user for the server.
 func serverOptions(log logr.Logger, getPassword passwordFunc) []grpc.ServerOption {
 	return []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {

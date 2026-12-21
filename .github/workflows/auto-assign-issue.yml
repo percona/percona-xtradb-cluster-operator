@@ -29,6 +29,8 @@ jobs:
               path: '.github/CODEOWNERS',
             });
             const text = Buffer.from(data.content, 'base64').toString('utf8');
+            // Code owners who never get issues assigned (lowercase logins)
+            const excluded = new Set(['pooknull', 'nastena1606']);
             const team = [...new Set(
               text.split('\n')
                 .map(l => l.replace(/#.*/, '').trim())
@@ -36,6 +38,7 @@ jobs:
                 .flatMap(l => l.split(/\s+/).slice(1))
                 .filter(o => o.startsWith('@') && !o.includes('/'))
                 .map(o => o.slice(1))
+                .filter(u => !excluded.has(u.toLowerCase()))
             )];
             if (!team.length) return core.setFailed('No candidates found in CODEOWNERS');
 

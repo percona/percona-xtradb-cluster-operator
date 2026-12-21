@@ -292,6 +292,8 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/mysql
               name: bin
+            - mountPath: /pmm-tmp
+              name: pmm-tmp
         - command:
             - /haproxy-init-entrypoint.sh
           imagePullPolicy: Always

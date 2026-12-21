@@ -295,6 +295,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /pmm-tmp
+              name: pmm-tmp
       restartPolicy: Always
       schedulerName: default-scheduler
       securityContext:

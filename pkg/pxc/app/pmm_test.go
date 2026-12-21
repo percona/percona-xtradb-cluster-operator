@@ -4,11 +4,13 @@ import (
 	"testing"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 )
 
 func TestPMMClient(t *testing.T) {
@@ -214,6 +216,87 @@ func TestPMMClientConfigFile(t *testing.T) {
 			container, err := PMMClient(cr, &corev1.Secret{}, &corev1.Secret{})
 			assert.NoError(t, err)
 			assert.Contains(t, container.Env, corev1.EnvVar{Name: "PMM_AGENT_CONFIG_FILE", Value: tt.expected})
+		})
+	}
+}
+
+func TestAddPMMTmpVolume(t *testing.T) {
+	userVolume := corev1.Volume{Name: "tmp"}
+	pmmTmpVolume := GetTmpVolume(naming.PMMTmpVolumeName)
+	pmmMount := corev1.VolumeMount{Name: naming.PMMTmpVolumeName, MountPath: "/tmp"}
+	initMount := corev1.VolumeMount{Name: naming.PMMTmpVolumeName, MountPath: "/pmm-tmp"}
+
+	tests := map[string]struct {
+		crVersion      string
+		readOnlyRootFS *bool
+		pmmEnabled     bool
+		expectVolume   bool
+	}{
+		"1.20.0 with read-only root filesystem": {
+			crVersion:      "1.20.0",
+			readOnlyRootFS: ptr.To(true),
+			pmmEnabled:     true,
+			expectVolume:   false,
+		},
+		"1.21.0 with read-only root filesystem": {
+			crVersion:      "1.21.0",
+			readOnlyRootFS: ptr.To(true),
+			pmmEnabled:     true,
+			expectVolume:   true,
+		},
+		"1.21.0 with writable root filesystem": {
+			crVersion:      "1.21.0",
+			readOnlyRootFS: ptr.To(false),
+			pmmEnabled:     true,
+			expectVolume:   true,
+		},
+		"1.21.0 without security context": {
+			crVersion:    "1.21.0",
+			pmmEnabled:   true,
+			expectVolume: true,
+		},
+		"1.21.0 without pmm-client container": {
+			crVersion:    "1.21.0",
+			pmmEnabled:   false,
+			expectVolume: false,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := &api.PerconaXtraDBCluster{
+				Spec: api.PerconaXtraDBClusterSpec{
+					CRVersion: tt.crVersion,
+					PMM:       &api.PMMSpec{},
+				},
+			}
+			if tt.readOnlyRootFS != nil {
+				cr.Spec.PMM.ContainerSecurityContext = &corev1.SecurityContext{ReadOnlyRootFilesystem: tt.readOnlyRootFS}
+			}
+			pod := &corev1.PodSpec{
+				Volumes:        []corev1.Volume{userVolume},
+				Containers:     []corev1.Container{{Name: "pxc"}},
+				InitContainers: []corev1.Container{{Name: "pxc-init"}, {Name: "haproxy-init"}},
+			}
+			if tt.pmmEnabled {
+				pod.Containers = append(pod.Containers, corev1.Container{Name: "pmm-client"})
+			}
+
+			AddPMMTmpVolume(cr, pod)
+
+			assert.Empty(t, pod.Containers[0].VolumeMounts, "app container must not mount pmm-tmp")
+			assert.Empty(t, pod.InitContainers[1].VolumeMounts, "only pxc-init mounts pmm-tmp")
+			if !tt.expectVolume {
+				assert.Equal(t, []corev1.Volume{userVolume}, pod.Volumes)
+				assert.Empty(t, pod.InitContainers[0].VolumeMounts)
+				if tt.pmmEnabled {
+					assert.Empty(t, pod.Containers[1].VolumeMounts)
+				}
+				return
+			}
+			assert.Equal(t, []corev1.Volume{userVolume, pmmTmpVolume}, pod.Volumes)
+			assert.Equal(t, []corev1.VolumeMount{pmmMount}, pod.Containers[1].VolumeMounts)
+			assert.Equal(t, []corev1.VolumeMount{initMount}, pod.InitContainers[0].VolumeMounts)
 		})
 	}
 }

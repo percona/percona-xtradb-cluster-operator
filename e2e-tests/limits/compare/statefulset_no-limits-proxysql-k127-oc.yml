@@ -146,6 +146,8 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/mysql
               name: bin
+            - mountPath: /tmp
+              name: pmm-tmp
         - args:
             - proxysql
             - -f
@@ -364,6 +366,8 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/mysql
               name: bin
+            - mountPath: /pmm-tmp
+              name: pmm-tmp
         - command:
             - /proxysql-init-entrypoint.sh
           imagePullPolicy: IfNotPresent
@@ -406,6 +410,8 @@ spec:
                 path: proxyadmin
             optional: false
             secretName: internal-no-limits
+        - emptyDir: {}
+          name: pmm-tmp
   updateStrategy:
     rollingUpdate:
       partition: 0

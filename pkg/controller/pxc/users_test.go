@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/hashicorp/go-version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +16,7 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 )
 
 type execCall struct {
@@ -115,6 +117,58 @@ func TestSyncPXCUsersWithProxySQL(t *testing.T) {
 				assert.Equal(t, "proxysql", call.container)
 				assert.Equal(t, tt.expected, call.command)
 			}
+		})
+	}
+}
+
+func TestMonitorAuditAdminAnnotation(t *testing.T) {
+	tests := []struct {
+		name      string
+		crVersion string
+		mysql     string
+		want      string
+	}{
+		{"8.4 keeps the 1.20.0 annotation", "1.20.0", "8.4.11-11.1", "grant-for-1.20.0-audit-admin"},
+		{"8.4 at 1.21.0 keeps the 1.20.0 annotation", "1.21.0", "8.4.11-11.1", "grant-for-1.20.0-audit-admin"},
+		{"8.0 at 1.21.0", "1.21.0", "8.0.46-37.1", "grant-for-1.21.0-audit-admin"},
+		{"8.0 below 1.21.0", "1.20.0", "8.0.46-37.1", ""},
+		{"5.7 at 1.21.0", "1.21.0", "5.7.44-31.65", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cr := newCR("c", "ns")
+			cr.Spec.CRVersion = tt.crVersion
+			assert.Equal(t, tt.want, monitorAuditAdminAnnotation(cr, version.Must(version.NewVersion(tt.mysql))))
+		})
+	}
+}
+
+func TestXtrabackupGrants(t *testing.T) {
+	tests := map[string]struct {
+		crVersion string
+		want      []string
+	}{
+		"1.15.0 keeps legacy grants": {
+			crVersion: "1.15.0",
+			want:      users.XtrabackupLegacyGrants(),
+		},
+		"1.20.0 keeps legacy grants": {
+			crVersion: "1.20.0",
+			want:      users.XtrabackupLegacyGrants(),
+		},
+		"1.21.0 uses reduced grants": {
+			crVersion: "1.21.0",
+			want:      users.XtrabackupGrants(),
+		},
+		"1.22.0 uses reduced grants": {
+			crVersion: "1.22.0",
+			want:      users.XtrabackupGrants(),
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := &api.PerconaXtraDBCluster{Spec: api.PerconaXtraDBClusterSpec{CRVersion: tt.crVersion}}
+			assert.Equal(t, tt.want, xtrabackupGrants(cr))
 		})
 	}
 }

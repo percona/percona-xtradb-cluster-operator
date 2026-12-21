@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"unicode"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
@@ -232,7 +233,28 @@ type PXCSpec struct {
 	// +kubebuilder:validation:Enum={jemalloc,tcmalloc}
 	MySQLAllocator string `json:"mysqlAllocator,omitempty"`
 
+	AuditLog *AuditLogSpec `json:"auditLog,omitempty"`
+
 	*PodSpec `json:",inline"`
+}
+
+type AuditLogSpec struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// +kubebuilder:validation:MaxLength=16384
+	Filter string `json:"filter,omitempty"`
+	// +listType=map
+	// +listMapKey=user
+	UserFilters []AuditLogUserFilter `json:"userFilters,omitempty"`
+}
+
+type AuditLogUserFilter struct {
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Pattern=`^[^@*|%]{1,32}@[^@*|]{1,255}$`
+	User string `json:"user"`
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=16384
+	Filter string `json:"filter"`
 }
 
 type AutoConfigLoadType string
@@ -480,6 +502,24 @@ type PerconaXtraDBClusterStatus struct {
 	Size               int32                               `json:"size"`
 	Ready              int32                               `json:"ready"`
 	StorageAutoscaling map[string]StorageAutoscalingStatus `json:"storageAutoscaling,omitempty"`
+	AuditLog           *AuditLogStatus                     `json:"auditLog,omitempty"`
+}
+
+type AuditLogState string
+
+const (
+	AuditLogStateDisabled  AuditLogState = "disabled"
+	AuditLogStateEnabling  AuditLogState = "enabling"
+	AuditLogStateEnabled   AuditLogState = "enabled"
+	AuditLogStateDisabling AuditLogState = "disabling"
+	AuditLogStateError     AuditLogState = "error"
+)
+
+type AuditLogStatus struct {
+	State   AuditLogState `json:"state,omitempty"`
+	Ready   int32         `json:"ready"`
+	Size    int32         `json:"size"`
+	Message string        `json:"message,omitempty"`
 }
 
 // TODO: add replication status(error,active and etc)
@@ -755,24 +795,28 @@ type PodSpec struct {
 	TerminationGracePeriodSeconds *int64                        `json:"gracePeriod,omitempty"`
 
 	SchedulerName string `json:"schedulerName,omitempty"`
-	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use ReadinessProbes.initialDelaySeconds instead
-	ReadinessInitialDelaySeconds *int32       `json:"readinessDelaySec,omitempty"`
-	ReadinessProbes              corev1.Probe `json:"readinessProbes,omitempty"`
-	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use LivenessProbes.initialDelaySeconds instead
-	LivenessInitialDelaySeconds *int32                            `json:"livenessDelaySec,omitempty"`
-	LivenessProbes              corev1.Probe                      `json:"livenessProbes,omitempty"`
-	PodSecurityContext          *corev1.PodSecurityContext        `json:"podSecurityContext,omitempty"`
-	ContainerSecurityContext    *corev1.SecurityContext           `json:"containerSecurityContext,omitempty"`
-	ServiceAccountName          string                            `json:"serviceAccountName,omitempty"`
-	ImagePullPolicy             corev1.PullPolicy                 `json:"imagePullPolicy,omitempty"`
-	Sidecars                    []corev1.Container                `json:"sidecars,omitempty"`
-	SidecarVolumes              []corev1.Volume                   `json:"sidecarVolumes,omitempty"`
-	SidecarPVCs                 []corev1.PersistentVolumeClaim    `json:"sidecarPVCs,omitempty"`
-	ExtraPVCs                   []ExtraPVC                        `json:"extraPVCs,omitempty"`
-	RuntimeClassName            *string                           `json:"runtimeClassName,omitempty"`
-	HookScript                  string                            `json:"hookScript,omitempty"`
-	Lifecycle                   corev1.Lifecycle                  `json:"lifecycle,omitempty"`
-	TopologySpreadConstraints   []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
+	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use ReadinessProbe.initialDelaySeconds instead
+	ReadinessInitialDelaySeconds *int32 `json:"readinessDelaySec,omitempty"`
+	// Deprecated: Use readinessProbe instead. This field will be removed in 1.24.0.
+	ReadinessProbes corev1.Probe `json:"readinessProbes,omitempty"`
+	ReadinessProbe  corev1.Probe `json:"readinessProbe,omitempty"`
+	// Deprecated: Unsupported from version 1.19.0 and will be deleted in 1.22.0. Use LivenessProbe.initialDelaySeconds instead
+	LivenessInitialDelaySeconds *int32 `json:"livenessDelaySec,omitempty"`
+	// Deprecated: Use livenessProbe instead. This field will be removed in 1.24.0.
+	LivenessProbes            corev1.Probe                      `json:"livenessProbes,omitempty"`
+	LivenessProbe             corev1.Probe                      `json:"livenessProbe,omitempty"`
+	PodSecurityContext        *corev1.PodSecurityContext        `json:"podSecurityContext,omitempty"`
+	ContainerSecurityContext  *corev1.SecurityContext           `json:"containerSecurityContext,omitempty"`
+	ServiceAccountName        string                            `json:"serviceAccountName,omitempty"`
+	ImagePullPolicy           corev1.PullPolicy                 `json:"imagePullPolicy,omitempty"`
+	Sidecars                  []corev1.Container                `json:"sidecars,omitempty"`
+	SidecarVolumes            []corev1.Volume                   `json:"sidecarVolumes,omitempty"`
+	SidecarPVCs               []corev1.PersistentVolumeClaim    `json:"sidecarPVCs,omitempty"`
+	ExtraPVCs                 []ExtraPVC                        `json:"extraPVCs,omitempty"`
+	RuntimeClassName          *string                           `json:"runtimeClassName,omitempty"`
+	HookScript                string                            `json:"hookScript,omitempty"`
+	Lifecycle                 corev1.Lifecycle                  `json:"lifecycle,omitempty"`
+	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
 }
 
 func (spec *PodSpec) HasSidecarInternalSecret(secret *corev1.Secret) bool {
@@ -924,8 +968,12 @@ type PMMSpec struct {
 	ContainerSecurityContext *corev1.SecurityContext     `json:"containerSecurityContext,omitempty"`
 	ImagePullPolicy          corev1.PullPolicy           `json:"imagePullPolicy,omitempty"`
 	RuntimeClassName         *string                     `json:"runtimeClassName,omitempty"`
-	LivenessProbes           *corev1.Probe               `json:"livenessProbes,omitempty"`
-	ReadinessProbes          *corev1.Probe               `json:"readinessProbes,omitempty"`
+	// Deprecated: Use livenessProbe instead. This field will be removed in 1.24.0.
+	LivenessProbes *corev1.Probe `json:"livenessProbes,omitempty"`
+	LivenessProbe  *corev1.Probe `json:"livenessProbe,omitempty"`
+	// Deprecated: Use readinessProbe instead. This field will be removed in 1.24.0.
+	ReadinessProbes *corev1.Probe `json:"readinessProbes,omitempty"`
+	ReadinessProbe  *corev1.Probe `json:"readinessProbe,omitempty"`
 }
 
 // IsEnabled reports whether PMM is enabled and the secret holds the PMM
@@ -1029,6 +1077,35 @@ func (b *BackupContainerOptions) GetEnvVar(cluster *PerconaXtraDBCluster, storag
 		return nil
 	}
 	return storage.ContainerOptions.GetEnvVar(nil, "")
+}
+
+func (b *BackupContainerOptions) ValidateDefaultsFile() error {
+	if b == nil {
+		return nil
+	}
+	optionName := func(arg string) string {
+		name, _, _ := strings.Cut(arg, "=")
+		if fields := strings.Fields(name); len(fields) > 0 {
+			return fields[0]
+		}
+		return ""
+	}
+	for _, arg := range b.Args.Xtrabackup {
+		arg = strings.TrimSpace(arg)
+		switch optionName(arg) {
+		case "--defaults-extra-file":
+			return errors.New("--defaults-extra-file is not supported, use --defaults-file")
+		case "--defaults-file":
+			path, ok := strings.CutPrefix(arg, "--defaults-file=")
+			if !ok || path == "" || strings.ContainsFunc(path, unicode.IsSpace) {
+				return errors.New("--defaults-file must use --defaults-file=<path> syntax with a non-empty path without whitespace")
+			}
+			if !strings.HasPrefix(path, "/") {
+				return errors.Errorf("--defaults-file path %q must be absolute", path)
+			}
+		}
+	}
+	return nil
 }
 
 type BackupContainerArgs struct {
@@ -1652,6 +1729,7 @@ func (cr *PerconaXtraDBCluster) CheckNSetDefaults(serverVersion *version.ServerV
 		}
 	}
 
+	cr.resolveDeprecatedProbes()
 	cr.setProbesDefaults()
 	cr.setPodSecurityContext()
 	cr.setPasswordGenerationOptionsDefaults()
@@ -1707,15 +1785,42 @@ const (
 	DefaultInitialDelaySeconds = 300
 )
 
+func (cr *PerconaXtraDBCluster) resolveDeprecatedProbes() {
+	resolvePodSpecProbes(cr.Spec.PXC.PodSpec)
+	if cr.Spec.HAProxy != nil {
+		resolvePodSpecProbes(&cr.Spec.HAProxy.PodSpec)
+	}
+	if cr.Spec.ProxySQL != nil {
+		resolvePodSpecProbes(&cr.Spec.ProxySQL.PodSpec)
+	}
+	if pmm := cr.Spec.PMM; pmm != nil {
+		if pmm.LivenessProbes != nil && pmm.LivenessProbe == nil {
+			pmm.LivenessProbe = pmm.LivenessProbes.DeepCopy()
+		}
+		if pmm.ReadinessProbes != nil && pmm.ReadinessProbe == nil {
+			pmm.ReadinessProbe = pmm.ReadinessProbes.DeepCopy()
+		}
+	}
+}
+
+func resolvePodSpecProbes(pod *PodSpec) {
+	if pod.LivenessProbes != (corev1.Probe{}) && pod.LivenessProbe == (corev1.Probe{}) {
+		pod.LivenessProbe = *pod.LivenessProbes.DeepCopy()
+	}
+	if pod.ReadinessProbes != (corev1.Probe{}) && pod.ReadinessProbe == (corev1.Probe{}) {
+		pod.ReadinessProbe = *pod.ReadinessProbes.DeepCopy()
+	}
+}
+
 func (cr *PerconaXtraDBCluster) setProbesDefaults() {
-	applyProbeDefaults(&cr.Spec.PXC.LivenessProbes, probeDefaults{
+	applyProbeDefaults(&cr.Spec.PXC.LivenessProbe, probeDefaults{
 		InitialDelaySeconds: DefaultInitialDelaySeconds,
 		TimeoutSeconds:      5,
 		SuccessThreshold:    1,
 		FailureThreshold:    3,
 	}, cr.Spec.PXC.LivenessInitialDelaySeconds)
 
-	applyProbeDefaults(&cr.Spec.PXC.ReadinessProbes, probeDefaults{
+	applyProbeDefaults(&cr.Spec.PXC.ReadinessProbe, probeDefaults{
 		InitialDelaySeconds: 15,
 		PeriodSeconds:       30,
 		TimeoutSeconds:      15,
@@ -1724,7 +1829,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 	}, cr.Spec.PXC.ReadinessInitialDelaySeconds)
 
 	if cr.Spec.HAProxyEnabled() {
-		applyProbeDefaults(&cr.Spec.HAProxy.ReadinessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.HAProxy.ReadinessProbe, probeDefaults{
 			InitialDelaySeconds: 15,
 			PeriodSeconds:       5,
 			TimeoutSeconds:      1,
@@ -1732,7 +1837,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 			FailureThreshold:    3,
 		}, cr.Spec.HAProxy.ReadinessInitialDelaySeconds)
 
-		applyProbeDefaults(&cr.Spec.HAProxy.LivenessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.HAProxy.LivenessProbe, probeDefaults{
 			InitialDelaySeconds: 60,
 			PeriodSeconds:       30,
 			TimeoutSeconds:      5,
@@ -1742,7 +1847,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 	}
 
 	if cr.Spec.ProxySQLEnabled() && cr.CompareVersionWith("1.21.0") >= 0 {
-		applyProbeDefaults(&cr.Spec.ProxySQL.ReadinessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.ProxySQL.ReadinessProbe, probeDefaults{
 			InitialDelaySeconds: 15,
 			PeriodSeconds:       5,
 			TimeoutSeconds:      5,
@@ -1750,7 +1855,7 @@ func (cr *PerconaXtraDBCluster) setProbesDefaults() {
 			FailureThreshold:    3,
 		}, nil)
 
-		applyProbeDefaults(&cr.Spec.ProxySQL.LivenessProbes, probeDefaults{
+		applyProbeDefaults(&cr.Spec.ProxySQL.LivenessProbe, probeDefaults{
 			InitialDelaySeconds: 60,
 			PeriodSeconds:       30,
 			TimeoutSeconds:      5,
@@ -1874,6 +1979,11 @@ func (cr *PerconaXtraDBCluster) Version() *v.Version {
 // Returns -1, 0, or 1 if given version is smaller, equal, or larger than the current version, respectively.
 func (cr *PerconaXtraDBCluster) CompareVersionWith(ver string) int {
 	return cr.Version().Compare(v.Must(v.NewVersion(ver)))
+}
+
+func (cr *PerconaXtraDBCluster) AuditLogManaged() bool {
+	auditLog := cr.Spec.PXC.AuditLog
+	return auditLog != nil && auditLog.Enabled
 }
 
 // MySQL defaults for SOURCE_RETRY_COUNT and SOURCE_CONNECT_RETRY. The

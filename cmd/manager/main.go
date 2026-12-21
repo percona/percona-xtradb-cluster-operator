@@ -35,6 +35,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/apis"
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/controller"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/controller/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
@@ -82,6 +83,10 @@ func main() {
 
 	setupLog.Info("Manager starting up", "gitCommit", GitCommit, "gitBranch", GitBranch,
 		"buildTime", BuildTime, "goVersion", runtime.Version(), "os", runtime.GOOS, "arch", runtime.GOARCH)
+
+	if pxc.ValidateTelemetryEnv() != nil {
+		setupLog.Info("Invalid DISABLE_TELEMETRY value, telemetry stays enabled", "value", os.Getenv("DISABLE_TELEMETRY"))
+	}
 
 	namespace, err := k8s.GetWatchNamespace()
 	if err != nil {
@@ -144,6 +149,12 @@ func main() {
 	err = configureGroupKindConcurrency(&options, envs)
 	if err != nil {
 		setupLog.Error(err, "failed to configure group kind concurrency")
+		os.Exit(1)
+	}
+
+	err = configureCacheSyncTimeout(&options, envs)
+	if err != nil {
+		setupLog.Error(err, "failed to configure cache sync timeout")
 		os.Exit(1)
 	}
 
@@ -269,6 +280,11 @@ type envConfig struct {
 	RenewDeadline    time.Duration `default:"10s" envconfig:"PXCO_LEADER_ELECTION_RENEW_DEADLINE"`
 	RetryPeriod      time.Duration `default:"2s" envconfig:"PXCO_LEADER_ELECTION_RETRY_PERIOD"`
 
+	// CacheSyncTimeout is the time limit to wait for syncing caches of the
+	// controllers. The controller-runtime default (2 minutes) may not be
+	// enough when the operator watches a large number of namespaces.
+	CacheSyncTimeout time.Duration `default:"2m" envconfig:"PXCO_CACHE_SYNC_TIMEOUT"`
+
 	FeatureGates string `envconfig:"PXCO_FEATURE_GATES"`
 
 	Workers *int `envconfig:"MAX_CONCURRENT_RECONCILES"`
@@ -339,5 +355,13 @@ func configureGroupKindConcurrency(options *ctrl.Options, envs *envConfig) error
 			options.Controller.GroupKindConcurrency[gk] = *envs.Workers
 		}
 	}
+	return nil
+}
+
+func configureCacheSyncTimeout(options *ctrl.Options, envs *envConfig) error {
+	if envs.CacheSyncTimeout <= 0 {
+		return fmt.Errorf("PXCO_CACHE_SYNC_TIMEOUT must be a positive duration: %s", envs.CacheSyncTimeout)
+	}
+	options.Controller.CacheSyncTimeout = envs.CacheSyncTimeout
 	return nil
 }

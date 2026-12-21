@@ -32,10 +32,10 @@ func TestAppContainer_HAProxy(t *testing.T) {
 						Image:             "test-image",
 						ImagePullPolicy:   corev1.PullIfNotPresent,
 						EnvVarsSecretName: "test-secret",
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 					},
@@ -56,10 +56,10 @@ func TestAppContainer_HAProxy(t *testing.T) {
 						Image:             "test-image",
 						ImagePullPolicy:   corev1.PullIfNotPresent,
 						EnvVarsSecretName: "test-secret",
-						LivenessProbes: corev1.Probe{
+						LivenessProbe: corev1.Probe{
 							TimeoutSeconds: 5,
 						},
-						ReadinessProbes: corev1.Probe{
+						ReadinessProbe: corev1.Probe{
 							TimeoutSeconds: 15,
 						},
 						ExtraPVCs: []api.ExtraPVC{

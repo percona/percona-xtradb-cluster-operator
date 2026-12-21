@@ -34,6 +34,18 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 	defer s.backupStatus.removeBackupConfig()
 
 	ctx := stream.Context()
+	backupPass, err := getUserPassword()
+	if err != nil {
+		logger.Error(err, "failed to get backup user password")
+		return errors.Wrap(err, "get backup user password")
+	}
+	g, gCtx := errgroup.WithContext(ctx)
+	xtrabackup, err := req.BackupConfig.NewXtrabackupCmd(
+		gCtx, users.Xtrabackup, backupPass, s.mysqlVersion, s.tableSpaceEncryptionEnabled, naming.CustomConfigMountPath)
+	if err != nil {
+		logger.Error(err, "failed to configure xtrabackup")
+		return errors.Wrap(err, "configure xtrabackup")
+	}
 
 	logger.Info("Checking if backup exists")
 	exists, err := s.backupExists(ctx, req.BackupConfig)
@@ -48,17 +60,6 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 		}
 	}
 
-	backupUser := users.Xtrabackup
-	backupPass, err := getUserPassword()
-	if err != nil {
-		logger.Error(err, "failed to get backup user password")
-		return errors.Wrap(err, "get backup user password")
-	}
-
-	g, gCtx := errgroup.WithContext(ctx)
-
-	xtrabackup := req.BackupConfig.NewXtrabackupCmd(
-		gCtx, backupUser, backupPass, s.mysqlVersion, s.tableSpaceEncryptionEnabled)
 	xbOut, err := xtrabackup.StdoutPipe()
 	if err != nil {
 		logger.Error(err, "xtrabackup stdout pipe failed")

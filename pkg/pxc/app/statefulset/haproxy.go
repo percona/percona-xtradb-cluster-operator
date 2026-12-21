@@ -167,17 +167,17 @@ func (c *HAProxy) AppContainer(ctx context.Context, _ client.Client, spec *api.P
 	if cr.CompareVersionWith("1.21.0") < 0 {
 		probe = app.LegacyProbe
 	}
-	appc.ReadinessProbe = probe(&cr.Spec.HAProxy.ReadinessProbes, rsCmd)
-	appc.LivenessProbe = probe(&cr.Spec.HAProxy.LivenessProbes, lsCmd)
+	appc.ReadinessProbe = probe(&cr.Spec.HAProxy.ReadinessProbe, rsCmd)
+	appc.LivenessProbe = probe(&cr.Spec.HAProxy.LivenessProbe, lsCmd)
 
 	probsEnvs := []corev1.EnvVar{
 		{
 			Name:  "LIVENESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(cr.Spec.HAProxy.LivenessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(cr.Spec.HAProxy.LivenessProbe.TimeoutSeconds),
 		},
 		{
 			Name:  "READINESS_CHECK_TIMEOUT",
-			Value: fmt.Sprint(cr.Spec.HAProxy.ReadinessProbes.TimeoutSeconds),
+			Value: fmt.Sprint(cr.Spec.HAProxy.ReadinessProbe.TimeoutSeconds),
 		},
 	}
 	appc.Env = append(appc.Env, probsEnvs...)

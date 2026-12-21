@@ -363,7 +363,7 @@ func (r *ReconcilePerconaXtraDBCluster) manageOperatorAdminUser(ctx context.Cont
 	if cr.CompareVersionWith("1.6.0") >= 0 {
 		addr = cr.Name + "-pxc-unready." + cr.Namespace + ":33062"
 	}
-	um, err := users.NewManager(addr, users.Root, string(secrets.Data[users.Root]), cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+	um, err := users.NewManager(addr, users.Root, string(secrets.Data[users.Root]), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 	if err != nil {
 		return errors.Wrap(err, "new users manager")
 	}
@@ -441,8 +441,8 @@ func (r *ReconcilePerconaXtraDBCluster) handleMonitorUser(ctx context.Context, c
 			}
 		}
 
-		if !ver.LessThan(mysql84) {
-			if err := r.grantMonitorUserAuditAdminPrivilege(ctx, internalSecrets, um); err != nil {
+		if annotation := monitorAuditAdminAnnotation(cr, ver); annotation != "" {
+			if err := r.grantMonitorUserAuditAdminPrivilege(ctx, internalSecrets, um, annotation); err != nil {
 				return errors.Wrap(err, "monitor user grant audit admin privilege")
 			}
 		}
@@ -650,6 +650,9 @@ func (r *ReconcilePerconaXtraDBCluster) updateXtrabackupUserGrant(ctx context.Co
 	log := logf.FromContext(ctx)
 
 	annotationName := "grant-for-1.15.0-xtrabackup-user"
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		annotationName = "grant-for-1.21.0-xtrabackup-user"
+	}
 	if secrets.Annotations[annotationName] == "done" {
 		return nil
 	}
@@ -669,7 +672,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateXtrabackupUserGrant(ctx context.Co
 		return errors.Wrap(err, "check mysql version")
 	}
 
-	err = um.Update1150XtrabackupUser(string(secrets.Data[users.Xtrabackup]), exemptFromMySQLPolicies)
+	err = um.Update1150XtrabackupUser(string(secrets.Data[users.Xtrabackup]), xtrabackupGrants(cr), exemptFromMySQLPolicies)
 	if err != nil {
 		return errors.Wrap(err, "update xtrabackup grant")
 	}
@@ -686,6 +689,13 @@ func (r *ReconcilePerconaXtraDBCluster) updateXtrabackupUserGrant(ctx context.Co
 
 	log.Info("User xtrabackup: granted privileges")
 	return nil
+}
+
+func xtrabackupGrants(cr *api.PerconaXtraDBCluster) []string {
+	if cr.CompareVersionWith("1.21.0") >= 0 {
+		return users.XtrabackupGrants()
+	}
+	return users.XtrabackupLegacyGrants()
 }
 
 func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Context, cr *api.PerconaXtraDBCluster, secrets, internalSecrets *corev1.Secret, actions *userUpdateActions) error {
@@ -1091,7 +1101,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateProxyUser(ctx context.Context, cr 
 	}
 
 	update := func(i int) error {
-		um, err := users.NewManager(cr.Name+"-proxysql-"+strconv.Itoa(i)+"."+cr.Name+"-proxysql-unready."+cr.Namespace+":6032", users.ProxyAdmin, string(internalSecrets.Data[users.ProxyAdmin]), cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+		um, err := users.NewManager(cr.Name+"-proxysql-"+strconv.Itoa(i)+"."+cr.Name+"-proxysql-unready."+cr.Namespace+":6032", users.ProxyAdmin, string(internalSecrets.Data[users.ProxyAdmin]), cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 		if err != nil {
 			return errors.Wrap(err, "new users manager")
 		}
@@ -1140,10 +1150,20 @@ func (r *ReconcilePerconaXtraDBCluster) grantMonitorUserPrivilege(ctx context.Co
 	return nil
 }
 
-func (r *ReconcilePerconaXtraDBCluster) grantMonitorUserAuditAdminPrivilege(ctx context.Context, internalSysSecretObj *corev1.Secret, um *users.Manager) error {
+func monitorAuditAdminAnnotation(cr *api.PerconaXtraDBCluster, ver *version.Version) string {
+	switch {
+	case !ver.LessThan(mysql84):
+		return "grant-for-1.20.0-audit-admin"
+	case !ver.LessThan(mysql80) && cr.CompareVersionWith("1.21.0") >= 0:
+		return "grant-for-1.21.0-audit-admin"
+	default:
+		return ""
+	}
+}
+
+func (r *ReconcilePerconaXtraDBCluster) grantMonitorUserAuditAdminPrivilege(ctx context.Context, internalSysSecretObj *corev1.Secret, um *users.Manager, annotationName string) error {
 	log := logf.FromContext(ctx)
 
-	annotationName := "grant-for-1.20.0-audit-admin"
 	if internalSysSecretObj.Annotations[annotationName] == "done" {
 		return nil
 	}
@@ -1183,7 +1203,7 @@ func getUserManager(cr *api.PerconaXtraDBCluster, secrets *corev1.Secret) (*user
 		addr = cr.Name + "-pxc-unready." + cr.Namespace + ":33062"
 	}
 
-	um, err := users.NewManager(addr, pxcUser, pxcPass, cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+	um, err := users.NewManager(addr, pxcUser, pxcPass, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 	if err != nil {
 		return nil, errors.Wrap(err, "new users manager")
 	}

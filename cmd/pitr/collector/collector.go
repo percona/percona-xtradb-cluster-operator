@@ -26,10 +26,14 @@ import (
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/util/gtid"
 )
 
-const collectorPasswordPath = "/etc/mysql/mysql-users-secret/xtrabackup"
+const (
+	collectorPasswordPath = "/etc/mysql/mysql-users-secret/xtrabackup"
+	operatorPasswordPath  = "/etc/mysql/mysql-users-secret/operator"
+)
 
 var (
 	pxcBinlogCollectorBackupSuccess = prometheus.NewCounter(
@@ -101,7 +105,10 @@ type Collector struct {
 	pxcServiceName  string      // k8s service name for PXC, its for get correct host for connection
 	pxcUser         string      // user for connection to PXC
 	pxcPass         string      // password for connection to PXC
+	operatorPass    string      // password of the operator user, used to create the 8.0 collector functions
 	lastRun         lastRun     // what the last successful run read, to skip runs with nothing new
+	lastSetWritten  time.Time   // when the last-set objects were last written
+	lastSetPending  bool        // lastUploadedSet isn't in the last-set objects yet
 }
 
 // lastRun is the host the last successful run read binlogs from, and the
@@ -150,6 +157,13 @@ type BackupAzure struct {
 const (
 	lastSetFilePrefix string = "last-binlog-set-" // filename prefix for object where the last binlog set will be stored
 	gtidPostfix       string = "-gtid-set"        // filename postfix for files with GTID set
+
+	// GCS rejects more than about one write per second to the same object
+	// with 429 SlowDown, so the last-set objects are rewritten at most this often.
+	lastSetWriteInterval = time.Second
+	// lastSetFlushTimeout bounds the final last-set write of a run, which
+	// also runs after the run's context is done.
+	lastSetFlushTimeout = 10 * time.Second
 )
 
 func New(ctx context.Context, c Config) (*Collector, error) {
@@ -204,19 +218,20 @@ func New(ctx context.Context, c Config) (*Collector, error) {
 		return nil, errors.New("unknown STORAGE_TYPE")
 	}
 
-	file, err := os.Open(collectorPasswordPath)
+	pxcPass, err := os.ReadFile(collectorPasswordPath)
 	if err != nil {
-		return nil, errors.Wrap(err, "open file")
+		return nil, errors.Wrap(err, "read xtrabackup password")
 	}
-	pxcPass, err := io.ReadAll(file)
+	operatorPass, err := os.ReadFile(operatorPasswordPath)
 	if err != nil {
-		return nil, errors.Wrap(err, "read password")
+		return nil, errors.Wrap(err, "read operator password")
 	}
 
 	collector := &Collector{
 		storage:        s,
 		pxcUser:        c.PXCUser,
 		pxcPass:        string(pxcPass),
+		operatorPass:   string(operatorPass),
 		pxcServiceName: c.PXCServiceName,
 	}
 	collector.hosts = collector.pxcHosts()
@@ -284,7 +299,9 @@ func (c *Collector) CreateCollectorFunctions(ctx context.Context) error {
 	create := func(node string) error {
 		nodeArr := strings.Split(node, ":")
 		host := nodeArr[0]
-		db, err := pxc.NewPXC(host, c.pxcUser, c.pxcPass)
+		// CREATE FUNCTION ... SONAME needs INSERT on the whole mysql schema,
+		// which we keep off the xtrabackup user, so we connect as operator here.
+		db, err := pxc.NewPXC(host, users.Operator, c.operatorPass)
 		if err != nil {
 			return errors.Errorf("creating connection for host %s: %v", host, err)
 		}
@@ -860,6 +877,7 @@ func (c *Collector) CollectBinLogs(ctx context.Context, plan *uploadPlan) error 
 		return nil
 	}
 	c.lastUploadedSet = rp.lastUploaded
+	c.lastSetPending = false
 
 	start := rp.start
 	switch {
@@ -905,6 +923,11 @@ func (c *Collector) CollectBinLogs(ctx context.Context, plan *uploadPlan) error 
 
 		return errors.Wrap(updateTimelineFile(lastTs), "update timeline file")
 	})
+	// Also after a failure or a timeout, so that the binlogs uploaded before it
+	// aren't uploaded again.
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastSetFlushTimeout)
+	err = mergeErrors(err, c.flushLastSet(flushCtx))
+	cancel()
 	if err != nil {
 		return errors.Wrap(err, "upload binlogs")
 	}
@@ -965,11 +988,6 @@ func (c *Collector) manageBinlog(ctx context.Context, binlog pxc.Binlog) (err er
 
 	// Construct internal storage filename with timestamp, incremental number, and GTID md5 hash
 	binlogName := fmt.Sprintf("binlog_%s_%s_%x", binlogTmstmp, incrementalNum, md5.Sum([]byte(binlog.GTIDSet.Raw())))
-
-	var setBuffer bytes.Buffer
-	// no error handling because WriteString() always returns nil error
-	// nolint:errcheck
-	setBuffer.WriteString(binlog.GTIDSet.Raw())
 
 	tmpDir := os.TempDir() + "/"
 
@@ -1037,27 +1055,62 @@ func (c *Collector) manageBinlog(ctx context.Context, binlog pxc.Binlog) (err er
 		return errors.Wrap(err, "wait mysqlbinlog command error:"+errBuf.String())
 	}
 
-	err = c.storage.PutObject(ctx, binlogName+gtidPostfix, &setBuffer, int64(setBuffer.Len()))
+	setRaw := binlog.GTIDSet.Raw()
+	err = c.storage.PutObject(ctx, binlogName+gtidPostfix, strings.NewReader(setRaw), int64(len(setRaw)))
 	if err != nil {
 		return errors.Wrap(err, "put gtid-set object")
 	}
-	for _, gtidSet := range binlog.GTIDSet.List() {
-		// no error handling because WriteString() always returns nil error
-		// nolint:errcheck
-		setBuffer.WriteString(binlog.GTIDSet.Raw())
 
+	return c.writeLastSetThrottled(ctx, binlog.GTIDSet)
+}
+
+// writeLastSetThrottled notes set as the last uploaded GTID set and writes it
+// to the last-set objects, unless they were written less than
+// lastSetWriteInterval ago. flushLastSet writes what was left out.
+func (c *Collector) writeLastSetThrottled(ctx context.Context, set pxc.GTIDSet) error {
+	c.lastUploadedSet = set
+	c.lastSetPending = true
+	if time.Since(c.lastSetWritten) < lastSetWriteInterval {
+		return nil
+	}
+	return c.flushLastSet(ctx)
+}
+
+// flushLastSet stores the last uploaded GTID set under each of its source
+// UUIDs, so that the next run knows where to resume. Leaving it out for a
+// binlog only means that a restarted collector uploads that binlog again.
+// It waits until lastSetWriteInterval has passed since the last write.
+//
+// The objects are uploaded from seekable readers: the storage client retries
+// failed requests (e.g. 429 SlowDown) only when it can rewind the body.
+func (c *Collector) flushLastSet(ctx context.Context) error {
+	if !c.lastSetPending {
+		return nil
+	}
+
+	if wait := lastSetWriteInterval - time.Since(c.lastSetWritten); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return errors.Wrap(ctx.Err(), "wait to put last-set object")
+		case <-time.After(wait):
+		}
+	}
+
+	setRaw := c.lastUploadedSet.Raw()
+	for _, gtidSet := range c.lastUploadedSet.List() {
 		lastSetName := lastSetFilePrefix + strings.Split(gtidSet, ":")[0]
 
 		// remove any newline characters from the last set name
 		lastSetName = strings.ReplaceAll(lastSetName, "\n", "")
 		lastSetName = strings.ReplaceAll(lastSetName, "\r", "")
 
-		err = c.storage.PutObject(ctx, lastSetName, &setBuffer, int64(setBuffer.Len()))
+		err := c.storage.PutObject(ctx, lastSetName, strings.NewReader(setRaw), int64(len(setRaw)))
 		if err != nil {
 			return errors.Wrap(err, "put last-set object")
 		}
 	}
-	c.lastUploadedSet = binlog.GTIDSet
+	c.lastSetWritten = time.Now()
+	c.lastSetPending = false
 
 	return nil
 }

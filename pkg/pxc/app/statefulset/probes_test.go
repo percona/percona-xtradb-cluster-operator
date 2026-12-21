@@ -57,8 +57,8 @@ func TestAppContainer_UserProbeHandler(t *testing.T) {
 		return api.PodSpec{
 			Image:           "test-image",
 			ImagePullPolicy: corev1.PullIfNotPresent,
-			LivenessProbes:  corev1.Probe{ProbeHandler: h},
-			ReadinessProbes: corev1.Probe{ProbeHandler: h},
+			LivenessProbe:   corev1.Probe{ProbeHandler: h},
+			ReadinessProbe:  corev1.Probe{ProbeHandler: h},
 		}
 	}
 
@@ -112,8 +112,8 @@ func TestAppContainer_ProxySQL_UserProbeHandler(t *testing.T) {
 				PodSpec: api.PodSpec{
 					Image:           "test-image",
 					ImagePullPolicy: corev1.PullIfNotPresent,
-					LivenessProbes:  corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: tcpSocket}},
-					ReadinessProbes: corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: tcpSocket}},
+					LivenessProbe:   corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: tcpSocket}},
+					ReadinessProbe:  corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: tcpSocket}},
 				},
 			},
 		},

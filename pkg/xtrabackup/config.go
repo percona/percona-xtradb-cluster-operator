@@ -30,8 +30,15 @@ func BackupConfigForDestination(
 		VerifyTls:   backup.Status.VerifyTLS == nil || *backup.Status.VerifyTLS,
 	}
 
-	if backup.Spec.ContainerOptions != nil {
-		args := backup.Spec.ContainerOptions.Args
+	containerOptions := backup.Spec.ContainerOptions
+	if containerOptions == nil && cluster != nil && cluster.Spec.Backup != nil {
+		if s, ok := cluster.Spec.Backup.Storages[backup.Spec.StorageName]; ok && s != nil {
+			containerOptions = s.ContainerOptions
+		}
+	}
+
+	if containerOptions != nil {
+		args := containerOptions.Args
 		cfg.ContainerOptions = &xbscapi.ContainerOptions{
 			Args: &xbscapi.BackupContainerArgs{
 				Xtrabackup: args.Xtrabackup,

@@ -246,7 +246,7 @@ func incrReconciler(t *testing.T, objs ...client.Object) *ReconcilePerconaXtraDB
 		}).
 		Build()
 
-	return &ReconcilePerconaXtraDBClusterBackup{client: cl, scheme: scheme}
+	return &ReconcilePerconaXtraDBClusterBackup{client: cl, apiReader: cl, scheme: scheme}
 }
 
 func contextWithSidecarGate(t *testing.T, enabled bool) context.Context {

@@ -81,6 +81,7 @@ func newReconciler(ctx context.Context, mgr manager.Manager) (reconcile.Reconcil
 
 	return &ReconcilePerconaXtraDBClusterBackup{
 		client:                  mgr.GetClient(),
+		apiReader:               mgr.GetAPIReader(),
 		scheme:                  mgr.GetScheme(),
 		serverVersion:           sv,
 		clientcmd:               cli,
@@ -104,8 +105,9 @@ var _ reconcile.Reconciler = &ReconcilePerconaXtraDBClusterBackup{}
 type ReconcilePerconaXtraDBClusterBackup struct {
 	// This client, initialized using mgr.Client() above, is a split client
 	// that reads objects from the cache and writes to the apiserver
-	client client.Client
-	scheme *runtime.Scheme
+	client    client.Client
+	apiReader client.Reader
+	scheme    *runtime.Scheme
 
 	serverVersion           *version.ServerVersion
 	clientcmd               clientcmd.Client
@@ -379,8 +381,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) prepareStatus(
 	return nil
 }
 
-// createBackupJob builds and creates the backup Job from what prepareBackup
-// already decided. It must not resolve or record anything itself.
 func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterBackup,
@@ -395,6 +395,22 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 	}
 	if !k8sErrors.IsNotFound(err) {
 		return nil, errors.Wrap(err, "get backup job")
+	}
+
+	// The cache can lag behind a Job created by an earlier reconcile, and
+	// resolving the incremental LSN for a Job that already exists could fail a
+	// running backup. So a cache miss is confirmed with the apiserver.
+	// This only runs while the cache has no Job: before the Job is created,
+	// and briefly after until the cache catches up. From then on the cached
+	// read above returns early, and terminal backups never get here.
+	existing = &batchv1.Job{}
+	if err := r.apiReader.Get(ctx, client.ObjectKey{
+		Name:      naming.BackupJobName(cr.GetName()),
+		Namespace: cr.GetNamespace(),
+	}, existing); err == nil {
+		return existing, nil
+	} else if client.IgnoreNotFound(err) != nil {
+		return nil, errors.Wrap(err, "get backup job with apiReader")
 	}
 
 	bcp := backup.New(cluster)
@@ -1581,7 +1597,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupJob(
 	jobName := naming.BackupJobName(cr.Name)
 
 	job := new(batchv1.Job)
-
 	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: jobName}, job); err != nil {
 		return nil, err
 	}

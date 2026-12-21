@@ -14,6 +14,8 @@ import (
 
 	"github.com/pkg/errors"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,6 +38,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/binlogcollector"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
@@ -421,7 +424,11 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 					return batchv1.JobSpec{}, err
 				}
 			}
-			return xtrabackup.JobSpec(cr, cluster, job, initImage, node.FQDN, incrementalLSN)
+			sidecarTLS, err := xtrabackup.SidecarServesTLS(ctx, r.client, cluster.Namespace, node.Pod)
+			if err != nil {
+				return batchv1.JobSpec{}, errors.Wrapf(errTransient, "check the xtrabackup sidecar on %s: %v", node.Pod, err)
+			}
+			return xtrabackup.JobSpec(cr, cluster, job, initImage, node.FQDN, sidecarTLS, incrementalLSN)
 		}
 		return bcp.JobSpec(cr.Spec, cluster, job, initImage)
 	}
@@ -715,7 +722,12 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 		return nil, errors.Wrap(err, "get the xtrabackup user password")
 	}
 
-	client, closeConn, err := r.newXtrabackupClientFunc(ctx, node.FQDN, password)
+	creds, err := r.xtrabackupCredentials(ctx, cluster, node)
+	if err != nil {
+		return nil, errors.Wrap(err, "set up the connection to the xtrabackup sidecar")
+	}
+
+	client, closeConn, err := r.newXtrabackupClientFunc(ctx, node.FQDN, password, creds)
 	if err != nil {
 		return nil, errors.Wrapf(errTransient, "connect to the xtrabackup sidecar on %s: %v", node.FQDN, err)
 	}
@@ -747,6 +759,48 @@ func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupPassword(ctx context.Con
 		return "", errors.Errorf("secret %s has no password for user %s", name, users.Xtrabackup)
 	}
 	return password, nil
+}
+
+// xtrabackupCredentials returns TLS credentials when the sidecar on node serves
+// TLS, and plaintext ones when it doesn't.
+func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCredentials(
+	ctx context.Context,
+	cluster *api.PerconaXtraDBCluster,
+	node pxc.SourceNode,
+) (credentials.TransportCredentials, error) {
+	serves, err := xtrabackup.SidecarServesTLS(ctx, r.client, cluster.Namespace, node.Pod)
+	if err != nil {
+		return nil, errors.Wrapf(errTransient, "check the xtrabackup sidecar on %s: %v", node.Pod, err)
+	}
+	if !serves {
+		return insecure.NewCredentials(), nil
+	}
+
+	ca, err := r.xtrabackupCA(ctx, cluster)
+	if err != nil {
+		return nil, errors.Wrap(err, "get the CA for the xtrabackup sidecar")
+	}
+	creds, err := xbscapi.ClientTLS(ca, node.FQDN)
+	if err != nil {
+		return nil, errors.Wrap(err, "set up TLS")
+	}
+	return creds, nil
+}
+
+// xtrabackupCA returns the CA the sidecar's certificate is signed with. It's
+// nil when the secret has no ca.crt, which some issuers leave out.
+func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCA(ctx context.Context, cluster *api.PerconaXtraDBCluster) ([]byte, error) {
+	name := cluster.Spec.PXC.SSLInternalSecretName
+
+	secret := new(corev1.Secret)
+	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, secret); err != nil {
+		if k8sErrors.IsNotFound(err) {
+			return nil, errors.Wrapf(err, "get secret %s", name)
+		}
+		return nil, errors.Wrapf(errTransient, "get secret %s: %v", name, err)
+	}
+
+	return secret.Data["ca.crt"], nil
 }
 
 // transientRPC reports whether a call failed on the way out rather than on its

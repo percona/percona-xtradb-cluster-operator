@@ -40,6 +40,8 @@ const (
 
 const (
 	ContainerNamePXC = "pxc"
+	// ContainerNameXtrabackup is the xtrabackup sidecar in PXC pods.
+	ContainerNameXtrabackup = "xtrabackup"
 )
 
 const (

@@ -23,6 +23,7 @@ func JobSpec(
 	job *batchv1.Job,
 	initImage string,
 	primaryPodHost string,
+	sidecarTLS bool,
 	incrementalLSN string,
 ) (batchv1.JobSpec, error) {
 	var volumeMounts []corev1.VolumeMount
@@ -42,12 +43,21 @@ func JobSpec(
 			MountPath: naming.BinVolumeMountPath,
 		},
 	)
+	if sidecarTLS {
+		volumes = append(volumes, sidecarCAVolume(cluster))
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+			Name:      sidecarCAVolumeName,
+			MountPath: naming.XtrabackupCAMountPath,
+			ReadOnly:  true,
+		})
+	}
+
 	spec := backup.Spec
 	storage := cluster.Spec.Backup.Storages[backup.Spec.StorageName]
 	var initContainers []corev1.Container
 	initContainers = append(initContainers, statefulset.BackupInitContainer(cluster, initImage, storage.ContainerSecurityContext))
 
-	envs, err := xtrabackupJobEnvVars(cluster, backup, storage, primaryPodHost, incrementalLSN)
+	envs, err := xtrabackupJobEnvVars(cluster, backup, storage, primaryPodHost, sidecarTLS, incrementalLSN)
 	if err != nil {
 		return batchv1.JobSpec{}, errors.Wrap(err, "failed to get xtrabackup job env vars")
 	}
@@ -103,6 +113,7 @@ func xtrabackupJobEnvVars(
 	backup *pxcv1.PerconaXtraDBClusterBackup,
 	storage *pxcv1.BackupStorageSpec,
 	primaryPodHost string,
+	sidecarTLS bool,
 	incrementalLSN string,
 ) ([]corev1.EnvVar, error) {
 	envs := []corev1.EnvVar{
@@ -134,6 +145,13 @@ func xtrabackupJobEnvVars(
 		envs = append(envs, backup.Spec.ContainerOptions.GetEnvVar(cluster, backup.Spec.StorageName)...)
 	}
 
+	if sidecarTLS {
+		envs = append(envs, corev1.EnvVar{
+			Name:  naming.EnvXtrabackupTLSDir,
+			Value: naming.XtrabackupCAMountPath,
+		})
+	}
+
 	if backup.GetType() == pxcv1.BackupTypeIncremental && cluster.CompareVersionWith("1.21.0") >= 0 {
 		if incrementalLSN == "" {
 			return nil, errors.Errorf("incremental backup %s/%s has no starting LSN", backup.GetNamespace(), backup.GetName())
@@ -145,4 +163,19 @@ func xtrabackupJobEnvVars(
 	}
 
 	return envs, nil
+}
+
+const sidecarCAVolumeName = "ssl-internal-ca"
+
+// sidecarCAVolume has the CA from the cluster's internal TLS secret, to check
+// the sidecar's certificate with. The job only needs the CA, so the key isn't
+// mounted.
+//
+// It's optional because some issuers don't fill in ca.crt. PXC works without
+// it too. The job then checks the certificate against the system and
+// Kubernetes CAs, see api.ClientTLS. It never falls back to plaintext.
+func sidecarCAVolume(cluster *pxcv1.PerconaXtraDBCluster) corev1.Volume {
+	volume := app.GetSecretVolumes(sidecarCAVolumeName, cluster.Spec.PXC.SSLInternalSecretName, true)
+	volume.Secret.Items = []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}
+	return volume
 }

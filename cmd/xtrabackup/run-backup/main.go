@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
@@ -40,9 +43,14 @@ func main() {
 		log.Fatalf("%s environment variable is not set", naming.EnvXtrabackupUserPassword)
 	}
 
+	creds, err := transportCredentials(os.Getenv(naming.EnvXtrabackupTLSDir), serverHost)
+	if err != nil {
+		log.Fatalf("Failed to set up TLS: %v", err)
+	}
+
 	connUrl := fmt.Sprintf("%s:%d", serverHost, xbscserver.DefaultPort)
 	conn, err := grpc.NewClient(connUrl,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(creds),
 		xbscapi.WithUser(users.Xtrabackup, password),
 	)
 	if err != nil {
@@ -60,6 +68,27 @@ func main() {
 		log.Fatalf("Backup failed: %v", err)
 	}
 	log.Println("Backup created successfully")
+}
+
+// transportCredentials returns TLS credentials with the CA in tlsDir, or
+// plaintext when tlsDir is empty. Without ca.crt in tlsDir, ClientTLS uses the
+// system and Kubernetes CAs.
+func transportCredentials(tlsDir, host string) (credentials.TransportCredentials, error) {
+	if tlsDir == "" {
+		return insecure.NewCredentials(), nil
+	}
+	ca, err := os.ReadFile(filepath.Join(tlsDir, "ca.crt"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read CA: %w", err)
+	}
+	if len(ca) == 0 {
+		log.Printf("No CA in %s, checking the server certificate with the system and Kubernetes CAs", tlsDir)
+	}
+	creds, err := xbscapi.ClientTLS(ca, host)
+	if err != nil {
+		return nil, fmt.Errorf("load CA from %s: %w", tlsDir, err)
+	}
+	return creds, nil
 }
 
 // runBackup requests the backup, waits for it and prints the sidecar's log.

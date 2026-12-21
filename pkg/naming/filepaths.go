@@ -18,4 +18,9 @@ const (
 	BackupLogDir              = "/var/log/xtrabackup"
 	MySQLUsersSecretMountPath = "/etc/mysql/mysql-users-secret"
 	CustomConfigMountPath     = "/etc/xtrabackup/pxc-config"
+	SSLInternalMountPath      = "/etc/mysql/ssl-internal"
+	// XtrabackupCAMountPath has the CA the backup job checks the sidecar with.
+	// Backup jobs already mount the whole ssl-internal secret at
+	// SSLInternalMountPath, see backup.appendStorageSecret.
+	XtrabackupCAMountPath = "/etc/mysql/xtrabackup-ca"
 )

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +31,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxctls"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
@@ -41,6 +43,8 @@ const (
 	incrBaseLeaf      = "cluster1-2026-11-03-10:00:00-full"
 	incrBaseDest      = "s3://bucket/prefix/" + incrBaseLeaf
 	incrBaseSourcePod = "cluster1-pxc-1"
+	// incrSSLInternalSecret has the CA the sidecar's certificate is signed with.
+	incrSSLInternalSecret = "cluster1-ssl-internal"
 )
 
 var incrStartedAt = time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC)
@@ -61,6 +65,9 @@ func incrCluster(crVersion string, allowParallel bool) *api.PerconaXtraDBCluster
 		ObjectMeta: metav1.ObjectMeta{Name: incrClusterName, Namespace: incrNamespace},
 		Spec: api.PerconaXtraDBClusterSpec{
 			CRVersion: crVersion,
+			PXC: &api.PXCSpec{
+				PodSpec: &api.PodSpec{SSLInternalSecretName: incrSSLInternalSecret},
+			},
 			Backup: &api.BackupSpec{
 				AllowParallel: ptr.To(allowParallel),
 				Storages:      map[string]*api.BackupStorageSpec{incrStorageName: incrS3Storage()},
@@ -205,6 +212,8 @@ type stubSidecar struct {
 	seen []string
 	// password is the one the operator connected with.
 	password string
+	// creds are the transport credentials the operator connected with.
+	creds credentials.TransportCredentials
 }
 
 func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfoRequest, _ ...grpc.CallOption) (*xbscapi.BackupInfo, error) {
@@ -220,9 +229,36 @@ func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfo
 }
 
 func stubSidecarFunc(stub *stubSidecar) xtrabackup.NewClientFunc {
-	return func(_ context.Context, _, password string) (xtrabackup.Client, func() error, error) {
+	return func(_ context.Context, _, password string, creds credentials.TransportCredentials) (xtrabackup.Client, func() error, error) {
 		stub.password = password
+		stub.creds = creds
 		return stub, func() error { return nil }, nil
+	}
+}
+
+// testCA is a CA in PEM, as in the cluster's ssl-internal secret.
+var testCA = func() func(t *testing.T) []byte {
+	ca := sync.OnceValues(func() ([]byte, error) {
+		ca, _, _, err := pxctls.Issue([]string{"*." + incrClusterName + "-pxc"}, true, true)
+		return ca, err
+	})
+	return func(t *testing.T) []byte {
+		t.Helper()
+		pem, err := ca()
+		require.NoError(t, err)
+		return pem
+	}
+}()
+
+// sidecarPod is a PXC pod whose xtrabackup sidecar serves TLS or not.
+func sidecarPod(name string, tls bool) *corev1.Pod {
+	sidecar := corev1.Container{Name: naming.ContainerNameXtrabackup}
+	if tls {
+		sidecar.Env = []corev1.EnvVar{{Name: naming.EnvXtrabackupTLSDir, Value: naming.SSLInternalMountPath}}
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: incrNamespace},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: naming.ContainerNamePXC}, sidecar}},
 	}
 }
 
@@ -775,6 +811,9 @@ func TestIncrementalStartLSN(t *testing.T) {
 		sidecar         *stubSidecar
 		expectTransient bool
 		noUserSecret    bool
+		noCASecret      bool
+		// plaintextSidecar is a source pod whose sidecar doesn't serve TLS yet.
+		plaintextSidecar bool
 		// expected is the predecessor the sidecar should be asked about;
 		// empty means no predecessor, so no LSN and no call at all.
 		expected    string
@@ -879,6 +918,28 @@ func TestIncrementalStartLSN(t *testing.T) {
 			noUserSecret: true,
 			expectedErr:  "get secret internal-" + incrClusterName,
 		},
+		"a missing CA secret fails the backup": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			noCASecret:  true,
+			expectedErr: "get secret " + incrSSLInternalSecret,
+		},
+		// The pod hasn't restarted since TLS was turned on, so its sidecar
+		// still speaks plaintext.
+		"a sidecar without TLS is reached without TLS": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			plaintextSidecar: true,
+			expected:         "prefix/" + incrBaseLeaf,
+		},
 		"a sidecar that times out is retried too": {
 			cr: incrBackup("incr-1",
 				withBackupType(api.BackupTypeIncremental),
@@ -954,12 +1015,21 @@ func TestIncrementalStartLSN(t *testing.T) {
 					Data:       map[string][]byte{users.Xtrabackup: []byte("xb-password")},
 				})
 			}
+			if !tt.noCASecret {
+				objs = append(objs, &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: incrSSLInternalSecret, Namespace: incrNamespace},
+					Data:       map[string][]byte{"ca.crt": testCA(t)},
+				})
+			}
 			objs = append(objs, tt.chain...)
 
 			// prepareStatus pins the source node before the job is built, so by
 			// the time this runs there is always one.
 			if tt.cr.GetType() == api.BackupTypeIncremental && tt.cr.Status.SourcePod == "" {
 				withSourcePod(incrBaseSourcePod)(tt.cr)
+			}
+			if pod := tt.cr.Status.SourcePod; pod != "" {
+				objs = append(objs, sidecarPod(pod, !tt.plaintextSidecar))
 			}
 
 			r := incrReconciler(t, objs...)
@@ -1002,6 +1072,11 @@ func TestIncrementalStartLSN(t *testing.T) {
 			// other member of the chain.
 			assert.Equal(t, []string{tt.expected}, sidecar.seen)
 			assert.Equal(t, "xb-password", sidecar.password)
+			expectedProtocol := "tls"
+			if tt.plaintextSidecar {
+				expectedProtocol = "insecure"
+			}
+			assert.Equal(t, expectedProtocol, sidecar.creds.Info().SecurityProtocol)
 		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-logr/logr"
 	goversion "github.com/hashicorp/go-version"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 	"github.com/pkg/errors"
@@ -61,11 +62,22 @@ func NewGRPCServer() (*grpc.Server, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "create app server")
 	}
-	return newGRPCServer(app, zap.New().WithName("xtrabackup-server"), getUserPassword), nil
+	log := zap.New().WithName("xtrabackup-server")
+
+	var opts []grpc.ServerOption
+	if dir := os.Getenv(naming.EnvXtrabackupTLSDir); dir != "" {
+		creds, err := serverTLS(dir)
+		if err != nil {
+			return nil, errors.Wrap(err, "set up TLS")
+		}
+		opts = append(opts, grpc.Creds(creds))
+		log.Info("Serving TLS", "dir", dir)
+	}
+	return newGRPCServer(app, log, getUserPassword, opts...), nil
 }
 
-func newGRPCServer(app api.XtrabackupServiceServer, log logr.Logger, getPassword passwordFunc) *grpc.Server {
-	server := grpc.NewServer(serverOptions(log, getPassword)...)
+func newGRPCServer(app api.XtrabackupServiceServer, log logr.Logger, getPassword passwordFunc, opts ...grpc.ServerOption) *grpc.Server {
+	server := grpc.NewServer(append(serverOptions(log, getPassword), opts...)...)
 	api.RegisterXtrabackupServiceServer(server, app)
 	return server
 }

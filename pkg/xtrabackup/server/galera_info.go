@@ -19,22 +19,14 @@ type BackupMeta struct {
 	ClusterUUID string `json:"cluster_uuid"`
 }
 
-func (s *appServer) writeBackupMetaFile(ctx context.Context, cfg *api.BackupConfig, password string) error {
+func (s *appServer) writeBackupMetaFile(ctx context.Context, cfg *api.BackupConfig, clusterUUID string) error {
 	// Write the cluster UUID into the metadata file.
 	// Technically this info can be provided by pxb by setting --galera-info.
 	// But we use backup locks which causes this flag to be ignored.
 	// Disabling backup locks degrades performance, hence we write our own file.
 	// This will be used in PITR to determine the timeline identity of the backup.
-	uuid, err := readWsrepClusterStateUUID(ctx, password)
-	if err != nil {
-		return errors.Wrap(err, "read wsrep_cluster_state_uuid")
-	}
-	if uuid == "" {
-		return errors.New("wsrep_cluster_state_uuid is empty")
-	}
-
 	meta := BackupMeta{
-		ClusterUUID: uuid,
+		ClusterUUID: clusterUUID,
 	}
 
 	data, err := json.Marshal(meta)
@@ -89,7 +81,11 @@ func readWsrepClusterStateUUID(ctx context.Context, password string) (string, er
 	if err != nil {
 		return "", errors.Wrap(err, "query wsrep_cluster_state_uuid")
 	}
-	return strings.TrimSpace(uuid), nil
+	uuid = strings.TrimSpace(uuid)
+	if uuid == "" {
+		return "", errors.New("wsrep_cluster_state_uuid is empty")
+	}
+	return uuid, nil
 }
 
 // readServerUUID returns the server_uuid of the mysqld beside this sidecar.

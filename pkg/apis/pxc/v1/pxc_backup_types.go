@@ -266,7 +266,8 @@ func (status *PXCBackupStatus) GetStorageType(cluster *PerconaXtraDBCluster) Bac
 }
 
 const (
-	BackupConditionPITRReady = "PITRReady"
+	BackupConditionPITRReady        = "PITRReady"
+	BackupConditionPasswordMismatch = "XtrabackupPasswordMismatch"
 )
 
 type PXCBackupState string

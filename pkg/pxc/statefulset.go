@@ -15,6 +15,8 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 )
 
 // StatefulSet returns StatefulSet according to app to podSpec provided.
@@ -77,11 +79,16 @@ func StatefulSet(
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		})
+		if cr.CompareVersionWith("1.21.0") >= 0 {
+			userVolume := app.GetSecretVolumes(naming.XtrabackupUserSecretVolumeName, naming.InternalSecretName(cr), false)
+			userVolume.Secret.Items = []corev1.KeyToPath{{Key: users.Xtrabackup, Path: users.Xtrabackup}}
+			pod.Volumes = append(pod.Volumes, userVolume)
+		}
 	}
 
 	pmmC, err := sfs.PMMContainer(ctx, cl, cr.Spec.PMM, secret, cr)
 	if err != nil {
-		log.Error(err, "pmm container error", "secrets", cr.Spec.SecretsName, "internalSecrets", "internal-"+cr.Name)
+		log.Error(err, "pmm container error", "secrets", cr.Spec.SecretsName, "internalSecrets", naming.InternalSecretName(cr))
 	}
 	if pmmC != nil {
 		pod.Containers = append(pod.Containers, *pmmC)

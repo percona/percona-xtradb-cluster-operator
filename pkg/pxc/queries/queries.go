@@ -110,6 +110,10 @@ func New(ctx context.Context, client client.Client, namespace, secretName, user,
 	}, nil
 }
 
+func NewFromDB(db *sql.DB) Database {
+	return Database{db: db}
+}
+
 func (p *Database) CurrentReplicationChannels() ([]string, error) {
 	rows, err := p.db.Query(`SELECT DISTINCT(Channel_name) from replication_asynchronous_connection_failover`)
 	if err != nil {

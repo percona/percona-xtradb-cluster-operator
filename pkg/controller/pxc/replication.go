@@ -236,15 +236,8 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileReplication(ctx context.Context
 		return errors.Wrap(err, "get secrets")
 	}
 
-	if _, ok := sysUsersSecretObj.Annotations[naming.AnnotationReplicationChannelPassOutdated]; ok {
-		err = handleReplicaPasswordChange(primaryDB, string(sysUsersSecretObj.Data[users.Replication]))
-		if err != nil {
-			return errors.Wrap(err, "failed to change replication password")
-		}
-		err = k8s.DeannotateObject(ctx, r.client, &sysUsersSecretObj, naming.AnnotationReplicationChannelPassOutdated)
-		if err != nil {
-			return errors.Wrapf(err, "remove %s annotation from internal users secret", naming.AnnotationReplicationChannelPassOutdated)
-		}
+	if err := r.syncReplicationChannelPassword(ctx, primaryDB, &sysUsersSecretObj); err != nil {
+		return errors.Wrap(err, "sync replication channel password")
 	}
 
 	authPluginVar := "default_authentication_plugin"
@@ -284,6 +277,19 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileReplication(ctx context.Context
 	}
 
 	return r.updateStatus(ctx, cr, false, nil)
+}
+
+func (r *ReconcilePerconaXtraDBCluster) syncReplicationChannelPassword(ctx context.Context, db queries.Database, internalSecrets *corev1.Secret) error {
+	if _, ok := internalSecrets.Annotations[naming.AnnotationReplicationChannelPassOutdated]; !ok {
+		return nil
+	}
+
+	if err := handleReplicaPasswordChange(db, string(internalSecrets.Data[users.Replication])); err != nil {
+		return errors.Wrap(err, "failed to change replication password")
+	}
+
+	err := k8s.DeannotateObject(ctx, r.client, internalSecrets, naming.AnnotationReplicationChannelPassOutdated)
+	return errors.Wrap(err, "remove outdated channel password annotation from internal users secret")
 }
 
 func handleReplicaPasswordChange(db queries.Database, newPass string) error {

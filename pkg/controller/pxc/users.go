@@ -442,7 +442,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleMonitorUser(ctx context.Context, c
 			return err
 		}
 
-		um, err := getUserManager(cr, internalSecrets)
+		um, err := r.getUserManager(cr, internalSecrets)
 		if err != nil {
 			return err
 		}
@@ -741,7 +741,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateXtrabackupUserGrant(ctx context.Co
 		return nil
 	}
 
-	um, err := getUserManager(cr, secrets)
+	um, err := r.getUserManager(cr, secrets)
 	if err != nil {
 		return err
 	}
@@ -907,7 +907,7 @@ func (r *ReconcilePerconaXtraDBCluster) manageReplicationUser(ctx context.Contex
 		return nil
 	}
 
-	um, err := getUserManager(cr, secrets)
+	um, err := r.getUserManager(cr, secrets)
 	if err != nil {
 		return err
 	}
@@ -1097,7 +1097,7 @@ func (r *ReconcilePerconaXtraDBCluster) syncPXCUsersWithProxySQL(ctx context.Con
 }
 
 func (r *ReconcilePerconaXtraDBCluster) updateUserPassWithRetention(ctx context.Context, cr *api.PerconaXtraDBCluster, internalSecrets *corev1.Secret, user *users.SysUser) error {
-	um, err := getUserManager(cr, internalSecrets)
+	um, err := r.getUserManager(cr, internalSecrets)
 	if err != nil {
 		return err
 	}
@@ -1116,7 +1116,7 @@ func (r *ReconcilePerconaXtraDBCluster) updateUserPassWithRetention(ctx context.
 }
 
 func (r *ReconcilePerconaXtraDBCluster) discardOldPassword(ctx context.Context, cr *api.PerconaXtraDBCluster, internalSecrets *corev1.Secret, user *users.SysUser) error {
-	um, err := getUserManager(cr, internalSecrets)
+	um, err := r.getUserManager(cr, internalSecrets)
 	if err != nil {
 		return err
 	}
@@ -1135,7 +1135,7 @@ func (r *ReconcilePerconaXtraDBCluster) discardOldPassword(ctx context.Context, 
 }
 
 func (r *ReconcilePerconaXtraDBCluster) isOldPasswordDiscarded(ctx context.Context, cr *api.PerconaXtraDBCluster, secrets *corev1.Secret, user *users.SysUser) (bool, error) {
-	um, err := getUserManager(cr, secrets)
+	um, err := r.getUserManager(cr, secrets)
 	if err != nil {
 		return false, err
 	}
@@ -1302,7 +1302,7 @@ func (r *ReconcilePerconaXtraDBCluster) grantMonitorUserAuditAdminPrivilege(ctx 
 	return nil
 }
 
-func getUserManager(cr *api.PerconaXtraDBCluster, secrets *corev1.Secret) (*users.Manager, error) {
+func (r *ReconcilePerconaXtraDBCluster) getUserManager(cr *api.PerconaXtraDBCluster, secrets *corev1.Secret) (*users.Manager, error) {
 	pxcUser := users.Root
 	pxcPass := string(secrets.Data[users.Root])
 	if _, ok := secrets.Data[users.Operator]; ok {
@@ -1319,7 +1319,7 @@ func getUserManager(cr *api.PerconaXtraDBCluster, secrets *corev1.Secret) (*user
 		addr = cr.Name + "-pxc-unready." + cr.Namespace + ":33062"
 	}
 
-	um, err := users.NewManager(addr, pxcUser, pxcPass, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
+	um, err := r.newUserManager(addr, pxcUser, pxcPass, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 	if err != nil {
 		return nil, errors.Wrap(err, "new users manager")
 	}
@@ -1348,7 +1348,7 @@ func (r *ReconcilePerconaXtraDBCluster) exemptUserFromPasswordPolicies(ctx conte
 		return nil
 	}
 
-	um, err := getUserManager(cr, internalSecrets)
+	um, err := r.getUserManager(cr, internalSecrets)
 	if err != nil {
 		return err
 	}

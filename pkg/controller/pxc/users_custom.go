@@ -47,7 +47,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileCustomUsers(ctx context.Context
 		return errors.Wrap(err, "get internal sys users secret")
 	}
 
-	um, err := getUserManager(cr, &internalSecrets)
+	um, err := r.getUserManager(cr, &internalSecrets)
 	if err != nil {
 		return err
 	}

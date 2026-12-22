@@ -426,7 +426,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 		pvc.Spec = *storage.Volume.PersistentVolumeClaim
 	}
 
-	incrementalLSN, err := r.incrementalStartLSN(ctx, cr, cluster)
+	incrementalLSN, err := r.incrementalStartLSN(ctx, cr, cluster, storage)
 	if err != nil {
 		return nil, errors.Wrap(err, "resolve where the incremental backup starts")
 	}
@@ -638,11 +638,13 @@ func (r *ReconcilePerconaXtraDBClusterBackup) setIncrementalBase(
 
 var errTransient = errors.New("could not be reached")
 
-// resolves the starting LSN for an incremental backup based on its predecessor in the backup chain.
+// incrementalStartLSN resolves the LSN an incremental backup starts from: the
+// to_lsn of the backup it continues in its chain.
 func (r *ReconcilePerconaXtraDBClusterBackup) incrementalStartLSN(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterBackup,
 	cluster *api.PerconaXtraDBCluster,
+	storage *api.BackupStorageSpec,
 ) (string, error) {
 	if cr.GetType() != api.BackupTypeIncremental {
 		return "", nil
@@ -652,42 +654,14 @@ func (r *ReconcilePerconaXtraDBClusterBackup) incrementalStartLSN(
 		return "", errors.Errorf("incremental backup %s/%s has no destination recorded", cr.GetNamespace(), cr.GetName())
 	}
 
-	baseDest := cr.Status.Destination.IncrementalBaseDestination()
-	predecessor := baseDest.PathWithoutBucket()
-
-	// Do not allow extending a chain that has a failed member.
-	// The restore cannot check the backup CR when resolving each increment, as it needs to work with backupSource as well.
-	// If an incremental is marked failed after all backup files were uploaded, it could result in 2 incrmentals with
-	// overlapping deltas. The restore cannot check this and will fail.
-	failed, err := backup.HasFailedChainMember(ctx, r.client, cr)
+	predecessor, err := r.chainPredecessor(ctx, cr, cluster, storage)
 	if err != nil {
-		return "", errors.Wrap(err, "check for failed backups in chain")
-	}
-	if failed {
-		return "", errors.Errorf(
-			"a backup in the chain of %s/%s is not succeeded, so this chain cannot be extended: delete the failed backup, or take a full backup to start a new chain",
-			cr.GetNamespace(), cr.GetName())
+		return "", err
 	}
 
-	last, err := backup.GetLatestIncrementalBackupInChain(ctx, r.client, cr)
-	switch {
-	case errors.Is(err, backup.ErrNoIncrementalBackupFound):
-		// The chain is still empty, so the delta starts from the base.
-	case err != nil:
-		return "", errors.Wrap(err, "get latest incremental backup in chain")
-	default:
-		if !last.DeletionTimestamp.IsZero() {
-			return "", errors.Errorf(
-				"the newest backup in this chain, %s/%s, is being deleted; wait for it to go or take a full backup to start a new chain",
-				last.GetNamespace(), last.GetName())
-		}
-
-		if last.Status.Destination == "" {
-			return "", errors.Errorf("backup %s/%s succeeded but has no destination recorded",
-				last.GetNamespace(), last.GetName())
-		}
-
-		predecessor = last.Status.Destination.PathWithoutBucket()
+	if predecessor.Status.Destination == "" {
+		return "", errors.Errorf("backup %s/%s has no destination recorded",
+			predecessor.GetNamespace(), predecessor.GetName())
 	}
 
 	info, err := r.getBackupInfo(ctx, cr, cluster, predecessor)
@@ -696,39 +670,90 @@ func (r *ReconcilePerconaXtraDBClusterBackup) incrementalStartLSN(
 	}
 
 	if info.GetToLsn() == "" {
-		return "", errors.Errorf("backup %s reported an empty to_lsn", predecessor)
+		return "", errors.Errorf("backup %s/%s reported an empty to_lsn",
+			predecessor.GetNamespace(), predecessor.GetName())
 	}
 
 	// An SST or restore can change the LSN history, so make sure that the
 	// server_uuid is the same as when the backup was taken.
 	if info.GetBackupServerUuid() != info.GetNodeServerUuid() {
 		return "", errors.Errorf(
-			"backup %s was taken from server_uuid %s but %s now reports %s, so that node's data has been replaced since: take a full backup to start a new chain",
-			predecessor, info.GetBackupServerUuid(), cr.Status.SourcePod, info.GetNodeServerUuid())
+			"backup %s/%s was taken from server_uuid %s but %s now reports %s, so that node's data has been replaced since: take a full backup to start a new chain",
+			predecessor.GetNamespace(), predecessor.GetName(), info.GetBackupServerUuid(), cr.Status.SourcePod, info.GetNodeServerUuid())
 	}
 
 	logf.FromContext(ctx).Info("Incremental backup starts from the end of its predecessor",
 		"namespace", cr.GetNamespace(),
 		"name", cr.GetName(),
-		"predecessor", predecessor,
+		"predecessor", predecessor.GetName(),
 		"fromLSN", info.GetToLsn(),
 		"sourcePod", cr.Status.SourcePod)
 
 	return info.GetToLsn(), nil
 }
 
+// chainPredecessor returns the backup that the incremental cr continues: the
+// newest succeeded incremental in its chain, or its base when there is none
+// yet. It refuses a chain that cannot be extended.
+func (r *ReconcilePerconaXtraDBClusterBackup) chainPredecessor(
+	ctx context.Context,
+	cr *api.PerconaXtraDBClusterBackup,
+	cluster *api.PerconaXtraDBCluster,
+	storage *api.BackupStorageSpec,
+) (*api.PerconaXtraDBClusterBackup, error) {
+	// Do not allow extending a chain that has a failed member.
+	// The restore cannot check the backup CR when resolving each increment, as it needs to work with backupSource as well.
+	// If an incremental is marked failed after all backup files were uploaded, it could result in 2 incrmentals with
+	// overlapping deltas. The restore cannot check this and will fail.
+	failed, err := backup.HasFailedChainMember(ctx, r.client, cr)
+	if err != nil {
+		return nil, errors.Wrap(err, "check for failed backups in chain")
+	}
+	if failed {
+		return nil, errors.Errorf(
+			"a backup in the chain of %s/%s is not succeeded, so this chain cannot be extended: delete the failed backup, or take a full backup to start a new chain",
+			cr.GetNamespace(), cr.GetName())
+	}
+
+	last, err := backup.GetLatestIncrementalBackupInChain(ctx, r.client, cr)
+	switch {
+	case errors.Is(err, backup.ErrNoIncrementalBackupFound):
+		// The chain is still empty, so the delta starts from the base.
+		base, err := backup.GetBackupByDestinationLeaf(ctx, r.client, cluster, storage,
+			cr.GetAnnotations()[naming.AnnotationBaseBackupName])
+		if err != nil {
+			return nil, errors.Wrapf(err, "get the base backup of %s/%s", cr.GetNamespace(), cr.GetName())
+		}
+		return base, nil
+	case err != nil:
+		return nil, errors.Wrap(err, "get latest incremental backup in chain")
+	}
+
+	if !last.DeletionTimestamp.IsZero() {
+		return nil, errors.Errorf(
+			"the newest backup in this chain, %s/%s, is being deleted; wait for it to go or take a full backup to start a new chain",
+			last.GetNamespace(), last.GetName())
+	}
+
+	return last, nil
+}
+
+// getBackupInfo asks the sidecar on cr's source node about the predecessor
+// backup. The predecessor is read with its own container options, which may
+// carry encryption flags that cr does not set.
 func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterBackup,
 	cluster *api.PerconaXtraDBCluster,
-	dest string,
+	predecessor *api.PerconaXtraDBClusterBackup,
 ) (*xbscapi.BackupInfo, error) {
 	node, err := backup.GetNodeForBackup(ctx, r.client, cluster, cr)
 	if err != nil {
 		return nil, errors.Wrap(err, "resolve the backup source node")
 	}
 
-	cfg, err := xtrabackup.BackupConfigForDestination(ctx, r.client, cluster, cr, dest)
+	dest := predecessor.Status.Destination.PathWithoutBucket()
+	cfg, err := xtrabackup.BackupConfigForDestination(ctx, r.client, cluster, predecessor, dest)
 	if err != nil {
 		return nil, errors.Wrap(err, "build the sidecar config for the predecessor")
 	}

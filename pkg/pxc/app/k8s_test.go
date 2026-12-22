@@ -69,11 +69,41 @@ func TestProbe(t *testing.T) {
 }
 
 func TestLegacyProbe(t *testing.T) {
-	pb := corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{
-			Exec: &corev1.ExecAction{Command: []string{"/custom.sh"}},
+	customExec := &corev1.ExecAction{Command: []string{"/custom.sh"}}
+	defaultExec := &corev1.ExecAction{Command: []string{"/default.sh"}}
+	tcpSocket := &corev1.TCPSocketAction{Port: intstr.FromInt32(3306)}
+	httpGet := &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8080)}
+	grpc := &corev1.GRPCAction{Port: 9000}
+
+	tests := map[string]struct {
+		handler  corev1.ProbeHandler
+		expected corev1.ProbeHandler
+	}{
+		"custom exec is overridden": {
+			handler:  corev1.ProbeHandler{Exec: customExec},
+			expected: corev1.ProbeHandler{Exec: defaultExec},
+		},
+		"no handler gets the default exec": {
+			expected: corev1.ProbeHandler{Exec: defaultExec},
+		},
+		"tcpSocket is kept": {
+			handler:  corev1.ProbeHandler{TCPSocket: tcpSocket},
+			expected: corev1.ProbeHandler{TCPSocket: tcpSocket},
+		},
+		"httpGet is kept": {
+			handler:  corev1.ProbeHandler{HTTPGet: httpGet},
+			expected: corev1.ProbeHandler{HTTPGet: httpGet},
+		},
+		"grpc is kept": {
+			handler:  corev1.ProbeHandler{GRPC: grpc},
+			expected: corev1.ProbeHandler{GRPC: grpc},
 		},
 	}
-	got := LegacyProbe(&pb, "/default.sh")
-	assert.Equal(t, &corev1.ExecAction{Command: []string{"/default.sh"}}, got.Exec)
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			pb := corev1.Probe{ProbeHandler: tt.handler}
+			assert.Equal(t, tt.expected, LegacyProbe(&pb, "/default.sh").ProbeHandler)
+		})
+	}
 }

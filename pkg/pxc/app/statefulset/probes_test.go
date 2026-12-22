@@ -17,6 +17,8 @@ import (
 func TestAppContainer_UserProbeHandler(t *testing.T) {
 	tcpSocket := &corev1.TCPSocketAction{Port: intstr.FromInt32(3306)}
 	customExec := &corev1.ExecAction{Command: []string{"/custom.sh"}}
+	httpGet := &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8080)}
+	grpc := &corev1.GRPCAction{Port: 9000}
 
 	tests := map[string]struct {
 		crVersion string
@@ -42,6 +44,27 @@ func TestAppContainer_UserProbeHandler(t *testing.T) {
 			crVersion: version.Version(),
 			expected: func(cmd string) corev1.ProbeHandler {
 				return corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{cmd}}}
+			},
+		},
+		"crVersion < 1.21.0 keeps tcpSocket": {
+			crVersion: "1.20.0",
+			handler:   corev1.ProbeHandler{TCPSocket: tcpSocket},
+			expected: func(string) corev1.ProbeHandler {
+				return corev1.ProbeHandler{TCPSocket: tcpSocket}
+			},
+		},
+		"crVersion < 1.21.0 keeps httpGet": {
+			crVersion: "1.20.0",
+			handler:   corev1.ProbeHandler{HTTPGet: httpGet},
+			expected: func(string) corev1.ProbeHandler {
+				return corev1.ProbeHandler{HTTPGet: httpGet}
+			},
+		},
+		"crVersion < 1.21.0 keeps grpc": {
+			crVersion: "1.20.0",
+			handler:   corev1.ProbeHandler{GRPC: grpc},
+			expected: func(string) corev1.ProbeHandler {
+				return corev1.ProbeHandler{GRPC: grpc}
 			},
 		},
 		"crVersion < 1.21.0 always uses the default exec": {

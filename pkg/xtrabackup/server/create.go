@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -22,6 +21,15 @@ import (
 
 func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.XtrabackupService_CreateBackupServer) error {
 	logger := s.log.WithName("CreateBackup")
+
+	logPath, err := backupLogPath(req.BackupName)
+	if err != nil {
+		return err
+	}
+	if err := validateBackupConfig(req.BackupConfig); err != nil {
+		return err
+	}
+
 	if !s.backupStatus.tryRunBackup() {
 		logger.Info("backup is already running")
 		return status.Errorf(codes.FailedPrecondition, "backup is already running")
@@ -34,6 +42,18 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 	defer s.backupStatus.removeBackupConfig()
 
 	ctx := stream.Context()
+	backupPass, err := getUserPassword()
+	if err != nil {
+		logger.Error(err, "failed to get backup user password")
+		return errors.Wrap(err, "get backup user password")
+	}
+	g, gCtx := errgroup.WithContext(ctx)
+	xtrabackup, err := req.BackupConfig.NewXtrabackupCmd(
+		gCtx, users.Xtrabackup, backupPass, s.mysqlVersion, s.tableSpaceEncryptionEnabled, naming.CustomConfigMountPath)
+	if err != nil {
+		logger.Error(err, "failed to configure xtrabackup")
+		return errors.Wrap(err, "configure xtrabackup")
+	}
 
 	logger.Info("Checking if backup exists")
 	exists, err := s.backupExists(ctx, req.BackupConfig)
@@ -48,17 +68,14 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 		}
 	}
 
-	backupUser := users.Xtrabackup
-	backupPass, err := getUserPassword()
+	// Read it before the backup starts: the password can change while a long
+	// backup is running.
+	clusterUUID, err := readWsrepClusterStateUUID(ctx, backupPass)
 	if err != nil {
-		logger.Error(err, "failed to get backup user password")
-		return errors.Wrap(err, "get backup user password")
+		logger.Error(err, "failed to read wsrep_cluster_state_uuid")
+		return errors.Wrap(err, "read wsrep_cluster_state_uuid")
 	}
 
-	g, gCtx := errgroup.WithContext(ctx)
-
-	xtrabackup := req.BackupConfig.NewXtrabackupCmd(
-		gCtx, backupUser, backupPass, s.mysqlVersion, s.tableSpaceEncryptionEnabled)
 	xbOut, err := xtrabackup.StdoutPipe()
 	if err != nil {
 		logger.Error(err, "xtrabackup stdout pipe failed")
@@ -73,7 +90,7 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 	}
 	defer xbErr.Close() //nolint:errcheck
 
-	backupLog, err := os.Create(filepath.Join(naming.BackupLogDir, req.BackupName+".log"))
+	backupLog, err := os.Create(logPath)
 	if err != nil {
 		logger.Error(err, "failed to create log file")
 		return errors.Wrap(err, "failed to create log file")
@@ -137,7 +154,7 @@ func (s *appServer) CreateBackup(req *api.CreateBackupRequest, stream api.Xtraba
 		logger.Error(err, "backup failed")
 		return errors.Wrap(err, "backup failed")
 	}
-	if err := s.writeBackupMetaFile(ctx, req.BackupConfig, backupPass); err != nil {
+	if err := s.writeBackupMetaFile(ctx, req.BackupConfig, clusterUUID); err != nil {
 		logger.Error(err, "write backup meta file")
 		return errors.Wrap(err, "write backup meta file")
 	}
@@ -190,14 +207,6 @@ func (s *appServer) checkBackupMD5Size(ctx context.Context, cfg *api.BackupConfi
 	return nil
 }
 
-func getUserPassword() (string, error) {
-	password, ok := os.LookupEnv("XTRABACKUP_USER_PASS")
-	if !ok {
-		return "", errors.New("XTRABACKUP_USER_PASS environment variable is not set")
-	}
-	return password, nil
-}
-
 func (s *appServer) backupExists(ctx context.Context, cfg *api.BackupConfig) (bool, error) {
 	opts, err := storage.GetOptionsFromBackupConfig(cfg)
 	if err != nil {
@@ -222,9 +231,11 @@ func (s *appServer) deleteBackup(ctx context.Context, cfg *api.BackupConfig, bac
 
 	logWriter := io.Writer(os.Stderr)
 	if backupName != "" {
-		backupLog, err := os.OpenFile(
-			filepath.Join(naming.BackupLogDir, backupName+".log"),
-			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
+		logPath, err := backupLogPath(backupName)
+		if err != nil {
+			return err
+		}
+		backupLog, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
 		if err != nil {
 			return errors.Wrap(err, "failed to open log file")
 		}
@@ -259,7 +270,7 @@ func (s *appServer) deleteBackup(ctx context.Context, cfg *api.BackupConfig, bac
 }
 
 func sanitizeCmd(cmd *exec.Cmd) string {
-	sensitiveFlags := regexp.MustCompile("--password=(.*)|--.*-access-key=(.*)|--.*secret-key=(.*)|--encrypt-key=(.*)")
+	sensitiveFlags := regexp.MustCompile("--password=(.*)|--.*-access-key=(.*)|--.*secret-key=(.*)|--.*session-token=(.*)|--encrypt-key=(.*)")
 	c := []string{cmd.Path}
 
 	for _, arg := range cmd.Args[1:] {

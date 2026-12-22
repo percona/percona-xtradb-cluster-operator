@@ -16,18 +16,20 @@ spec:
   pxc:
     size: 3
     image: -pxc
+    autoConfig:
+      enabled: true
     resources:
       requests:
         memory: 2Gi
         cpu: "1"
       limits:
-        memory: 2Gi
-        cpu: "1"
+        memory: 4Gi
+        cpu: "4"
     volumeSpec:
       persistentVolumeClaim:
         resources:
           requests:
-            storage: 6Gi
+            storage: 16Gi
     affinity:
       antiAffinityTopologyKey: "kubernetes.io/hostname"
   proxysql:

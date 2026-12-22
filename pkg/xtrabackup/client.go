@@ -19,12 +19,10 @@ type Client interface {
 }
 
 // NewClientFunc opens a connection to the sidecar running beside one PXC node.
-// creds are the transport credentials, see xbscapi.ClientTLS. The close
-// function must be called when the caller is done with it.
+// The close function must be called when the caller is done with it.
 type NewClientFunc func(ctx context.Context, host, password string, creds credentials.TransportCredentials) (Client, func() error, error)
 
-// NewClient dials the xtrabackup sidecar on a PXC pod, with the same address
-// and credentials the backup Job uses.
+// NewClient dials the xtrabackup sidecar on a PXC pod.
 func NewClient(_ context.Context, host, password string, creds credentials.TransportCredentials) (Client, func() error, error) {
 	conn, err := grpc.NewClient(
 		fmt.Sprintf("%s:%d", host, xbscserver.DefaultPort),

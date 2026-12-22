@@ -17,7 +17,6 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 )
 
-// sidecarCluster is a ready cluster that full backups can be taken from.
 func sidecarCluster(crVersion string) *api.PerconaXtraDBCluster {
 	cluster := incrCluster(crVersion, true)
 	cluster.Spec.InitContainer = api.InitContainerSpec{Image: "init-image", Resources: &corev1.ResourceRequirements{}}

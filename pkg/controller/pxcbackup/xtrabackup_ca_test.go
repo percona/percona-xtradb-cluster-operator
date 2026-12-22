@@ -32,12 +32,10 @@ func TestXtrabackupCA(t *testing.T) {
 			},
 			expected: []byte("internal"),
 		},
-		// The user only created the ssl secret.
 		"no ssl-internal": {
 			secrets:  []client.Object{caSecret(incrSSLSecret, map[string][]byte{"ca.crt": []byte("ssl")})},
 			expected: []byte("ssl"),
 		},
-		// Some issuers leave out ca.crt. The caller falls back to other CAs.
 		"no ca.crt": {
 			secrets: []client.Object{
 				caSecret(incrSSLInternalSecret, map[string][]byte{"tls.crt": []byte("cert")}),

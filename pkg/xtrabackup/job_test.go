@@ -250,8 +250,6 @@ func TestJobSpec(t *testing.T) {
 	})
 }
 
-// TestJobSpecSidecarTLS checks that the job is told to use TLS when the sidecar
-// serves it, and that the folders it looks in are mounted.
 func TestJobSpecSidecarTLS(t *testing.T) {
 	const storageName = "s3-storage"
 
@@ -301,7 +299,6 @@ func TestJobSpecSidecarTLS(t *testing.T) {
 			}
 			assert.Contains(t, container.Env, tlsEnv)
 
-			// Secret mounted at each path.
 			volumeSecrets := map[string]string{}
 			for _, v := range podSpec.Volumes {
 				if v.Secret != nil {

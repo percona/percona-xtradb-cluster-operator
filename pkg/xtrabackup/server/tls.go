@@ -9,13 +9,8 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-// serverTLS returns transport credentials with the certificate from the first
-// folder in dirs that has one. dirs is a list like naming.XtrabackupTLSDirs.
-//
-// The files are read for every new connection, so a renewed certificate is
-// used without a restart. There are only a few connections per backup, so
-// this is cheap. It fails right away if the files can't be read, so a sidecar
-// that should serve TLS never starts without it.
+// serverTLS reads the certificate again for every connection, so a renewed one
+// is used without a restart.
 func serverTLS(dirs string) (credentials.TransportCredentials, error) {
 	load := func() (*tls.Certificate, error) {
 		dir, err := certDir(dirs)

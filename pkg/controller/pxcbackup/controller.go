@@ -819,8 +819,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupPassword(ctx context.Con
 	return password, nil
 }
 
-// xtrabackupCredentials returns TLS credentials when the sidecar on node serves
-// TLS, and plaintext ones when it doesn't.
 func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCredentials(
 	ctx context.Context,
 	cluster *api.PerconaXtraDBCluster,
@@ -845,9 +843,8 @@ func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCredentials(
 	return creds, nil
 }
 
-// xtrabackupCA returns the CA the sidecar's certificate is signed with. It looks
-// in the same order as naming.XtrabackupTLSDirs. It's nil when the secrets have
-// no ca.crt, which some issuers leave out.
+// xtrabackupCA returns nil when the secrets have no ca.crt, which some issuers
+// leave out. The order is the same as in naming.XtrabackupTLSDirs.
 func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCA(ctx context.Context, cluster *api.PerconaXtraDBCluster) ([]byte, error) {
 	names := []string{cluster.Spec.PXC.SSLInternalSecretName, cluster.Spec.PXC.SSLSecretName}
 

@@ -1418,9 +1418,8 @@ func (cr *PerconaXtraDBCluster) TLSEnabled() bool {
 	return !(cr.Spec.Unsafe.TLS && !*cr.Spec.TLS.Enabled)
 }
 
-// XtrabackupSidecarTLSEnabled reports whether the xtrabackup sidecar should
-// serve TLS. The backup job and the operator don't use it: they look at the
-// sidecar's pod, which only picks up a change when it restarts.
+// XtrabackupSidecarTLSEnabled is the setting for new pods. Running ones can
+// still have the old one, use xtrabackup.SidecarServesTLS to connect to them.
 func (cr *PerconaXtraDBCluster) XtrabackupSidecarTLSEnabled() bool {
 	return cr.CompareVersionWith("1.21.0") >= 0 && cr.TLSEnabled()
 }

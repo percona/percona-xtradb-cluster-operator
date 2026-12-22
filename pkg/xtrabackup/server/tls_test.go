@@ -24,12 +24,10 @@ import (
 
 const (
 	tlsTestPassword = "secret"
-	// tlsTestHost is how the job and the operator reach the sidecar.
-	tlsTestHost = "cluster1-pxc-0.cluster1-pxc.ns"
+	tlsTestHost     = "cluster1-pxc-0.cluster1-pxc.ns"
 )
 
-// writeCert issues a CA and a certificate for hosts, like the operator does
-// for ssl-internal, writes the certificate and key to dir and returns the CA.
+// writeCert returns the CA of the certificate it writes to dir.
 func writeCert(t *testing.T, dir string, hosts ...string) []byte {
 	t.Helper()
 
@@ -107,8 +105,6 @@ func TestServerTLSRenewedCertificate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, codes.InvalidArgument, getBackupInfo(t, dial(creds)))
 
-	// A certificate from a new CA, as after a CA rotation. New connections must
-	// get it without a restart.
 	newCA := writeCert(t, dir, "*.cluster1-pxc")
 	newCreds, err := api.ClientTLS(newCA, tlsTestHost)
 	require.NoError(t, err)
@@ -122,8 +118,6 @@ func TestServerTLSMissingFiles(t *testing.T) {
 	assert.Contains(t, err.Error(), "no tls.crt and tls.key in")
 }
 
-// ssl-internal doesn't exist when the user only created the ssl secret, so its
-// folder is empty. The sidecar must then use the ssl certificate, like PXC.
 func TestServerTLSSecondFolder(t *testing.T) {
 	internal, ssl := t.TempDir(), t.TempDir()
 	sslCA := writeCert(t, ssl, "*.cluster1-pxc")
@@ -139,7 +133,6 @@ func TestServerTLSSecondFolder(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, getBackupInfo(t, dial(internalCreds)), "the first folder wins")
 }
 
-// The sidecar must not accept anything older than TLS 1.2.
 func TestServerTLSMinVersion(t *testing.T) {
 	dir := t.TempDir()
 	writeCert(t, dir, "*.cluster1-pxc")

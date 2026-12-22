@@ -138,8 +138,7 @@ func xtrabackupJobEnvVars(
 	}
 
 	if sidecarTLS {
-		// The TLS secrets are mounted with the storage secrets, see
-		// backup.appendStorageSecret.
+		// backup.appendStorageSecret mounts the TLS secrets.
 		envs = append(envs, corev1.EnvVar{
 			Name:  naming.EnvXtrabackupTLSDirs,
 			Value: naming.XtrabackupTLSDirs,

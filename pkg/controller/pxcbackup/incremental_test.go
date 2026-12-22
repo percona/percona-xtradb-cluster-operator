@@ -43,7 +43,7 @@ const (
 	incrBaseLeaf      = "cluster1-2026-11-03-10:00:00-full"
 	incrBaseDest      = "s3://bucket/prefix/" + incrBaseLeaf
 	incrBaseSourcePod = "cluster1-pxc-1"
-	// incrSSLInternalSecret has the CA the sidecar's certificate is signed with.
+
 	incrSSLInternalSecret = "cluster1-ssl-internal"
 	incrSSLSecret         = "cluster1-ssl"
 )
@@ -213,7 +213,7 @@ type stubSidecar struct {
 	seen []string
 	// password is the one the operator connected with.
 	password string
-	// creds are the transport credentials the operator connected with.
+
 	creds credentials.TransportCredentials
 }
 
@@ -237,7 +237,6 @@ func stubSidecarFunc(stub *stubSidecar) xtrabackup.NewClientFunc {
 	}
 }
 
-// testCA is a CA in PEM, as in the cluster's ssl-internal secret.
 var testCA = func() func(t *testing.T) []byte {
 	ca := sync.OnceValues(func() ([]byte, error) {
 		ca, _, _, err := pxctls.Issue([]string{"*." + incrClusterName + "-pxc"}, true, true)
@@ -251,7 +250,6 @@ var testCA = func() func(t *testing.T) []byte {
 	}
 }()
 
-// sidecarPod is a PXC pod whose xtrabackup sidecar serves TLS or not.
 func sidecarPod(name string, tls bool) *corev1.Pod {
 	sidecar := corev1.Container{Name: naming.ContainerNameXtrabackup}
 	if tls {
@@ -813,8 +811,8 @@ func TestIncrementalStartLSN(t *testing.T) {
 		expectTransient bool
 		expectMismatch  bool
 		noUserSecret    bool
-		noCASecret      bool
-		// plaintextSidecar is a source pod whose sidecar doesn't serve TLS yet.
+
+		noCASecret       bool
 		plaintextSidecar bool
 		// expected is the predecessor the sidecar should be asked about;
 		// empty means no predecessor, so no LSN and no call at all.

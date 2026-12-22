@@ -1490,8 +1490,6 @@ run_backup() {
 	wait_backup "${backup}" "${status}"
 }
 
-# check_xtrabackup_sidecar_tls checks that the xtrabackup sidecars serve TLS
-# and that the backup job connects to them with TLS.
 check_xtrabackup_sidecar_tls() {
 	local cluster=$1
 	local backup=$2

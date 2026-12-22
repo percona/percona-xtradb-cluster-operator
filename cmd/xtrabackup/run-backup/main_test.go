@@ -92,7 +92,6 @@ func TestTransportCredentials(t *testing.T) {
 		assert.Equal(t, "tls", creds.Info().SecurityProtocol)
 	})
 
-	// Some issuers leave out ca.crt. That's still TLS, with other CAs.
 	t.Run("TLS without ca.crt in the folder", func(t *testing.T) {
 		creds, err := transportCredentials(t.TempDir(), "cluster1-pxc-0.cluster1-pxc.ns")
 		require.NoError(t, err)

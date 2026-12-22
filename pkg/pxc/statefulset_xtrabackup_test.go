@@ -166,7 +166,6 @@ func TestStatefulSetXtrabackupTLS(t *testing.T) {
 			assert.Subset(t, sidecar.VolumeMounts, mounts)
 			assert.Contains(t, sidecar.Env, env)
 
-			// The sidecar uses the volumes PXC already has.
 			secrets := map[string]string{}
 			for _, v := range sts.Spec.Template.Spec.Volumes {
 				if v.Secret != nil {

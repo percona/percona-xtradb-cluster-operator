@@ -12,19 +12,16 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-// kubernetesCAFiles are the CAs PXC falls back to when the cluster's TLS
-// secrets have no ca.crt. OpenShift puts its service CA in service-ca.crt.
+// kubernetesCAFiles are the CAs PXC uses when its TLS secrets have no ca.crt.
+// service-ca.crt is the one from OpenShift.
 var kubernetesCAFiles = []string{
 	"/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt",
 	"/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
 }
 
-// ClientTLS returns transport credentials that check the sidecar's certificate
-// against the CA in caPEM. host is the sidecar's address, as the job and the
-// operator dial it.
-//
-// Some issuers don't fill in ca.crt, so caPEM can be empty. The certificate is
-// then checked against the system CAs and the Kubernetes CA, like PXC does.
+// ClientTLS checks the sidecar's certificate against caPEM. It can be empty,
+// since some issuers leave out ca.crt: the system and Kubernetes CAs are used
+// then.
 func ClientTLS(caPEM []byte, host string) (credentials.TransportCredentials, error) {
 	pool, err := rootCAs(caPEM)
 	if err != nil {
@@ -37,8 +34,7 @@ func ClientTLS(caPEM []byte, host string) (credentials.TransportCredentials, err
 	}), nil
 }
 
-// ReadCA returns the first ca.crt in dirs, a list like naming.XtrabackupTLSDirs.
-// It's nil when no folder has one, which ClientTLS can deal with.
+// ReadCA returns the first ca.crt in dirs, or nil if there is none.
 func ReadCA(dirs string) ([]byte, error) {
 	for _, dir := range filepath.SplitList(dirs) {
 		ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
@@ -75,11 +71,8 @@ func rootCAs(caPEM []byte) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// ServerName returns the name to check in the sidecar's certificate.
-//
-// Hosts look like <pod>.<cluster>-pxc.<namespace>, but the PXC certificates
-// cover *.<cluster>-pxc, and a wildcard matches one label only. So the check
-// uses the first two labels, the same name the PXC nodes use for each other.
+// ServerName drops the namespace from <pod>.<cluster>-pxc.<namespace>, because
+// the PXC certificates only cover *.<cluster>-pxc.
 func ServerName(host string) string {
 	labels := strings.SplitN(host, ".", 3)
 	if len(labels) < 2 {

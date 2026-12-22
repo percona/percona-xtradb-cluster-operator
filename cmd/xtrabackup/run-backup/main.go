@@ -68,9 +68,6 @@ func main() {
 	log.Println("Backup created successfully")
 }
 
-// transportCredentials returns TLS credentials with the CA in tlsDirs, or
-// plaintext when tlsDirs is empty. Without ca.crt in tlsDirs, ClientTLS uses
-// the system and Kubernetes CAs.
 func transportCredentials(tlsDirs, host string) (credentials.TransportCredentials, error) {
 	if tlsDirs == "" {
 		return insecure.NewCredentials(), nil

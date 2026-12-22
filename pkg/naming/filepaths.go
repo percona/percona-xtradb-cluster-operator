@@ -20,8 +20,7 @@ const (
 	CustomConfigMountPath     = "/etc/xtrabackup/pxc-config"
 	SSLMountPath              = "/etc/mysql/ssl"
 	SSLInternalMountPath      = "/etc/mysql/ssl-internal"
-	// XtrabackupTLSDirs is where the xtrabackup sidecar and the backup job look
-	// for TLS files, in this order. It's the same order PXC uses: ssl-internal
-	// doesn't exist when the user only created the ssl secret.
+	// XtrabackupTLSDirs has the same order as PXC. ssl-internal is empty when
+	// the user only created the ssl secret.
 	XtrabackupTLSDirs = SSLInternalMountPath + ":" + SSLMountPath
 )

@@ -33,8 +33,6 @@ func TestClientTLSBadCA(t *testing.T) {
 	assert.Contains(t, err.Error(), "no CA certificates found")
 }
 
-// Without ca.crt, a certificate signed by the Kubernetes CA must still verify,
-// like it does for PXC.
 func TestRootCAsFallback(t *testing.T) {
 	ca, cert, _, err := pxctls.Issue([]string{"*.cluster1-pxc"}, true, true)
 	require.NoError(t, err)

@@ -40,8 +40,7 @@ const (
 
 const (
 	ContainerNamePXC = "pxc"
-	// ContainerNameXtrabackup is the xtrabackup sidecar in PXC pods and the
-	// main container in backup jobs.
+	// ContainerNameXtrabackup is used in both PXC and backup job pods.
 	ContainerNameXtrabackup = "xtrabackup"
 )
 

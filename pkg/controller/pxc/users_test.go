@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	restclient "k8s.io/client-go/rest"
@@ -86,6 +87,40 @@ func TestUpdateMySQLInitFileAppendsNewPassword(t *testing.T) {
 		"ALTER USER 'root'@'localhost' IDENTIFIED BY 'new';\n"+
 		"ALTER USER 'root'@'%' IDENTIFIED BY 'new';\n",
 		string(got.Data["init.sql"]))
+}
+
+func TestMySQLInitSecretDeletedOnReplica(t *testing.T) {
+	tests := map[string]struct {
+		isSource    bool
+		wantDeleted bool
+	}{
+		"replica": {isSource: false, wantDeleted: true},
+		"source":  {isSource: true, wantDeleted: false},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := newReplicaCR(api.AppStateReady)
+			cr.Spec.PXC.ReplicationChannels[0].IsSource = tt.isSource
+			initSecret := &corev1.Secret{
+				Name: "cluster-mysql-init", Namespace: "ns",
+			}
+			r := buildFakeClient([]runtime.Object{initSecret})
+
+			_, err := r.updateUsers(t.Context(), cr, &corev1.Secret{}, &corev1.Secret{})
+			require.NoError(t, err)
+
+			_, err = r.updateUsers(t.Context(), cr, &corev1.Secret{}, &corev1.Secret{})
+			require.NoError(t, err)
+
+			err = r.client.Get(t.Context(), client.ObjectKeyFromObject(initSecret), &corev1.Secret{})
+			if tt.wantDeleted {
+				assert.True(t, k8serrors.IsNotFound(err))
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
 }
 
 type execCall struct {

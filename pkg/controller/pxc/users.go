@@ -149,6 +149,21 @@ func (r *ReconcilePerconaXtraDBCluster) mysqlSupportsPasswordPolicyExemptions(ct
 func (r *ReconcilePerconaXtraDBCluster) updateUsers(ctx context.Context, cr *api.PerconaXtraDBCluster, secrets, internalSecrets *corev1.Secret) (*userUpdateActions, error) {
 	res := &userUpdateActions{}
 
+	if cr.IsReadOnly() {
+		// The init file runs on every mysqld start and would override the passwords replicated from the source cluster
+		initSecret := &corev1.Secret{}
+		err := r.client.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: cr.Name + "-mysql-init"}, initSecret)
+		if client.IgnoreNotFound(err) != nil {
+			return res, errors.Wrap(err, "get mysql init secret")
+		}
+		if err == nil {
+			if err := r.client.Delete(ctx, initSecret); client.IgnoreNotFound(err) != nil {
+				return res, errors.Wrap(err, "delete mysql init secret")
+			}
+			logf.FromContext(ctx).Info("MySQL init secret deleted on replica cluster", "secret", initSecret.Name)
+		}
+	}
+
 	for _, u := range users.UserNames {
 		if _, ok := secrets.Data[u]; !ok {
 			continue
@@ -1456,16 +1471,6 @@ func (r *ReconcilePerconaXtraDBCluster) syncReplicaUserPass(ctx context.Context,
 	}
 	if err != nil {
 		return false, errors.Wrapf(err, "check %s user password", user.Name)
-	}
-
-	err = r.client.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: cr.Name + "-mysql-init"}, &corev1.Secret{})
-	if client.IgnoreNotFound(err) != nil {
-		return false, errors.Wrap(err, "get mysql init secret")
-	}
-	if err == nil {
-		if err := r.updateMySQLInitFile(ctx, cr, internalSecrets, user); err != nil {
-			return false, errors.Wrap(err, "update mysql init file")
-		}
 	}
 
 	orig := internalSecrets.DeepCopy()

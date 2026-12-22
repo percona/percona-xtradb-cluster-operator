@@ -31,7 +31,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileCustomUsers(ctx context.Context
 	log := logf.FromContext(ctx)
 
 	if cr.IsReadOnly() {
-		log.V(1).Info("Skipping custom users reconciliation on replica cluster")
+		log.Info("Skipping custom users reconciliation on replica cluster")
 		return nil
 	}
 

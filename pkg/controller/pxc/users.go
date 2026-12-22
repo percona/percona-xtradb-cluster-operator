@@ -805,6 +805,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Contex
 	}
 
 	if cr.IsReadOnly() {
+		// The password should be changed on the source cluster first, then on the replica
 		if bytes.Equal(secrets.Data[user.Name], internalSecrets.Data[user.Name]) {
 			return nil
 		}

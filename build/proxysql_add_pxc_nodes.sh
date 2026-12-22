@@ -100,7 +100,13 @@ function sync_query_rules() {
 #   2 - the setup exists but is paused (active=0)
 
 # scheduler_status reports the percona-scheduler-admin scheduler entry.
+# CRs below 1.19.0 have no scheduler config, so there is no setup to report.
 function scheduler_status() {
+	if [[ ! -r ${PERCONA_SCHEDULER_CFG:-} ]]; then
+		echo 1
+		return
+	fi
+
 	local rc=0
 	percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --is-enabled >/dev/null 2>&1 || rc=$?
 	echo "${rc}"

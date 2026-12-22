@@ -336,7 +336,7 @@ func (r *ReconcilePerconaXtraDBCluster) readyPXCPods(ctx context.Context, cr *ap
 func (r *ReconcilePerconaXtraDBCluster) connectGlobalVariables(cr *api.PerconaXtraDBCluster) globalVariablesConnector {
 	return func(ctx context.Context, pod corev1.Pod) (globalVariables, error) {
 		db, err := queries.New(ctx, r.client, cr.Namespace, internalSecretsPrefix+cr.Name, users.Operator,
-			pxc.PodFQDN(pod.Name, statefulset.NewNode(cr).StatefulSet()), 33062, cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+			pxc.PodFQDN(pod.Name, statefulset.NewNode(cr).StatefulSet()), 33062, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 		if err != nil {
 			return nil, err
 		}

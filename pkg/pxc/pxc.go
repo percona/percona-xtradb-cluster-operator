@@ -104,7 +104,7 @@ func ProxySQLPodsWithoutOnlineWriter(ctx context.Context, cl client.Client, cr *
 		pod := fmt.Sprintf("%s-proxysql-%d", cr.Name, i)
 		host := fmt.Sprintf("%s.%s-proxysql-unready.%s", pod, cr.Name, cr.Namespace)
 
-		conn, err := queries.New(ctx, cl, cr.Namespace, "internal-"+cr.Name, users.ProxyAdmin, host, 6032, cr.Spec.ProxySQL.ReadinessProbes.TimeoutSeconds)
+		conn, err := queries.New(ctx, cl, cr.Namespace, "internal-"+cr.Name, users.ProxyAdmin, host, 6032, cr.Spec.ProxySQL.ReadinessProbe.TimeoutSeconds)
 		if err != nil {
 			errs = append(errs, errors.Wrapf(err, "connect to %s", pod))
 			continue
@@ -159,7 +159,7 @@ func GetProxyConnection(ctx context.Context, cr *api.PerconaXtraDBCluster, cl cl
 	}
 
 	for i := 0; ; i++ {
-		db, err := queries.New(ctx, cl, cr.Namespace, secrets, user, host, port, cr.Spec.PXC.ReadinessProbes.TimeoutSeconds)
+		db, err := queries.New(ctx, cl, cr.Namespace, secrets, user, host, port, cr.Spec.PXC.ReadinessProbe.TimeoutSeconds)
 		if err != nil && i < int(proxySize) {
 			time.Sleep(time.Second)
 		} else if err != nil && i == int(proxySize) {

@@ -16,4 +16,5 @@ const (
 	BinVolumeMountPath        = "/opt/percona"
 	BackupLogDir              = "/var/log/xtrabackup"
 	MySQLUsersSecretMountPath = "/etc/mysql/mysql-users-secret"
+	CustomConfigMountPath     = "/etc/xtrabackup/pxc-config"
 )

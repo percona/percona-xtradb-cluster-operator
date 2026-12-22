@@ -12,6 +12,7 @@ import (
 
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
 
@@ -46,6 +47,7 @@ func TestJobSpec(t *testing.T) {
 	}
 
 	cluster := &pxcv1.PerconaXtraDBCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster1"},
 		Spec: pxcv1.PerconaXtraDBClusterSpec{
 			CRVersion: version.Version(),
 			Backup: &pxcv1.BackupSpec{
@@ -224,7 +226,7 @@ func TestJobSpec(t *testing.T) {
 	assert.Equal(t, naming.BinVolumeMountPath, container.VolumeMounts[0].MountPath)
 
 	// Assert Environment Variables
-	assert.Len(t, container.Env, 8)
+	assert.Len(t, container.Env, 9)
 	envMap := make(map[string]string)
 	for _, env := range container.Env {
 		envMap[env.Name] = env.Value
@@ -236,6 +238,10 @@ func TestJobSpec(t *testing.T) {
 	assert.Equal(t, "--parallel=10", envMap["XBCLOUD_EXTRA_ARGS"])
 	assert.Equal(t, "--parallel=10", envMap["XBSTREAM_EXTRA_ARGS"])
 	assert.Equal(t, "custom-value", envMap["CUSTOM_ENV"])
+	assert.Contains(t, container.Env, corev1.EnvVar{
+		Name:      "XTRABACKUP_USER_PASS",
+		ValueFrom: &corev1.EnvVarSource{SecretKeyRef: app.SecretKeySelector("internal-cluster1", "xtrabackup")},
+	})
 }
 
 // TestXtrabackupJobEnvVarsIncremental covers INCREMENTAL_LSN, the only thing

@@ -48,3 +48,11 @@ func HookScriptConfigMapName(clusterName, component string) string {
 func CustomConfigMapName(clusterName, component string) string {
 	return fmt.Sprintf("%s-%s", clusterName, component)
 }
+
+func AuditFlagConfigMapName(clusterName string) string {
+	return fmt.Sprintf("%s-audit-flag", clusterName)
+}
+
+func AuditStateConfigMapName(clusterName string) string {
+	return fmt.Sprintf("%s-audit-state", clusterName)
+}

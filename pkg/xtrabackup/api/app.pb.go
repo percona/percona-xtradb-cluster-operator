@@ -371,10 +371,13 @@ func (*DeleteBackupResponse) Descriptor() ([]byte, []int) {
 }
 
 type GetBackupInfoRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	BackupConfig  *BackupConfig          `protobuf:"bytes,1,opt,name=backup_config,json=backupConfig,proto3" json:"backup_config,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	BackupConfig *BackupConfig          `protobuf:"bytes,1,opt,name=backup_config,json=backupConfig,proto3" json:"backup_config,omitempty"`
+	// skip_node_server_uuid leaves node_server_uuid empty instead of asking
+	// this node's mysqld for it, so the call works while mysqld is down.
+	SkipNodeServerUuid bool `protobuf:"varint,2,opt,name=skip_node_server_uuid,json=skipNodeServerUuid,proto3" json:"skip_node_server_uuid,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *GetBackupInfoRequest) Reset() {
@@ -412,6 +415,13 @@ func (x *GetBackupInfoRequest) GetBackupConfig() *BackupConfig {
 		return x.BackupConfig
 	}
 	return nil
+}
+
+func (x *GetBackupInfoRequest) GetSkipNodeServerUuid() bool {
+	if x != nil {
+		return x.SkipNodeServerUuid
+	}
+	return false
 }
 
 type BackupInfo struct {
@@ -1048,9 +1058,10 @@ const file_app_proto_rawDesc = "" +
 	"\vbackup_name\x18\x01 \x01(\tR\n" +
 	"backupName\x126\n" +
 	"\rbackup_config\x18\x02 \x01(\v2\x11.api.BackupConfigR\fbackupConfig\"\x16\n" +
-	"\x14DeleteBackupResponse\"N\n" +
+	"\x14DeleteBackupResponse\"\x81\x01\n" +
 	"\x14GetBackupInfoRequest\x126\n" +
-	"\rbackup_config\x18\x01 \x01(\v2\x11.api.BackupConfigR\fbackupConfig\"\xd2\x01\n" +
+	"\rbackup_config\x18\x01 \x01(\v2\x11.api.BackupConfigR\fbackupConfig\x121\n" +
+	"\x15skip_node_server_uuid\x18\x02 \x01(\bR\x12skipNodeServerUuid\"\xd2\x01\n" +
 	"\n" +
 	"BackupInfo\x12\x19\n" +
 	"\bfrom_lsn\x18\x01 \x01(\tR\afromLsn\x12\x15\n" +

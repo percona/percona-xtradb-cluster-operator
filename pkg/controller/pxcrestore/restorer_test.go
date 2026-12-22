@@ -404,13 +404,16 @@ func TestRestorerValidateIncremental(t *testing.T) {
 		bcp  *api.PerconaXtraDBClusterBackup
 		// azure drives the azure restorer instead of the s3 one, to prove both
 		// carry the same guard.
-		azure          bool
+		azure bool
+		// baseMissing empties the base backup's folder in storage.
+		baseMissing    bool
 		wantErr        string
 		wantSetPrefix  []string
 		wantListPrefix []string
-		// wantFullPath is clientPrefix + listPrefix: the object-storage path the
-		// existence check actually looks at, whichever way the prefix was split.
-		wantFullPath string
+		// wantFullPaths are clientPrefix + listPrefix for each listing: the
+		// object-storage paths the existence checks actually look at, whichever
+		// way the prefix was split.
+		wantFullPaths []string
 	}{
 		{
 			name: "full backup is unaffected",
@@ -419,7 +422,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			// straight from backupListPath.
 			wantSetPrefix:  nil,
 			wantListPrefix: []string{"pfx/" + baseName + "/"},
-			wantFullPath:   "pfx/" + baseName,
+			wantFullPaths:  []string{"pfx/" + baseName},
 		},
 		{
 			name:    "an incremental destination typed full is refused",
@@ -437,26 +440,43 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			bcp:            newBackup("s3://my-bucket/pfx/"+baseName, ""),
 			wantSetPrefix:  nil,
 			wantListPrefix: []string{"pfx/" + baseName + "/"},
-			wantFullPath:   "pfx/" + baseName,
+			wantFullPaths:  []string{"pfx/" + baseName},
 		},
 		{
-			name: "incremental on s3 is accepted and scoped to its own directory",
+			name: "incremental on s3 is accepted, checking itself and its base",
 			bcp: newBackup(
 				"s3://my-bucket/pfx/"+baseName+".incr/"+incrName, api.BackupTypeIncremental),
-			// Mirror image of the chain listing: validation looks INSIDE the
-			// incremental, so the client is pinned to the incremental's prefix.
-			wantSetPrefix:  []string{"pfx/" + baseName + ".incr/"},
-			wantListPrefix: []string{incrName + "/"},
-			wantFullPath:   "pfx/" + baseName + ".incr/" + incrName,
+			// The incremental is listed with the client pinned to its own
+			// directory, then the base with the client pinned to the base's.
+			wantSetPrefix:  []string{"pfx/" + baseName + ".incr/", "pfx/"},
+			wantListPrefix: []string{incrName + "/", baseName + "/"},
+			wantFullPaths:  []string{"pfx/" + baseName + ".incr/" + incrName, "pfx/" + baseName},
 		},
 		{
-			name: "incremental on azure is accepted",
+			name: "incremental on azure is accepted, checking itself and its base",
 			bcp: newBackup(
 				"azure://my-container/pfx/"+baseName+".incr/"+incrName, api.BackupTypeIncremental),
 			azure:          true,
-			wantSetPrefix:  []string{"pfx/" + baseName + ".incr/"},
-			wantListPrefix: []string{incrName + "/"},
-			wantFullPath:   "pfx/" + baseName + ".incr/" + incrName,
+			wantSetPrefix:  []string{"pfx/" + baseName + ".incr/", "pfx/"},
+			wantListPrefix: []string{incrName + "/", baseName + "/"},
+			wantFullPaths:  []string{"pfx/" + baseName + ".incr/" + incrName, "pfx/" + baseName},
+		},
+		{
+			name: "incremental on s3 whose base is missing is refused",
+			bcp: newBackup(
+				"s3://my-bucket/pfx/"+baseName+".incr/"+incrName, api.BackupTypeIncremental),
+			baseMissing: true,
+			wantErr: "base backup s3://my-bucket/pfx/" + baseName +
+				" of incremental backup s3://my-bucket/pfx/" + baseName + ".incr/" + incrName + " not found",
+		},
+		{
+			name: "incremental on azure whose base is missing is refused",
+			bcp: newBackup(
+				"azure://my-container/pfx/"+baseName+".incr/"+incrName, api.BackupTypeIncremental),
+			azure:       true,
+			baseMissing: true,
+			wantErr: "base backup azure://my-container/pfx/" + baseName +
+				" of incremental backup azure://my-container/pfx/" + baseName + ".incr/" + incrName + " not found",
 		},
 		{
 			name: "incremental on gcs is rejected",
@@ -492,7 +512,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 				tc.bcp.Status.Azure = &api.BackupStorageAzureSpec{CredentialsSecret: "azure-secret"}
 			}
 
-			var listPrefixCalls, setPrefixCalls []string
+			var listPrefixCalls, setPrefixCalls, fullPaths []string
 			// Model the real clients: SetPrefix is what GetPrefix reports back,
 			// and ListObjects resolves its argument against it.
 			clientPrefix := ""
@@ -502,9 +522,15 @@ func TestRestorerValidateIncremental(t *testing.T) {
 				setPrefixCalls = append(setPrefixCalls, clientPrefix)
 			}).Return()
 			stg.On("GetPrefix").Return(func() string { return clientPrefix })
-			stg.On("ListObjects", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-				listPrefixCalls = append(listPrefixCalls, args.String(1))
-			}).Return([]string{"some-object"}, nil)
+			stg.On("ListObjects", mock.Anything, mock.Anything).Return(func(_ context.Context, prefix string) ([]string, error) {
+				listPrefixCalls = append(listPrefixCalls, prefix)
+				fullPath := path.Join(clientPrefix, prefix)
+				fullPaths = append(fullPaths, fullPath)
+				if tc.baseMissing && fullPath == "pfx/"+baseName {
+					return nil, nil
+				}
+				return []string{"some-object"}, nil
+			})
 
 			objs := []runtime.Object{
 				tc.bcp,
@@ -529,15 +555,17 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
-				assert.Empty(t, listPrefixCalls, "storage must not be listed once the guard rejects the restore")
+				if !tc.baseMissing {
+					assert.Empty(t, listPrefixCalls, "storage must not be listed once the guard rejects the restore")
+				}
 				return
 			}
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantSetPrefix, setPrefixCalls, "prefix the storage client was scoped to")
 			assert.Equal(t, tc.wantListPrefix, listPrefixCalls, "prefix passed to ListObjects")
-			// Whatever the two combine to must still address the backup itself.
-			assert.Equal(t, tc.wantFullPath, path.Join(clientPrefix, listPrefixCalls[0]))
+			// Whatever the two combine to must still address the backups themselves.
+			assert.Equal(t, tc.wantFullPaths, fullPaths)
 		})
 	}
 }

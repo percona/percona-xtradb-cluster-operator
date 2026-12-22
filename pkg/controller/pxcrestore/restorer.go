@@ -87,6 +87,9 @@ func (s *s3) Validate(ctx context.Context) error {
 	if len(objs) == 0 {
 		return errors.New("backup not found")
 	}
+	if err := s.validateIncrementalBase(ctx, s3cli); err != nil {
+		return err
+	}
 
 	if err := validatePITRTarget(s.bcp, s.cr); err != nil {
 		return errors.Wrap(err, "invalid pitr target")
@@ -250,6 +253,9 @@ func (s *azure) Validate(ctx context.Context) error {
 	if len(blobs) == 0 {
 		return errors.New("no backups found")
 	}
+	if err := s.validateIncrementalBase(ctx, azurecli); err != nil {
+		return err
+	}
 
 	if err := validatePITRTarget(s.bcp, s.cr); err != nil {
 		return errors.Wrap(err, "invalid pitr target")
@@ -366,6 +372,26 @@ func (opts *restorerOptions) setIncrementalValidationPrefix(storageClient storag
 
 	_, prefix := opts.bcp.Status.Destination.BucketAndPrefix()
 	storageClient.SetPrefix(prefix)
+}
+
+func (opts *restorerOptions) validateIncrementalBase(ctx context.Context, storageClient storage.Storage) error {
+	if opts.bcp.GetType() != api.BackupTypeIncremental {
+		return nil
+	}
+
+	baseDest := opts.bcp.Status.Destination.IncrementalBaseDestination()
+	_, basePrefix := baseDest.BucketAndPrefix()
+	storageClient.SetPrefix(basePrefix)
+
+	objs, err := storageClient.ListObjects(ctx, backupListPath(storageClient.GetPrefix(), baseDest))
+	if err != nil {
+		return errors.Wrap(err, "failed to list base backup objects")
+	}
+	if len(objs) == 0 {
+		return errors.Errorf("base backup %s of incremental backup %s not found", baseDest, opts.bcp.Status.Destination)
+	}
+
+	return nil
 }
 
 // resolveIncrementalChain discovers every incremental backup in the chain up to and

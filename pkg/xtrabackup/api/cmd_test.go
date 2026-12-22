@@ -2,7 +2,8 @@ package api
 
 import (
 	context "context"
-	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	goversion "github.com/hashicorp/go-version"
@@ -11,25 +12,21 @@ import (
 )
 
 func TestNewXtrabackupCmd(t *testing.T) {
+	emptyDir := t.TempDir()
+
+	configDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "a.cnf"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "b.cnf"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "notes.txt"), nil, 0o600))
+
 	testCases := []struct {
-		backupConfig *BackupConfig
-		expectedArgs []string
+		name               string
+		configDir          string
+		expectedArgs       []string
+		expectedMergedFile string
 	}{
 		{
-			backupConfig: &BackupConfig{
-				Destination: "s3://bucket/backup",
-				Type:        BackupStorageType_S3,
-				VerifyTls:   true,
-				ContainerOptions: &ContainerOptions{
-					Args: &BackupContainerArgs{
-						Xtrabackup: []string{
-							"--compress",
-							"--compress-threads=4",
-							"--parallel=4",
-						},
-					},
-				},
-			},
+			name: "no config dir",
 			expectedArgs: []string{
 				"xtrabackup",
 				"--backup",
@@ -45,14 +42,119 @@ func TestNewXtrabackupCmd(t *testing.T) {
 				"--parallel=4",
 			},
 		},
+		{
+			name:      "empty config dir",
+			configDir: emptyDir,
+			expectedArgs: []string{
+				"xtrabackup",
+				"--backup",
+				"--stream=xbstream",
+				"--safe-slave-backup",
+				"--slave-info",
+				"--target-dir=/backup/",
+				"--socket=/tmp/mysql.sock",
+				"--user=root",
+				"--password=password123",
+				"--compress",
+				"--compress-threads=4",
+				"--parallel=4",
+			},
+		},
+		{
+			name:      "cluster config is merged and passed as the first argument",
+			configDir: configDir,
+			expectedArgs: []string{
+				"xtrabackup",
+				"--defaults-extra-file=/tmp/xtrabackup-defaults.cnf",
+				"--backup",
+				"--stream=xbstream",
+				"--safe-slave-backup",
+				"--slave-info",
+				"--target-dir=/backup/",
+				"--socket=/tmp/mysql.sock",
+				"--user=root",
+				"--password=password123",
+				"--compress",
+				"--compress-threads=4",
+				"--parallel=4",
+			},
+			expectedMergedFile: "!include " + configDir + "/a.cnf\n!include " + configDir + "/b.cnf\n",
+		},
 	}
 
-	for i, tc := range testCases {
-		t.Run(fmt.Sprintf("test case %d", i), func(t *testing.T) {
-			cmd := tc.backupConfig.NewXtrabackupCmd(
-				context.Background(),
-				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.RemoveAll(mergedDefaultsFile))
+			defer os.RemoveAll(mergedDefaultsFile) //nolint:errcheck
+
+			cfg := &BackupConfig{
+				Destination: "s3://bucket/backup",
+				Type:        BackupStorageType_S3,
+				VerifyTls:   true,
+				ContainerOptions: &ContainerOptions{
+					Args: &BackupContainerArgs{
+						Xtrabackup: []string{
+							"--compress",
+							"--compress-threads=4",
+							"--parallel=4",
+						},
+					},
+				},
+			}
+			cmd, err := cfg.NewXtrabackupCmd(
+				t.Context(),
+				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false, tc.configDir)
+			require.NoError(t, err)
 			assert.Equal(t, tc.expectedArgs, cmd.Args)
+
+			if tc.expectedMergedFile == "" {
+				assert.NoFileExists(t, mergedDefaultsFile)
+				return
+			}
+			merged, err := os.ReadFile(mergedDefaultsFile)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedMergedFile, string(merged))
+		})
+	}
+}
+
+func TestWithoutDefaultsFile(t *testing.T) {
+	testCases := []struct {
+		name         string
+		args         []string
+		expectedArgs []string
+		expectedPath string
+	}{
+		{
+			name:         "no defaults file",
+			args:         []string{"--backup", "--parallel=4"},
+			expectedArgs: []string{"--backup", "--parallel=4"},
+		},
+		{
+			name:         "defaults file between other args",
+			args:         []string{"--backup", "--defaults-file=/user.cnf", "--parallel=4"},
+			expectedArgs: []string{"--backup", "--parallel=4"},
+			expectedPath: "/user.cnf",
+		},
+		{
+			name:         "first defaults file wins",
+			args:         []string{"--defaults-file=/first.cnf", "--backup", "--defaults-file=/second.cnf"},
+			expectedArgs: []string{"--backup"},
+			expectedPath: "/first.cnf",
+		},
+		{
+			name:         "whitespace around defaults file is ignored",
+			args:         []string{"--backup", " --defaults-file=/user.cnf "},
+			expectedArgs: []string{"--backup"},
+			expectedPath: "/user.cnf",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			args, path := withoutDefaultsFile(tc.args)
+			assert.Equal(t, tc.expectedArgs, args)
+			assert.Equal(t, tc.expectedPath, path)
 		})
 	}
 }
@@ -466,9 +568,10 @@ func TestXtrabackupArgsIncrementalLsn(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := tt.backupConfig.NewXtrabackupCmd(
-				context.Background(),
-				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false)
+			cmd, err := tt.backupConfig.NewXtrabackupCmd(
+				t.Context(),
+				"root", "password123", goversion.Must(goversion.NewVersion("8.0.0")), false, "")
+			require.NoError(t, err)
 
 			require.Equal(t, tt.expectedArgs, cmd.Args)
 			require.NotEmpty(t, cmd.Args)

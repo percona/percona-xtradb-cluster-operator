@@ -32,6 +32,30 @@ if [ -n "${AZURE_CONTAINER_NAME}" ]; then
 	XBCLOUD_ARGS="${XBCLOUD_ARGS} --azure-container-name=${AZURE_CONTAINER_NAME}"
 fi
 
+# Extract --defaults-file from XB_EXTRA_ARGS if present and place it as the first argument
+# This fixes the issue where --defaults-file must be the first argument for xtrabackup and innobackupex
+DEFAULTS_FILE=""
+REMAINING_XB_ARGS=""
+if [[ $XB_EXTRA_ARGS =~ --defaults-file=([^[:space:]]+) ]]; then
+	DEFAULTS_FILE="--defaults-file=${BASH_REMATCH[1]}"
+	REMAINING_XB_ARGS=$(echo "$XB_EXTRA_ARGS" | sed 's/--defaults-file=[^[:space:]]*//g' | sed 's/^[[:space:]]*//' | sed 's/[[:space:]]*$//')
+else
+	REMAINING_XB_ARGS="$XB_EXTRA_ARGS"
+fi
+
+if [[ ${XTRABACKUP_ENABLED} == "true" ]]; then
+	DEFAULTS_FILE=""
+fi
+
+if [[ -n $DEFAULTS_FILE ]]; then
+	# --print-defaults can report a broken !include on stderr and still exit 0.
+	if ! preflight=$(xtrabackup "$DEFAULTS_FILE" --print-defaults 2>&1 >/dev/null) \
+		|| [[ $preflight == *'[ERROR]'* ]]; then
+		echo "ERROR: preflight defaults file ${DEFAULTS_FILE#--defaults-file=}: $preflight" >&2
+		exit 1
+	fi
+fi
+
 rm -rf /datadir/*
 tmp=$(mktemp --directory /datadir/pxc_sst_XXXX)
 
@@ -110,28 +134,8 @@ if [[ -f ${VAULT_CONFIG_FILE} ]]; then
 	fi
 fi
 
-
-
 if [ -f "${tmp}/xtrabackup_keys" ]; then
 	master_key_options="--generate-new-master-key"
-fi
-
-# Extract --defaults-file from XB_EXTRA_ARGS if present and place it as the first argument
-# This fixes the issue where --defaults-file must be the first argument for xtrabackup and innobackupex
-DEFAULTS_FILE=""
-REMAINING_XB_ARGS=""
-if [[ "$XB_EXTRA_ARGS" =~ --defaults-file=([^[:space:]]+) ]]; then
-	defaults_file_path="${BASH_REMATCH[1]}"
-	# If the path is relative (doesn't start with /), prepend $tmp directory
-	if [[ "$defaults_file_path" != /* ]]; then
-		# Remove leading ./ if present
-		defaults_file_path="${defaults_file_path#./}"
-		defaults_file_path="$tmp/$defaults_file_path"
-	fi
-	DEFAULTS_FILE="--defaults-file=$defaults_file_path"
-	REMAINING_XB_ARGS=$(echo "$XB_EXTRA_ARGS" | sed 's/--defaults-file=[^[:space:]]*//g' | sed 's/^[[:space:]]*//' | sed 's/[[:space:]]*$//')
-else
-	REMAINING_XB_ARGS="$XB_EXTRA_ARGS"
 fi
 
 if ! check_for_version "$XTRABACKUP_VERSION" '8.0.0' \
@@ -143,9 +147,7 @@ fi
 
 DEFAULTS_GROUP="--defaults-group=mysqld"
 if [[ ${XTRABACKUP_ENABLED} == "true" ]]; then
-	# these must not be set for pxb
 	DEFAULTS_GROUP=""
-	DEFAULTS_FILE=""
 fi
 
 fetch_incremental() {

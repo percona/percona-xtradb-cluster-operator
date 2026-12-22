@@ -29,6 +29,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
@@ -202,6 +203,8 @@ type stubSidecar struct {
 	err        error
 	// seen records the destinations it was asked about.
 	seen []string
+	// password is the one the operator connected with.
+	password string
 }
 
 func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfoRequest, _ ...grpc.CallOption) (*xbscapi.BackupInfo, error) {
@@ -217,7 +220,8 @@ func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfo
 }
 
 func stubSidecarFunc(stub *stubSidecar) xtrabackup.NewClientFunc {
-	return func(_ context.Context, _ string) (xtrabackup.Client, func() error, error) {
+	return func(_ context.Context, _, password string) (xtrabackup.Client, func() error, error) {
+		stub.password = password
 		return stub, func() error { return nil }, nil
 	}
 }
@@ -770,6 +774,8 @@ func TestIncrementalStartLSN(t *testing.T) {
 		// sidecar overrides the stub; nil means one that answers normally.
 		sidecar         *stubSidecar
 		expectTransient bool
+		expectMismatch  bool
+		noUserSecret    bool
 		// expected is the predecessor the sidecar should be asked about;
 		// empty means no predecessor, so no LSN and no call at all.
 		expected    string
@@ -852,6 +858,29 @@ func TestIncrementalStartLSN(t *testing.T) {
 			expectTransient: true,
 			expectedErr:     "could not be reached",
 		},
+		// The sidecar can pick up a new password a bit later than the operator.
+		// Reconcile retries this for a while, then fails the backup.
+		"a sidecar that still has the old password is reported as such": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar:        &stubSidecar{err: status.Error(codes.Unauthenticated, "unknown user")},
+			expectMismatch: true,
+			expectedErr:    "has another password",
+		},
+		"a missing user secret fails the backup": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			noUserSecret: true,
+			expectedErr:  "get secret internal-" + incrClusterName,
+		},
 		"a sidecar that times out is retried too": {
 			cr: incrBackup("incr-1",
 				withBackupType(api.BackupTypeIncremental),
@@ -921,6 +950,12 @@ func TestIncrementalStartLSN(t *testing.T) {
 			// The base always exists in practice: setIncrementalBase resolved
 			// it before writing the annotation these backups carry.
 			objs := []client.Object{tt.cr, cluster, fullBackup("base-full", incrBaseDest, 0)}
+			if !tt.noUserSecret {
+				objs = append(objs, &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "internal-" + incrClusterName, Namespace: incrNamespace},
+					Data:       map[string][]byte{users.Xtrabackup: []byte("xb-password")},
+				})
+			}
 			objs = append(objs, tt.chain...)
 
 			// prepareStatus pins the source node before the job is built, so by
@@ -951,6 +986,11 @@ func TestIncrementalStartLSN(t *testing.T) {
 				} else {
 					assert.NotErrorIs(t, err, errTransient)
 				}
+				if tt.expectMismatch {
+					assert.ErrorIs(t, err, errPasswordMismatch)
+				} else {
+					assert.NotErrorIs(t, err, errPasswordMismatch)
+				}
 				return
 			}
 
@@ -968,6 +1008,7 @@ func TestIncrementalStartLSN(t *testing.T) {
 			// The LSN must come from the backup being continued, not from some
 			// other member of the chain.
 			assert.Equal(t, []string{tt.expected}, sidecar.seen)
+			assert.Equal(t, "xb-password", sidecar.password)
 		})
 	}
 }

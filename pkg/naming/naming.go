@@ -43,7 +43,8 @@ const (
 )
 
 const (
-	DataVolumeName             = "datadir"
-	BinVolumeName              = "bin"
-	MySQLUsersSecretVolumeName = "mysql-users-secret-file"
+	DataVolumeName                 = "datadir"
+	BinVolumeName                  = "bin"
+	MySQLUsersSecretVolumeName     = "mysql-users-secret-file"
+	XtrabackupUserSecretVolumeName = "xtrabackup-user-secret-file"
 )

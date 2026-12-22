@@ -16,7 +16,7 @@ const (
 )
 
 const (
-	AnnotationReplicationPassStale           = internalAnnotationPrefix + "replication-pass-stale"
+	AnnotationReplicationPassOutdated        = internalAnnotationPrefix + "replication-pass-outdated"
 	AnnotationReplicationChannelPassOutdated = internalAnnotationPrefix + "replication-channel-pass-outdated"
 	AnnotationProxySQLMonitorPassOutdated    = internalAnnotationPrefix + "proxysql-monitor-pass-outdated"
 	// AnnotationBaseBackupName records the object-storage leaf name of the full

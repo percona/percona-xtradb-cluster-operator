@@ -26,7 +26,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
 
-func TestReplicationPassStaleOnReplica(t *testing.T) {
+func TestReplicationPassOutdatedOnReplica(t *testing.T) {
 	cr := &api.PerconaXtraDBCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "ns"},
 		Spec: api.PerconaXtraDBClusterSpec{
@@ -59,7 +59,7 @@ func TestReplicationPassStaleOnReplica(t *testing.T) {
 
 	got := &corev1.Secret{}
 	require.NoError(t, r.client.Get(t.Context(), key, got))
-	assert.Equal(t, "true", got.Annotations[naming.AnnotationReplicationPassStale])
+	assert.Equal(t, "true", got.Annotations[naming.AnnotationReplicationPassOutdated])
 	assert.Equal(t, "true", got.Annotations[naming.AnnotationReplicationChannelPassOutdated])
 	assert.Equal(t, "pass", string(got.Data[users.Replication]))
 	assert.Equal(t, "token", string(got.Data[users.PMMServerToken]))

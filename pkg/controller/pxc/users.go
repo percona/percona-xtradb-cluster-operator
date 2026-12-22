@@ -792,10 +792,10 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Contex
 	}
 
 	if cr.IsReadOnly() {
-		if _, ok := internalSecrets.Annotations[naming.AnnotationReplicationPassStale]; !ok {
-			err := k8s.AnnotateObject(ctx, r.client, internalSecrets, map[string]string{naming.AnnotationReplicationPassStale: "true"})
+		if _, ok := internalSecrets.Annotations[naming.AnnotationReplicationPassOutdated]; !ok {
+			err := k8s.AnnotateObject(ctx, r.client, internalSecrets, map[string]string{naming.AnnotationReplicationPassOutdated: "true"})
 			if err != nil {
-				return errors.Wrapf(err, "annotate internal users secret with %s", naming.AnnotationReplicationPassStale)
+				return errors.Wrapf(err, "annotate internal users secret with %s", naming.AnnotationReplicationPassOutdated)
 			}
 		}
 	}
@@ -826,8 +826,8 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Contex
 		return err
 	}
 
-	_, passStale := internalSecrets.Annotations[naming.AnnotationReplicationPassStale]
-	passApplied := bytes.Equal(secrets.Data[user.Name], internalSecrets.Data[user.Name]) && !passStale
+	_, passOutdated := internalSecrets.Annotations[naming.AnnotationReplicationPassOutdated]
+	passApplied := bytes.Equal(secrets.Data[user.Name], internalSecrets.Data[user.Name]) && !passOutdated
 
 	if passApplied && passDiscarded {
 		return nil
@@ -857,7 +857,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUser(ctx context.Contex
 
 	orig := internalSecrets.DeepCopy()
 	internalSecrets.Data[user.Name] = secrets.Data[user.Name]
-	delete(internalSecrets.Annotations, naming.AnnotationReplicationPassStale)
+	delete(internalSecrets.Annotations, naming.AnnotationReplicationPassOutdated)
 	delete(internalSecrets.Annotations, naming.AnnotationReplicationChannelPassOutdated)
 	err = r.client.Patch(ctx, internalSecrets, client.MergeFrom(orig))
 	if err != nil {

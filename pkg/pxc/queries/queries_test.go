@@ -17,6 +17,11 @@ func TestGlobalVariableRejectsInvalidNames(t *testing.T) {
 		"hyphen":        "max-connections",
 		"empty":         "",
 		"leading digit": "1max",
+		"double dot":    "a..b",
+		"two dots":      "a.b.c",
+		"leading dot":   ".max_size",
+		"trailing dot":  "audit_log_filter.",
+		"dot injection": "a.b; DROP DATABASE mysql",
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorIs(t, db.SetGlobalVariable(variable, "1"), ErrInvalidVariableName)
@@ -25,6 +30,18 @@ func TestGlobalVariableRejectsInvalidNames(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidVariableName)
 			assert.Empty(t, value)
 		})
+	}
+}
+
+func TestVariableNameRegexAcceptsValidNames(t *testing.T) {
+	for _, name := range []string{
+		"max_connections",
+		"_x",
+		"wsrep_provider_options",
+		"audit_log_filter.max_size",
+		"validate_password.length",
+	} {
+		assert.True(t, variableNameRegex.MatchString(name), name)
 	}
 }
 

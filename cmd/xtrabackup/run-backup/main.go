@@ -91,7 +91,6 @@ func transportCredentials(tlsDir, host string) (credentials.TransportCredentials
 	return creds, nil
 }
 
-// runBackup requests the backup, waits for it and prints the sidecar's log.
 func runBackup(ctx context.Context, client xbscapi.XtrabackupServiceClient, req *xbscapi.CreateBackupRequest) error {
 	defer printLogs(ctx, req.BackupName, client)
 

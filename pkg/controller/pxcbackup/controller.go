@@ -20,6 +20,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -315,7 +316,8 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 	job, err = r.createBackupJob(ctx, cr, cluster, storage)
 	if err != nil {
 		// A incremental backup blocks the whole chain, so retry where necessary.
-		if errors.Is(err, errTransient) {
+		retry, err := retryBackupJob(cr, err, time.Now())
+		if retry {
 			log.Info("Could not prepare the backup job, retrying", "reason", err.Error())
 			return rr, nil
 		}
@@ -324,6 +326,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 		setFailedStatus(cr, err)
 		return reconcile.Result{}, err
 	}
+	meta.RemoveStatusCondition(&cr.Status.Conditions, api.BackupConditionPasswordMismatch)
 
 	if err := r.observeBackupJob(ctx, cr, job, cluster); err != nil {
 		return reconcile.Result{}, err
@@ -622,6 +625,48 @@ func (r *ReconcilePerconaXtraDBClusterBackup) setIncrementalBase(
 
 var errTransient = errors.New("could not be reached")
 
+// errPasswordMismatch means the sidecar has another xtrabackup password than
+// the operator. It clears up on its own after a password change, since the
+// sidecar picks the new one up a bit later, so it's retried for a while.
+var errPasswordMismatch = errors.New("the xtrabackup sidecar has another password")
+
+const passwordMismatchTimeout = 5 * time.Minute
+
+// retryBackupJob also returns the error to fail the backup with.
+func retryBackupJob(cr *api.PerconaXtraDBClusterBackup, err error, now time.Time) (bool, error) {
+	if !errors.Is(err, errPasswordMismatch) {
+		// The password matches again, so a later mismatch gets the full wait.
+		meta.RemoveStatusCondition(&cr.Status.Conditions, api.BackupConditionPasswordMismatch)
+		return errors.Is(err, errTransient), err
+	}
+
+	// Once the job exists the backup is running, so it's never failed for
+	// this: only a backup that hasn't started yet gives up.
+	if cr.Status.State != api.BackupNew || waitForPassword(cr, now) {
+		return true, err
+	}
+	return false, errors.Wrapf(err, "the sidecar still has another xtrabackup password after %s; "+
+		"once the cluster has settled on one password, delete this backup and create a new one",
+		passwordMismatchTimeout)
+}
+
+// waitForPassword keeps the first mismatch in the backup status, so the wait
+// survives operator restarts.
+func waitForPassword(cr *api.PerconaXtraDBClusterBackup, now time.Time) bool {
+	cond := meta.FindStatusCondition(cr.Status.Conditions, api.BackupConditionPasswordMismatch)
+	if cond == nil {
+		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+			Type:               api.BackupConditionPasswordMismatch,
+			Status:             metav1.ConditionTrue,
+			Reason:             "SidecarHasAnotherPassword",
+			Message:            "waiting for the xtrabackup sidecar to pick up the xtrabackup password",
+			LastTransitionTime: metav1.NewTime(now),
+		})
+		return true
+	}
+	return now.Sub(cond.LastTransitionTime.Time) < passwordMismatchTimeout
+}
+
 // resolves the starting LSN for an incremental backup based on its predecessor in the backup chain.
 func (r *ReconcilePerconaXtraDBClusterBackup) incrementalStartLSN(
 	ctx context.Context,
@@ -738,13 +783,16 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 		if transientRPC(err) {
 			return nil, errors.Wrapf(errTransient, "ask the xtrabackup sidecar on %s about %s: %v", node.FQDN, dest, err)
 		}
+		if status.Code(err) == codes.Unauthenticated {
+			return nil, errors.Wrapf(errPasswordMismatch, "ask the xtrabackup sidecar on %s about %s: %v", node.FQDN, dest, err)
+		}
 		return nil, errors.Wrapf(err, "ask the xtrabackup sidecar on %s about %s", node.FQDN, dest)
 	}
 	return info, nil
 }
 
 func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupPassword(ctx context.Context, cluster *api.PerconaXtraDBCluster) (string, error) {
-	name := "internal-" + cluster.Name
+	name := naming.InternalSecretName(cluster)
 
 	secret := new(corev1.Secret)
 	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, secret); err != nil {
@@ -805,11 +853,10 @@ func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCA(ctx context.Context, 
 
 // transientRPC reports whether a call failed on the way out rather than on its
 // merits. The sidecar's own refusals arrive as Unknown, so only the transport
-// codes count. Unauthenticated is here too, since the sidecar can pick up a new
-// password a bit later than the operator.
+// codes count.
 func transientRPC(err error) bool {
 	switch status.Code(err) {
-	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.ResourceExhausted, codes.Unauthenticated:
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.ResourceExhausted:
 		return true
 	default:
 		return false

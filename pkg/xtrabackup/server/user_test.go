@@ -45,7 +45,6 @@ func startServer(t *testing.T, getPassword passwordFunc) (*grpc.Server, func(...
 	}
 }
 
-// callMethod sends an empty request and returns the status code.
 func callMethod(t *testing.T, conn *grpc.ClientConn, method string, streaming bool) codes.Code {
 	t.Helper()
 
@@ -130,7 +129,6 @@ func TestServerUser(t *testing.T) {
 	})
 }
 
-// forEachMethod runs f for all methods of the service.
 func forEachMethod(t *testing.T, server *grpc.Server, f func(t *testing.T, method string, streaming bool)) {
 	t.Helper()
 

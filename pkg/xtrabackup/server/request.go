@@ -10,7 +10,6 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
 
-// backupLogPath returns the path of a backup's log file.
 func backupLogPath(backupName string) (string, error) {
 	if backupName == "" || backupName == "." || backupName == ".." || filepath.Base(backupName) != backupName {
 		return "", status.Errorf(codes.InvalidArgument, "invalid backup_name %q", backupName)

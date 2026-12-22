@@ -575,7 +575,6 @@ if [ -z "$CLUSTER_JOIN" ] && [ "$1" = 'mysqld' ] && [ -z "$wantHelp" ]; then
 				/*!80000 GRANT BACKUP_ADMIN, SERVICE_CONNECTION_ADMIN, REPLICATION_SLAVE_ADMIN ON *.* TO 'xtrabackup'@'%' */;
 				/*!80000 GRANT SELECT ON mysql.component TO 'xtrabackup'@'%' */;
 				/*!80000 GRANT SELECT ON mysql.func TO 'xtrabackup'@'%' */;
-				/*!80000 GRANT EXECUTE ON mysql.* TO 'xtrabackup'@'%' */;
 				/*!80000 GRANT SELECT ON performance_schema.log_status TO 'xtrabackup'@'%' */;
 				/*!80024 GRANT SELECT ON performance_schema.keyring_component_status TO 'xtrabackup'@'%' */;
 				/*!80000 GRANT SELECT ON performance_schema.replication_group_members TO 'xtrabackup'@'%' */;

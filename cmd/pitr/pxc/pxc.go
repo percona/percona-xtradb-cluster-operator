@@ -146,7 +146,7 @@ func (p *PXC) queryNullString(ctx context.Context, query string, args ...any) (s
 // creates the UDFs and runs scan once more.
 func (p *PXC) retryWithBinlogUDFs(ctx context.Context, scan func() error) error {
 	err := scan()
-	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if !isBinlogUDFMissing(err) {
 		return err
 	}
 
@@ -155,6 +155,24 @@ func (p *PXC) retryWithBinlogUDFs(ctx context.Context, scan func() error) error 
 	}
 
 	return scan()
+}
+
+const (
+	errSPDoesNotExist   = 1305 // ER_SP_DOES_NOT_EXIST
+	errProcAccessDenied = 1370 // ER_PROCACCESS_DENIED_ERROR
+)
+
+// isBinlogUDFMissing reports whether err means a binlog UDF is not loaded.
+// We connect with the mysql schema as default database, so MySQL resolves a
+// missing UDF as a stored function in that schema. A user with EXECUTE on
+// mysql.* gets 1305, a user without it (xtrabackup) gets 1370. Calling a loaded
+// UDF needs no privilege, so neither error can come from a UDF that exists.
+func isBinlogUDFMissing(err error) bool {
+	var myErr *mysql.MySQLError
+	if !errors.As(err, &myErr) {
+		return false
+	}
+	return myErr.Number == errSPDoesNotExist || myErr.Number == errProcAccessDenied
 }
 
 func (p *PXC) ensureBinlogUDFs(ctx context.Context) error {

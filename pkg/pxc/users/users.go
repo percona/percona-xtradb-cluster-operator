@@ -308,10 +308,6 @@ func XtrabackupGrants() []string {
 		"/*!80000 GRANT BACKUP_ADMIN, SERVICE_CONNECTION_ADMIN, REPLICATION_SLAVE_ADMIN ON *.* TO 'xtrabackup'@'%' */",
 		"/*!80000 GRANT SELECT ON mysql.component TO 'xtrabackup'@'%' */",
 		"/*!80000 GRANT SELECT ON mysql.func TO 'xtrabackup'@'%' */",
-		// When a binlog UDF is missing, MySQL resolves the call as a stored function in
-		// the mysql schema. Without EXECUTE we get "execute command denied" instead of
-		// "does not exist", and the PITR collector never recreates the UDFs.
-		"/*!80000 GRANT EXECUTE ON mysql.* TO 'xtrabackup'@'%' */",
 		"/*!80000 GRANT SELECT ON performance_schema.log_status TO 'xtrabackup'@'%' */",
 		"/*!80024 GRANT SELECT ON performance_schema.keyring_component_status TO 'xtrabackup'@'%' */",
 		"/*!80000 GRANT SELECT ON performance_schema.replication_group_members TO 'xtrabackup'@'%' */",

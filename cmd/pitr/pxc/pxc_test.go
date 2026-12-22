@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,12 +84,15 @@ func TestHostSyncedPrimary(t *testing.T) {
 
 func TestGetBinLogFirstTimestampCreatesMissingUDFs(t *testing.T) {
 	const (
-		query     = "SELECT get_first_record_timestamp_by_binlog(?) DIV 1000000"
-		installQ  = "SET SESSION wsrep_on = OFF; INSTALL COMPONENT 'file://component_binlog_utils_udf'; SET SESSION wsrep_on = ON;"
-		missing   = "Error 1305 (42000): FUNCTION mysql.get_first_record_timestamp_by_binlog does not exist"
-		denied    = "Error 1370 (42000): execute command denied to user 'xtrabackup'@'%'"
-		createErr = "Error 1044 (42000): Access denied for user 'xtrabackup'@'%' to database 'mysql'"
+		query      = "SELECT get_first_record_timestamp_by_binlog(?) DIV 1000000"
+		installQ   = "SET SESSION wsrep_on = OFF; INSTALL COMPONENT 'file://component_binlog_utils_udf'; SET SESSION wsrep_on = ON;"
+		missingMsg = "FUNCTION mysql.get_first_record_timestamp_by_binlog does not exist"
+		deniedMsg  = "execute command denied to user 'xtrabackup'@'%' for routine 'mysql.get_first_record_timestamp_by_binlog'"
+		createErr  = "Error 1044 (42000): Access denied for user 'xtrabackup'@'%' to database 'mysql'"
+		otherErr   = "Error 1142 (42000): SELECT command denied to user 'xtrabackup'@'%'"
 	)
+	missing := &mysql.MySQLError{Number: 1305, Message: missingMsg}
+	denied := &mysql.MySQLError{Number: 1370, Message: deniedMsg}
 
 	tests := map[string]struct {
 		setup      func(mock sqlmock.Sqlmock)
@@ -103,7 +107,17 @@ func TestGetBinLogFirstTimestampCreatesMissingUDFs(t *testing.T) {
 		},
 		"8.4 component missing is installed and query retried": {
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnError(missing)
+				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.4.11-12.1"))
+				mock.ExpectQuery("SELECT component_urn FROM mysql.component").WillReturnError(sql.ErrNoRows)
+				mock.ExpectExec(installQ).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"ts"}).AddRow("1797353218"))
+			},
+			want: "1797353218",
+		},
+		"udf missing without EXECUTE on mysql.* is installed and query retried": {
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(denied)
 				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.4.11-12.1"))
 				mock.ExpectQuery("SELECT component_urn FROM mysql.component").WillReturnError(sql.ErrNoRows)
 				mock.ExpectExec(installQ).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -113,18 +127,24 @@ func TestGetBinLogFirstTimestampCreatesMissingUDFs(t *testing.T) {
 		},
 		"8.0 function create failure is returned": {
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnError(missing)
 				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.0.46-38.1"))
 				mock.ExpectQuery("SELECT 1 FROM mysql.func").WillReturnError(sql.ErrNoRows)
 				mock.ExpectExec("CREATE FUNCTION IF NOT EXISTS").WillReturnError(stderrors.New(createErr))
 			},
-			wantErrMsg: []string{missing, createErr},
+			wantErrMsg: []string{missingMsg, createErr},
 		},
 		"other errors do not create udfs": {
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(query).WillReturnError(stderrors.New(denied))
+				mock.ExpectQuery(query).WillReturnError(stderrors.New(otherErr))
 			},
-			wantErrMsg: []string{denied},
+			wantErrMsg: []string{otherErr},
+		},
+		"error text alone does not create udfs": {
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(query).WillReturnError(stderrors.New("Error 1305 (42000): " + missingMsg))
+			},
+			wantErrMsg: []string{missingMsg},
 		},
 	}
 
@@ -160,11 +180,12 @@ func TestGetBinLogFirstTimestampCreatesMissingUDFs(t *testing.T) {
 func TestGetBinLogFirstTimestampInstallsUDFsAsInstaller(t *testing.T) {
 	const (
 		query     = "SELECT get_first_record_timestamp_by_binlog(?) DIV 1000000"
-		missing   = "Error 1305 (42000): FUNCTION mysql.get_first_record_timestamp_by_binlog does not exist"
+		deniedMsg = "execute command denied to user 'xtrabackup'@'%' for routine 'mysql.get_first_record_timestamp_by_binlog'"
 		installQ  = "SET SESSION wsrep_on = OFF; INSTALL COMPONENT 'file://component_binlog_utils_udf'; SET SESSION wsrep_on = ON;"
 		createErr = "Error 1044 (42000): Access denied for user 'operator'@'%' to database 'mysql'"
 		connErr   = "dial tcp: connection refused"
 	)
+	missing := &mysql.MySQLError{Number: 1370, Message: deniedMsg}
 
 	tests := map[string]struct {
 		version    string
@@ -176,7 +197,7 @@ func TestGetBinLogFirstTimestampInstallsUDFsAsInstaller(t *testing.T) {
 	}{
 		"8.4 component is installed by the installer and the query retried on the original connection": {
 			setupConn: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnError(missing)
 				mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"ts"}).AddRow("1797353218"))
 			},
 			setupInst: func(mock sqlmock.Sqlmock) {
@@ -188,7 +209,7 @@ func TestGetBinLogFirstTimestampInstallsUDFsAsInstaller(t *testing.T) {
 		},
 		"8.0 functions are created by the installer and the query retried on the original connection": {
 			setupConn: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnError(missing)
 				mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"ts"}).AddRow("1797353218"))
 			},
 			setupInst: func(mock sqlmock.Sqlmock) {
@@ -202,22 +223,22 @@ func TestGetBinLogFirstTimestampInstallsUDFsAsInstaller(t *testing.T) {
 		},
 		"installer error is returned": {
 			setupConn: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnError(missing)
 			},
 			setupInst: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery("select @@VERSION").WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("8.0.46-38.1"))
 				mock.ExpectQuery("SELECT 1 FROM mysql.func").WillReturnError(sql.ErrNoRows)
 				mock.ExpectExec("CREATE FUNCTION IF NOT EXISTS").WillReturnError(stderrors.New(createErr))
 			},
-			wantErrMsg: []string{missing, createErr},
+			wantErrMsg: []string{deniedMsg, createErr},
 		},
 		"installer connection error is returned": {
 			setupConn: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(query).WillReturnError(stderrors.New(missing))
+				mock.ExpectQuery(query).WillReturnError(missing)
 			},
 			setupInst:  func(sqlmock.Sqlmock) {},
 			connectErr: stderrors.New(connErr),
-			wantErrMsg: []string{missing, connErr, "connect to cluster1-pxc-0 as operator"},
+			wantErrMsg: []string{deniedMsg, connErr, "connect to cluster1-pxc-0 as operator"},
 		},
 	}
 

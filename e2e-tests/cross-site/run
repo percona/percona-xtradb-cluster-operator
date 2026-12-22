@@ -71,6 +71,16 @@ wait_monitor_password_discarded() {
 	done
 }
 
+# get_pxc_restart_counts prints restart counts of pxc containers in the cluster
+get_pxc_restart_counts() {
+	local cluster=$1
+	local i
+
+	for i in 0 1 2; do
+		kubectl_bin get pod "${cluster}-pxc-${i}" -o jsonpath='{.metadata.name}={.status.containerStatuses[?(@.name=="pxc")].restartCount} '
+	done
+}
+
 main() {
 	local source_cluster="cross-site-source"
 	local replica_cluster="cross-site-replica"
@@ -204,6 +214,8 @@ main() {
 
 	desc "change monitor password on replica cluster after the source cluster discards the old one"
 	wait_cluster_consistency "$replica_cluster" 3 2
+	local restart_counts new_restart_counts
+	restart_counts=$(get_pxc_restart_counts "$replica_cluster")
 	kubectl_bin patch secret my-cluster-secrets -n "$namespace" -p '{"data":{"monitor": "'$(echo -n late_monitor_password | base64)'"}}'
 	wait_monitor_password_discarded "$replica_primary_endpoint" "new_monitor_password"
 	retry=0
@@ -212,8 +224,14 @@ main() {
 		sleep 5
 		retry=$((retry + 1))
 	done
+	sleep 60 # keep the outdated password longer than the default liveness probe limit (30s)
 	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n late_monitor_password | base64)'"}}'
 	wait_cluster_consistency "$replica_cluster" 3 2
+	new_restart_counts=$(get_pxc_restart_counts "$replica_cluster")
+	if [[ $new_restart_counts != "$restart_counts" ]]; then
+		echo "PXC containers restarted with outdated monitor password. Before: '${restart_counts}', after: '${new_restart_counts}'"
+		exit 1
+	fi
 	if [[ "$(getSecretData "internal-${replica_cluster}" monitor)" != "late_monitor_password" ]]; then
 		echo "Replica cluster didn't apply the monitor password replicated from the source cluster"
 		exit 1

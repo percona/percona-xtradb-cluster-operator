@@ -2,6 +2,7 @@ package xtrabackup
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,7 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
@@ -202,10 +202,9 @@ func TestJobSpec(t *testing.T) {
 	assert.Len(t, podSpec.TopologySpreadConstraints, 1)
 
 	// Assert Volumes
-	assert.Len(t, podSpec.Volumes, 2)
+	assert.Len(t, podSpec.Volumes, 1)
 	assert.Equal(t, naming.BinVolumeName, podSpec.Volumes[0].Name)
 	assert.NotNil(t, podSpec.Volumes[0].EmptyDir)
-	assert.Equal(t, sidecarCAVolumeName, podSpec.Volumes[1].Name)
 
 	// Assert InitContainers
 	assert.Len(t, podSpec.InitContainers, 1)
@@ -228,7 +227,7 @@ func TestJobSpec(t *testing.T) {
 	assert.Equal(t, []string{"/opt/percona/xtrabackup-run-backup"}, container.Command)
 	assert.Equal(t, cluster.Spec.Backup.Storages[storageName].Resources, container.Resources)
 	assert.Equal(t, cluster.Spec.Backup.Storages[storageName].ContainerSecurityContext, container.SecurityContext)
-	assert.Len(t, container.VolumeMounts, 2)
+	assert.Len(t, container.VolumeMounts, 1)
 	assert.Equal(t, naming.BinVolumeName, container.VolumeMounts[0].Name)
 	assert.Equal(t, naming.BinVolumeMountPath, container.VolumeMounts[0].MountPath)
 
@@ -251,8 +250,8 @@ func TestJobSpec(t *testing.T) {
 	})
 }
 
-// TestJobSpecSidecarTLS checks that the job gets the CA, and only the CA, when
-// the sidecar serves TLS, and nothing when it doesn't.
+// TestJobSpecSidecarTLS checks that the job is told to use TLS when the sidecar
+// serves it, and that the folders it looks in are mounted.
 func TestJobSpecSidecarTLS(t *testing.T) {
 	const storageName = "s3-storage"
 
@@ -279,6 +278,10 @@ func TestJobSpecSidecarTLS(t *testing.T) {
 			backup := &pxcv1.PerconaXtraDBClusterBackup{
 				ObjectMeta: metav1.ObjectMeta{Name: "backup1"},
 				Spec:       pxcv1.PXCBackupSpec{StorageName: storageName},
+				Status: pxcv1.PXCBackupStatus{
+					SSLSecretName:         "cluster1-ssl",
+					SSLInternalSecretName: "cluster1-ssl-internal",
+				},
 			}
 
 			jobSpec, err := JobSpec(backup, cluster, &batchv1.Job{}, "init", "cluster1-pxc-0.cluster1-pxc.ns", sidecarTLS, "")
@@ -290,33 +293,30 @@ func TestJobSpecSidecarTLS(t *testing.T) {
 			podSpec := jobSpec.Template.Spec
 			container := podSpec.Containers[0]
 
-			caMount := corev1.VolumeMount{Name: sidecarCAVolumeName, MountPath: naming.XtrabackupCAMountPath, ReadOnly: true}
-			tlsEnv := corev1.EnvVar{Name: naming.EnvXtrabackupTLSDir, Value: naming.XtrabackupCAMountPath}
+			tlsEnv := corev1.EnvVar{Name: naming.EnvXtrabackupTLSDirs, Value: naming.XtrabackupTLSDirs}
+			assert.Equal(t, sidecarTLS, JobUsesTLS(&batchv1.Job{Spec: jobSpec}))
 			if !sidecarTLS {
-				assert.NotContains(t, container.VolumeMounts, caMount)
 				assert.NotContains(t, container.Env, tlsEnv)
-				for _, v := range podSpec.Volumes {
-					assert.NotEqual(t, sidecarCAVolumeName, v.Name)
-				}
 				return
 			}
-
-			assert.Contains(t, container.VolumeMounts, caMount)
 			assert.Contains(t, container.Env, tlsEnv)
 
-			var ca *corev1.Volume
-			for i := range podSpec.Volumes {
-				if podSpec.Volumes[i].Name == sidecarCAVolumeName {
-					ca = &podSpec.Volumes[i]
+			// Secret mounted at each path.
+			volumeSecrets := map[string]string{}
+			for _, v := range podSpec.Volumes {
+				if v.Secret != nil {
+					volumeSecrets[v.Name] = v.Secret.SecretName
 				}
 			}
-			require.NotNil(t, ca)
-			require.NotNil(t, ca.Secret)
-			assert.Equal(t, "cluster1-ssl-internal", ca.Secret.SecretName)
-			assert.Equal(t, []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}, ca.Secret.Items,
-				"the job needs only the CA, never the key")
-			assert.Equal(t, ptr.To(true), ca.Secret.Optional,
-				"some issuers leave out ca.crt, and the job must still start")
+			pathSecrets := map[string]string{}
+			for _, m := range container.VolumeMounts {
+				pathSecrets[m.MountPath] = volumeSecrets[m.Name]
+			}
+			var secrets []string
+			for _, dir := range filepath.SplitList(naming.XtrabackupTLSDirs) {
+				secrets = append(secrets, pathSecrets[dir])
+			}
+			assert.Equal(t, []string{"cluster1-ssl-internal", "cluster1-ssl"}, secrets)
 		})
 	}
 }

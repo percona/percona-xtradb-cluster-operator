@@ -414,6 +414,16 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 		return nil, errors.Wrap(err, "resolve where the incremental backup starts")
 	}
 
+	// This runs on every reconcile. Once the job is there, only its result
+	// matters, even if the source pod is gone by now.
+	existing, err := r.getBackupJob(ctx, cr)
+	if err == nil {
+		return existing, nil
+	}
+	if !k8sErrors.IsNotFound(err) {
+		return nil, errors.Wrapf(errTransient, "get backup job: %v", err)
+	}
+
 	xtrabackupEnabled := features.Enabled(ctx, features.XtrabackupSidecar)
 	getJobSpec := func() (batchv1.JobSpec, error) {
 		if xtrabackupEnabled {
@@ -427,7 +437,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 					return batchv1.JobSpec{}, err
 				}
 			}
-			sidecarTLS, err := xtrabackup.SidecarServesTLS(ctx, r.client, cluster.Namespace, node.Pod)
+			sidecarTLS, err := xtrabackup.SidecarServesTLS(ctx, r.client, cluster, node.Pod)
 			if err != nil {
 				return batchv1.JobSpec{}, errors.Wrapf(errTransient, "check the xtrabackup sidecar on %s: %v", node.Pod, err)
 			}
@@ -816,7 +826,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCredentials(
 	cluster *api.PerconaXtraDBCluster,
 	node pxc.SourceNode,
 ) (credentials.TransportCredentials, error) {
-	serves, err := xtrabackup.SidecarServesTLS(ctx, r.client, cluster.Namespace, node.Pod)
+	serves, err := xtrabackup.SidecarServesTLS(ctx, r.client, cluster, node.Pod)
 	if err != nil {
 		return nil, errors.Wrapf(errTransient, "check the xtrabackup sidecar on %s: %v", node.Pod, err)
 	}
@@ -835,20 +845,31 @@ func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCredentials(
 	return creds, nil
 }
 
-// xtrabackupCA returns the CA the sidecar's certificate is signed with. It's
-// nil when the secret has no ca.crt, which some issuers leave out.
+// xtrabackupCA returns the CA the sidecar's certificate is signed with. It looks
+// in the same order as naming.XtrabackupTLSDirs. It's nil when the secrets have
+// no ca.crt, which some issuers leave out.
 func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCA(ctx context.Context, cluster *api.PerconaXtraDBCluster) ([]byte, error) {
-	name := cluster.Spec.PXC.SSLInternalSecretName
+	names := []string{cluster.Spec.PXC.SSLInternalSecretName, cluster.Spec.PXC.SSLSecretName}
 
-	secret := new(corev1.Secret)
-	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, secret); err != nil {
+	found := false
+	for _, name := range names {
+		secret := new(corev1.Secret)
+		err := r.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, secret)
 		if k8sErrors.IsNotFound(err) {
-			return nil, errors.Wrapf(err, "get secret %s", name)
+			continue
 		}
-		return nil, errors.Wrapf(errTransient, "get secret %s: %v", name, err)
+		if err != nil {
+			return nil, errors.Wrapf(errTransient, "get secret %s: %v", name, err)
+		}
+		found = true
+		if ca := secret.Data["ca.crt"]; len(ca) > 0 {
+			return ca, nil
+		}
 	}
-
-	return secret.Data["ca.crt"], nil
+	if !found {
+		return nil, errors.Errorf("secrets %s don't exist", strings.Join(names, " and "))
+	}
+	return nil, nil
 }
 
 // transientRPC reports whether a call failed on the way out rather than on its
@@ -1651,6 +1672,19 @@ func (r *ReconcilePerconaXtraDBClusterBackup) resumeJobIfNeeded(
 		return nil
 	}
 
+	outdated, err := r.jobTLSOutdated(ctx, cr, cluster, job)
+	if err != nil {
+		return errors.Wrap(err, "check if the job can be resumed")
+	}
+	if outdated {
+		// A job's pod template can't be changed. createBackupJob makes a new
+		// job, and the backup stays suspended until then.
+		log.Info("Recreating backup job, the source pod's TLS setting has changed",
+			"job", job.Name,
+			"sourcePod", cr.Status.SourcePod)
+		return errors.Wrap(r.cleanUpJob(ctx, cluster, cr), "delete outdated job")
+	}
+
 	log.Info("Resuming backup job",
 		"job", job.Name,
 		"clusterStatus", cluster.Status.Status,
@@ -1674,6 +1708,24 @@ func (r *ReconcilePerconaXtraDBClusterBackup) resumeJobIfNeeded(
 	})
 
 	return err
+}
+
+// jobTLSOutdated reports whether the source pod's sidecar was switched to or
+// from TLS after the job was created, so the job can't connect to it anymore.
+func (r *ReconcilePerconaXtraDBClusterBackup) jobTLSOutdated(
+	ctx context.Context,
+	cr *api.PerconaXtraDBClusterBackup,
+	cluster *api.PerconaXtraDBCluster,
+	job *batchv1.Job,
+) (bool, error) {
+	if !features.Enabled(ctx, features.XtrabackupSidecar) || cr.Status.SourcePod == "" {
+		return false, nil
+	}
+	serves, err := xtrabackup.SidecarServesTLS(ctx, r.client, cluster, cr.Status.SourcePod)
+	if err != nil {
+		return false, errors.Wrapf(err, "check the xtrabackup sidecar on %s", cr.Status.SourcePod)
+	}
+	return serves != xtrabackup.JobUsesTLS(job), nil
 }
 
 func (r *ReconcilePerconaXtraDBClusterBackup) reconcileBackupJob(

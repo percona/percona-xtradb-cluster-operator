@@ -1504,15 +1504,15 @@ check_xtrabackup_sidecar_tls() {
 		fi
 	done
 
-	local tls_dir
-	tls_dir=$(kubectl_bin get job "xb-${backup}" -o json \
+	local tls_dirs
+	tls_dirs=$(kubectl_bin get job "xb-${backup}" -o json \
 		| jq -r '.spec.template.spec.containers[]
 			| select(.name == "xtrabackup")
 			| .env[]?
-			| select(.name == "XTRABACKUP_TLS_DIR")
+			| select(.name == "XTRABACKUP_TLS_DIRS")
 			| .value')
-	if [[ ${tls_dir} != "/etc/mysql/xtrabackup-ca" ]]; then
-		echo "backup job xb-${backup} doesn't connect with TLS, XTRABACKUP_TLS_DIR='${tls_dir}'"
+	if [[ ${tls_dirs} != "/etc/mysql/ssl-internal:/etc/mysql/ssl" ]]; then
+		echo "backup job xb-${backup} doesn't connect with TLS, XTRABACKUP_TLS_DIRS='${tls_dirs}'"
 		exit 1
 	fi
 	log "xtrabackup sidecar TLS for ${backup} OK"

@@ -119,7 +119,24 @@ func TestServerTLSRenewedCertificate(t *testing.T) {
 func TestServerTLSMissingFiles(t *testing.T) {
 	_, err := serverTLS(t.TempDir())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "load certificate")
+	assert.Contains(t, err.Error(), "no tls.crt and tls.key in")
+}
+
+// ssl-internal doesn't exist when the user only created the ssl secret, so its
+// folder is empty. The sidecar must then use the ssl certificate, like PXC.
+func TestServerTLSSecondFolder(t *testing.T) {
+	internal, ssl := t.TempDir(), t.TempDir()
+	sslCA := writeCert(t, ssl, "*.cluster1-pxc")
+	dial := startTLSServer(t, internal+string(filepath.ListSeparator)+ssl)
+
+	sslCreds, err := api.ClientTLS(sslCA, tlsTestHost)
+	require.NoError(t, err)
+	assert.Equal(t, codes.InvalidArgument, getBackupInfo(t, dial(sslCreds)))
+
+	internalCA := writeCert(t, internal, "*.cluster1-pxc")
+	internalCreds, err := api.ClientTLS(internalCA, tlsTestHost)
+	require.NoError(t, err)
+	assert.Equal(t, codes.InvalidArgument, getBackupInfo(t, dial(internalCreds)), "the first folder wins")
 }
 
 // The sidecar must not accept anything older than TLS 1.2.

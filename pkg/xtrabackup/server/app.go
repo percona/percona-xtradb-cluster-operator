@@ -64,13 +64,13 @@ func NewGRPCServer() (*grpc.Server, error) {
 	log := zap.New().WithName("xtrabackup-server")
 
 	var opts []grpc.ServerOption
-	if dir := os.Getenv(naming.EnvXtrabackupTLSDir); dir != "" {
-		creds, err := serverTLS(dir)
+	if dirs := os.Getenv(naming.EnvXtrabackupTLSDirs); dirs != "" {
+		creds, err := serverTLS(dirs)
 		if err != nil {
 			return nil, errors.Wrap(err, "set up TLS")
 		}
 		opts = append(opts, grpc.Creds(creds))
-		log.Info("Serving TLS", "dir", dir)
+		log.Info("Serving TLS", "dirs", dirs)
 	}
 	return newGRPCServer(app, log, getUserPassword, opts...), nil
 }

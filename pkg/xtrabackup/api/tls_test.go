@@ -73,3 +73,22 @@ func TestRootCAsFallback(t *testing.T) {
 		assert.Error(t, verify(pool))
 	})
 }
+
+func TestReadCA(t *testing.T) {
+	internal, ssl := t.TempDir(), t.TempDir()
+	dirs := internal + string(filepath.ListSeparator) + ssl
+
+	ca, err := ReadCA(dirs)
+	require.NoError(t, err)
+	assert.Empty(t, ca, "no ca.crt anywhere")
+
+	require.NoError(t, os.WriteFile(filepath.Join(ssl, "ca.crt"), []byte("ssl"), 0o600))
+	ca, err = ReadCA(dirs)
+	require.NoError(t, err)
+	assert.Equal(t, "ssl", string(ca), "only the second folder has one")
+
+	require.NoError(t, os.WriteFile(filepath.Join(internal, "ca.crt"), []byte("internal"), 0o600))
+	ca, err = ReadCA(dirs)
+	require.NoError(t, err)
+	assert.Equal(t, "internal", string(ca), "the first folder wins")
+}

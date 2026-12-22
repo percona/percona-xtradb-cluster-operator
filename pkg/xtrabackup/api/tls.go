@@ -3,7 +3,9 @@ package api
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -33,6 +35,21 @@ func ClientTLS(caPEM []byte, host string) (credentials.TransportCredentials, err
 		RootCAs:    pool,
 		ServerName: ServerName(host),
 	}), nil
+}
+
+// ReadCA returns the first ca.crt in dirs, a list like naming.XtrabackupTLSDirs.
+// It's nil when no folder has one, which ClientTLS can deal with.
+func ReadCA(dirs string) ([]byte, error) {
+	for _, dir := range filepath.SplitList(dirs) {
+		ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, errors.Wrap(err, "read CA")
+		}
+		if len(ca) > 0 {
+			return ca, nil
+		}
+	}
+	return nil, nil
 }
 
 func rootCAs(caPEM []byte) (*x509.CertPool, error) {

@@ -45,6 +45,7 @@ const (
 	incrBaseSourcePod = "cluster1-pxc-1"
 	// incrSSLInternalSecret has the CA the sidecar's certificate is signed with.
 	incrSSLInternalSecret = "cluster1-ssl-internal"
+	incrSSLSecret         = "cluster1-ssl"
 )
 
 var incrStartedAt = time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC)
@@ -66,7 +67,7 @@ func incrCluster(crVersion string, allowParallel bool) *api.PerconaXtraDBCluster
 		Spec: api.PerconaXtraDBClusterSpec{
 			CRVersion: crVersion,
 			PXC: &api.PXCSpec{
-				PodSpec: &api.PodSpec{SSLInternalSecretName: incrSSLInternalSecret},
+				PodSpec: &api.PodSpec{SSLSecretName: incrSSLSecret, SSLInternalSecretName: incrSSLInternalSecret},
 			},
 			Backup: &api.BackupSpec{
 				AllowParallel: ptr.To(allowParallel),
@@ -254,7 +255,7 @@ var testCA = func() func(t *testing.T) []byte {
 func sidecarPod(name string, tls bool) *corev1.Pod {
 	sidecar := corev1.Container{Name: naming.ContainerNameXtrabackup}
 	if tls {
-		sidecar.Env = []corev1.EnvVar{{Name: naming.EnvXtrabackupTLSDir, Value: naming.SSLInternalMountPath}}
+		sidecar.Env = []corev1.EnvVar{{Name: naming.EnvXtrabackupTLSDirs, Value: naming.XtrabackupTLSDirs}}
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: incrNamespace},
@@ -928,7 +929,7 @@ func TestIncrementalStartLSN(t *testing.T) {
 				withState(api.BackupStarting),
 			),
 			noCASecret:  true,
-			expectedErr: "get secret " + incrSSLInternalSecret,
+			expectedErr: "secrets " + incrSSLInternalSecret + " and " + incrSSLSecret + " don't exist",
 		},
 		// The pod hasn't restarted since TLS was turned on, so its sidecar
 		// still speaks plaintext.

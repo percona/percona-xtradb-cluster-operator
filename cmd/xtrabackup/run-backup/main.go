@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -43,7 +41,7 @@ func main() {
 		log.Fatalf("%s environment variable is not set", naming.EnvXtrabackupUserPassword)
 	}
 
-	creds, err := transportCredentials(os.Getenv(naming.EnvXtrabackupTLSDir), serverHost)
+	creds, err := transportCredentials(os.Getenv(naming.EnvXtrabackupTLSDirs), serverHost)
 	if err != nil {
 		log.Fatalf("Failed to set up TLS: %v", err)
 	}
@@ -70,23 +68,23 @@ func main() {
 	log.Println("Backup created successfully")
 }
 
-// transportCredentials returns TLS credentials with the CA in tlsDir, or
-// plaintext when tlsDir is empty. Without ca.crt in tlsDir, ClientTLS uses the
-// system and Kubernetes CAs.
-func transportCredentials(tlsDir, host string) (credentials.TransportCredentials, error) {
-	if tlsDir == "" {
+// transportCredentials returns TLS credentials with the CA in tlsDirs, or
+// plaintext when tlsDirs is empty. Without ca.crt in tlsDirs, ClientTLS uses
+// the system and Kubernetes CAs.
+func transportCredentials(tlsDirs, host string) (credentials.TransportCredentials, error) {
+	if tlsDirs == "" {
 		return insecure.NewCredentials(), nil
 	}
-	ca, err := os.ReadFile(filepath.Join(tlsDir, "ca.crt"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("read CA: %w", err)
+	ca, err := xbscapi.ReadCA(tlsDirs)
+	if err != nil {
+		return nil, err
 	}
 	if len(ca) == 0 {
-		log.Printf("No CA in %s, checking the server certificate with the system and Kubernetes CAs", tlsDir)
+		log.Printf("No CA in %s, checking the server certificate with the system and Kubernetes CAs", tlsDirs)
 	}
 	creds, err := xbscapi.ClientTLS(ca, host)
 	if err != nil {
-		return nil, fmt.Errorf("load CA from %s: %w", tlsDir, err)
+		return nil, fmt.Errorf("load CA from %s: %w", tlsDirs, err)
 	}
 	return creds, nil
 }

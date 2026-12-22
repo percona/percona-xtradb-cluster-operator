@@ -43,14 +43,6 @@ func JobSpec(
 			MountPath: naming.BinVolumeMountPath,
 		},
 	)
-	if sidecarTLS {
-		volumes = append(volumes, sidecarCAVolume(cluster))
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      sidecarCAVolumeName,
-			MountPath: naming.XtrabackupCAMountPath,
-			ReadOnly:  true,
-		})
-	}
 
 	spec := backup.Spec
 	storage := cluster.Spec.Backup.Storages[backup.Spec.StorageName]
@@ -63,7 +55,7 @@ func JobSpec(
 	}
 
 	container := corev1.Container{
-		Name:            "xtrabackup",
+		Name:            naming.ContainerNameXtrabackup,
 		Image:           cluster.Spec.Backup.Image,
 		SecurityContext: storage.ContainerSecurityContext,
 		ImagePullPolicy: cluster.Spec.Backup.ImagePullPolicy,
@@ -146,9 +138,11 @@ func xtrabackupJobEnvVars(
 	}
 
 	if sidecarTLS {
+		// The TLS secrets are mounted with the storage secrets, see
+		// backup.appendStorageSecret.
 		envs = append(envs, corev1.EnvVar{
-			Name:  naming.EnvXtrabackupTLSDir,
-			Value: naming.XtrabackupCAMountPath,
+			Name:  naming.EnvXtrabackupTLSDirs,
+			Value: naming.XtrabackupTLSDirs,
 		})
 	}
 
@@ -163,19 +157,4 @@ func xtrabackupJobEnvVars(
 	}
 
 	return envs, nil
-}
-
-const sidecarCAVolumeName = "ssl-internal-ca"
-
-// sidecarCAVolume has the CA from the cluster's internal TLS secret, to check
-// the sidecar's certificate with. The job only needs the CA, so the key isn't
-// mounted.
-//
-// It's optional because some issuers don't fill in ca.crt. PXC works without
-// it too. The job then checks the certificate against the system and
-// Kubernetes CAs, see api.ClientTLS. It never falls back to plaintext.
-func sidecarCAVolume(cluster *pxcv1.PerconaXtraDBCluster) corev1.Volume {
-	volume := app.GetSecretVolumes(sidecarCAVolumeName, cluster.Spec.PXC.SSLInternalSecretName, true)
-	volume.Secret.Items = []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}
-	return volume
 }

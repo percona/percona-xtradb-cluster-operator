@@ -127,6 +127,7 @@ func TestStatefulSetXtrabackupTLS(t *testing.T) {
 					Backup:        &api.BackupSpec{Image: "backup-image"},
 					PXC: &api.PXCSpec{PodSpec: &api.PodSpec{
 						Size:                  3,
+						SSLSecretName:         "cluster1-ssl",
 						SSLInternalSecretName: "cluster1-ssl-internal",
 						VolumeSpec:            &api.VolumeSpec{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 					}},
@@ -150,26 +151,30 @@ func TestStatefulSetXtrabackupTLS(t *testing.T) {
 			}
 			require.NotNil(t, sidecar)
 
-			mount := corev1.VolumeMount{Name: "ssl-internal", MountPath: naming.SSLInternalMountPath, ReadOnly: true}
-			env := corev1.EnvVar{Name: naming.EnvXtrabackupTLSDir, Value: naming.SSLInternalMountPath}
+			mounts := []corev1.VolumeMount{
+				{Name: "ssl", MountPath: "/etc/mysql/ssl", ReadOnly: true},
+				{Name: "ssl-internal", MountPath: "/etc/mysql/ssl-internal", ReadOnly: true},
+			}
+			env := corev1.EnvVar{Name: "XTRABACKUP_TLS_DIRS", Value: "/etc/mysql/ssl-internal:/etc/mysql/ssl"}
 			if !tt.wantTLS {
-				assert.NotContains(t, sidecar.VolumeMounts, mount)
+				assert.NotContains(t, sidecar.VolumeMounts, mounts[0])
+				assert.NotContains(t, sidecar.VolumeMounts, mounts[1])
 				assert.NotContains(t, sidecar.Env, env)
 				return
 			}
 
-			assert.Contains(t, sidecar.VolumeMounts, mount)
+			assert.Subset(t, sidecar.VolumeMounts, mounts)
 			assert.Contains(t, sidecar.Env, env)
 
-			// The sidecar uses the volume PXC already has.
-			var volume *corev1.Volume
-			for i, v := range sts.Spec.Template.Spec.Volumes {
-				if v.Name == "ssl-internal" {
-					volume = &sts.Spec.Template.Spec.Volumes[i]
+			// The sidecar uses the volumes PXC already has.
+			secrets := map[string]string{}
+			for _, v := range sts.Spec.Template.Spec.Volumes {
+				if v.Secret != nil {
+					secrets[v.Name] = v.Secret.SecretName
 				}
 			}
-			require.NotNil(t, volume)
-			assert.Equal(t, "cluster1-ssl-internal", volume.Secret.SecretName)
+			assert.Equal(t, "cluster1-ssl", secrets["ssl"])
+			assert.Equal(t, "cluster1-ssl-internal", secrets["ssl-internal"])
 		})
 	}
 }

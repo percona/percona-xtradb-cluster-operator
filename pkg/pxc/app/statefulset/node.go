@@ -655,15 +655,22 @@ func (c *Node) XtrabackupContainer(ctx context.Context, cr *api.PerconaXtraDBClu
 		)
 	}
 	if cr.XtrabackupSidecarTLSEnabled() {
-		// The pod already has the ssl-internal volume for PXC.
-		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-			Name:      "ssl-internal",
-			MountPath: naming.SSLInternalMountPath,
-			ReadOnly:  true,
-		})
+		// The pod already has these volumes for PXC.
+		container.VolumeMounts = append(container.VolumeMounts,
+			corev1.VolumeMount{
+				Name:      "ssl",
+				MountPath: naming.SSLMountPath,
+				ReadOnly:  true,
+			},
+			corev1.VolumeMount{
+				Name:      "ssl-internal",
+				MountPath: naming.SSLInternalMountPath,
+				ReadOnly:  true,
+			},
+		)
 		container.Env = append(container.Env, corev1.EnvVar{
-			Name:  naming.EnvXtrabackupTLSDir,
-			Value: naming.SSLInternalMountPath,
+			Name:  naming.EnvXtrabackupTLSDirs,
+			Value: naming.XtrabackupTLSDirs,
 		})
 	}
 	return container, nil

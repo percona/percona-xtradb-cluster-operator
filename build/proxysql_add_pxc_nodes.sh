@@ -104,6 +104,16 @@ function scheduler_configured() {
 	[[ ${rc} -eq 0 || ${rc} -eq 2 ]]
 }
 
+# proxysql_admin_configured succeeds if ProxySQL has a proxysql-admin
+# mysql_galera_hostgroups entry, whether it is active or paused (active=0).
+function proxysql_admin_configured() {
+	local rc=0
+	proxysql-admin --config-file=/etc/proxysql-admin.cnf --is-enabled >/dev/null 2>&1 || rc=$?
+	# --is-enabled exits with 0 if the entry is active, 1 if there is no entry,
+	# and 2 if the entry exists but is paused.
+	[[ ${rc} -eq 0 || ${rc} -eq 2 ]]
+}
+
 # proxysql-admin and percona-scheduler-admin rebuild mysql_servers and
 # mysql_users with separate DELETE and INSERT statements. Every invocation of
 # these tools (e.g. the operator's periodic --syncusers) starts with
@@ -186,7 +196,7 @@ function main() {
 	fi
 
 	if [ "${SCHEDULER_ENABLED}" == "true" ]; then
-		if proxysql-admin --config-file=/etc/proxysql-admin.cnf --is-enabled >/dev/null 2>&1; then
+		if proxysql_admin_configured; then
 			log "Cleaning setup from proxysql-admin..."
 			proxysql-admin --config-file=/etc/proxysql-admin.cnf --disable
 
@@ -244,6 +254,14 @@ function main() {
 		if scheduler_configured; then
 			log "Cleaning setup from percona-scheduler-admin..."
 			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --disable
+
+			# A paused galera hostgroups entry left over from an earlier
+			# proxysql-admin mode would stop --enable below from making it
+			# active again, so remove it first.
+			if proxysql_admin_configured; then
+				log "Cleaning leftover setup from proxysql-admin..."
+				proxysql-admin --config-file=/etc/proxysql-admin.cnf --disable
+			fi
 		fi
 
 		retry proxysql-admin \

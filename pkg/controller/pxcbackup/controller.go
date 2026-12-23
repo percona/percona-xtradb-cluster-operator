@@ -1,6 +1,7 @@
 package pxcbackup
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -38,6 +40,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/binlogcollector"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
@@ -120,7 +123,8 @@ type ReconcilePerconaXtraDBClusterBackup struct {
 // Result.Requeue is true, otherwise upon completion it will remove the work from the queue.
 func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 	ctx context.Context,
-	request reconcile.Request) (rr reconcile.Result, err error) {
+	request reconcile.Request,
+) (rr reconcile.Result, err error) {
 	log := logf.FromContext(ctx)
 
 	rr = reconcile.Result{
@@ -214,6 +218,16 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 		return reconcile.Result{}, err
 	}
 
+	if cluster.CompareVersionWith("1.21.0") >= 0 && cr.Status.State == api.BackupNew {
+		if err := validateBackupOptions(cr, storage); err != nil {
+			err = errors.Wrap(err, "validate backup container options")
+
+			setFailedStatus(cr, err)
+
+			return reconcile.Result{}, err
+		}
+	}
+
 	err = r.ensureFinalizers(ctx, cluster, cr)
 	if err != nil {
 		return reconcile.Result{}, errors.Wrap(err, "ensure finalizers")
@@ -299,7 +313,8 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 	job, err = r.createBackupJob(ctx, cr, cluster, storage)
 	if err != nil {
 		// A incremental backup blocks the whole chain, so retry where necessary.
-		if errors.Is(err, errTransient) {
+		retry, err := retryBackupJob(cr, err, time.Now())
+		if retry {
 			log.Info("Could not prepare the backup job, retrying", "reason", err.Error())
 			return rr, nil
 		}
@@ -308,6 +323,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 		setFailedStatus(cr, err)
 		return reconcile.Result{}, err
 	}
+	meta.RemoveStatusCondition(&cr.Status.Conditions, api.BackupConditionPasswordMismatch)
 
 	if err := r.observeBackupJob(ctx, cr, job, cluster); err != nil {
 		return reconcile.Result{}, err
@@ -403,7 +419,11 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 			if err != nil {
 				return batchv1.JobSpec{}, errors.Wrap(err, "failed to get primary pod dns name")
 			}
-
+			if cluster.CompareVersionWith("1.21.0") >= 0 && cr.Status.State == api.BackupNew {
+				if err := r.preflightDefaultsFile(ctx, cr, storage, node.FQDN); err != nil {
+					return batchv1.JobSpec{}, err
+				}
+			}
 			return xtrabackup.JobSpec(cr, cluster, job, initImage, node.FQDN, incrementalLSN)
 		}
 		return bcp.JobSpec(cr.Spec, cluster, job, initImage)
@@ -598,6 +618,48 @@ func (r *ReconcilePerconaXtraDBClusterBackup) setIncrementalBase(
 
 var errTransient = errors.New("could not be reached")
 
+// errPasswordMismatch means the sidecar has another xtrabackup password than
+// the operator. It clears up on its own after a password change, since the
+// sidecar picks the new one up a bit later, so it's retried for a while.
+var errPasswordMismatch = errors.New("the xtrabackup sidecar has another password")
+
+const passwordMismatchTimeout = 5 * time.Minute
+
+// retryBackupJob also returns the error to fail the backup with.
+func retryBackupJob(cr *api.PerconaXtraDBClusterBackup, err error, now time.Time) (bool, error) {
+	if !errors.Is(err, errPasswordMismatch) {
+		// The password matches again, so a later mismatch gets the full wait.
+		meta.RemoveStatusCondition(&cr.Status.Conditions, api.BackupConditionPasswordMismatch)
+		return errors.Is(err, errTransient), err
+	}
+
+	// Once the job exists the backup is running, so it's never failed for
+	// this: only a backup that hasn't started yet gives up.
+	if cr.Status.State != api.BackupNew || waitForPassword(cr, now) {
+		return true, err
+	}
+	return false, errors.Wrapf(err, "the sidecar still has another xtrabackup password after %s; "+
+		"once the cluster has settled on one password, delete this backup and create a new one",
+		passwordMismatchTimeout)
+}
+
+// waitForPassword keeps the first mismatch in the backup status, so the wait
+// survives operator restarts.
+func waitForPassword(cr *api.PerconaXtraDBClusterBackup, now time.Time) bool {
+	cond := meta.FindStatusCondition(cr.Status.Conditions, api.BackupConditionPasswordMismatch)
+	if cond == nil {
+		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+			Type:               api.BackupConditionPasswordMismatch,
+			Status:             metav1.ConditionTrue,
+			Reason:             "SidecarHasAnotherPassword",
+			Message:            "waiting for the xtrabackup sidecar to pick up the xtrabackup password",
+			LastTransitionTime: metav1.NewTime(now),
+		})
+		return true
+	}
+	return now.Sub(cond.LastTransitionTime.Time) < passwordMismatchTimeout
+}
+
 // resolves the starting LSN for an incremental backup based on its predecessor in the backup chain.
 func (r *ReconcilePerconaXtraDBClusterBackup) incrementalStartLSN(
 	ctx context.Context,
@@ -693,7 +755,12 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 		return nil, errors.Wrap(err, "build the sidecar config for the predecessor")
 	}
 
-	client, closeConn, err := r.newXtrabackupClientFunc(ctx, node.FQDN)
+	password, err := r.xtrabackupPassword(ctx, cluster)
+	if err != nil {
+		return nil, errors.Wrap(err, "get the xtrabackup user password")
+	}
+
+	client, closeConn, err := r.newXtrabackupClientFunc(ctx, node.FQDN, password)
 	if err != nil {
 		return nil, errors.Wrapf(errTransient, "connect to the xtrabackup sidecar on %s: %v", node.FQDN, err)
 	}
@@ -704,9 +771,30 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 		if transientRPC(err) {
 			return nil, errors.Wrapf(errTransient, "ask the xtrabackup sidecar on %s about %s: %v", node.FQDN, dest, err)
 		}
+		if status.Code(err) == codes.Unauthenticated {
+			return nil, errors.Wrapf(errPasswordMismatch, "ask the xtrabackup sidecar on %s about %s: %v", node.FQDN, dest, err)
+		}
 		return nil, errors.Wrapf(err, "ask the xtrabackup sidecar on %s about %s", node.FQDN, dest)
 	}
 	return info, nil
+}
+
+func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupPassword(ctx context.Context, cluster *api.PerconaXtraDBCluster) (string, error) {
+	name := naming.InternalSecretName(cluster)
+
+	secret := new(corev1.Secret)
+	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, secret); err != nil {
+		if k8sErrors.IsNotFound(err) {
+			return "", errors.Wrapf(err, "get secret %s", name)
+		}
+		return "", errors.Wrapf(errTransient, "get secret %s: %v", name, err)
+	}
+
+	password := string(secret.Data[users.Xtrabackup])
+	if password == "" {
+		return "", errors.Errorf("secret %s has no password for user %s", name, users.Xtrabackup)
+	}
+	return password, nil
 }
 
 // transientRPC reports whether a call failed on the way out rather than on its
@@ -1267,6 +1355,59 @@ func (r *ReconcilePerconaXtraDBClusterBackup) onBackupSucceeded(
 	}
 
 	return r.deleteMySQLInitSecret(ctx, cluster)
+}
+
+func validateBackupOptions(cr *api.PerconaXtraDBClusterBackup, storage *api.BackupStorageSpec) error {
+	options := cr.Spec.ContainerOptions
+	if options == nil {
+		options = storage.ContainerOptions
+	}
+	return options.ValidateDefaultsFile()
+}
+
+func (r *ReconcilePerconaXtraDBClusterBackup) preflightDefaultsFile(
+	ctx context.Context,
+	cr *api.PerconaXtraDBClusterBackup,
+	storage *api.BackupStorageSpec,
+	host string,
+) error {
+	options := cr.Spec.ContainerOptions
+	if options == nil {
+		options = storage.ContainerOptions
+	}
+	if options == nil {
+		return nil
+	}
+	path := xbscapi.DefaultsFile(options.Args.Xtrabackup)
+	if path == "" {
+		return nil
+	}
+
+	podName, _, _ := strings.Cut(host, ".")
+	log := logf.FromContext(ctx).WithValues("pod", podName, "defaultsFile", path)
+
+	pod := new(corev1.Pod)
+	if err := r.client.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: podName}, pod); err != nil {
+		log.Error(err, "Skipping defaults file preflight: failed to get the backup source pod")
+		return nil
+	}
+
+	cmd := []string{
+		"/bin/bash", "-c",
+		`xtrabackup "--defaults-file=$1" --print-defaults >/dev/null || echo "[ERROR] xtrabackup exited with code $?" >&2`,
+		"preflight", path,
+	}
+	var stderr bytes.Buffer
+	if err := r.clientcmd.Exec(pod, "xtrabackup", cmd, nil, nil, &stderr, false); err != nil {
+		log.Error(err, "Skipping defaults file preflight: failed to exec into the backup source pod")
+		return nil
+	}
+
+	output := strings.TrimSpace(stderr.String())
+	if strings.Contains(output, "[ERROR]") {
+		return errors.Errorf("preflight defaults file %q: %s", path, output)
+	}
+	return nil
 }
 
 func (r *ReconcilePerconaXtraDBClusterBackup) clearBinlogGapMarkers(

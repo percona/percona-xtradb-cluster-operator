@@ -490,7 +490,7 @@ func (p *Database) ReadVariable(variable string) (string, error) {
 	return value, nil
 }
 
-var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$`)
 
 var sqlNumberRegex = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 

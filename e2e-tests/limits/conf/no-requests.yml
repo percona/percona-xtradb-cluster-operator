@@ -9,6 +9,8 @@ spec:
   pxc:
     size: 3
     image: -pxc
+    autoConfig:
+      enabled: true
     resources:
       limits:
         memory: 2G
@@ -17,7 +19,7 @@ spec:
       persistentVolumeClaim:
         resources:
           requests:
-            storage: 6Gi
+            storage: 8Gi
     affinity:
       antiAffinityTopologyKey: none
   proxysql:

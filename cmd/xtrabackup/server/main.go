@@ -5,9 +5,7 @@ import (
 	"log"
 	"net"
 
-	xbsidecarapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 	xbsidecarserver "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/server"
-	"google.golang.org/grpc"
 )
 
 func main() {
@@ -17,14 +15,10 @@ func main() {
 	}
 	defer lis.Close()
 
-	var serverOptions []grpc.ServerOption
-	grpcServ := grpc.NewServer(serverOptions...)
-
-	app, err := xbsidecarserver.New()
+	grpcServ, err := xbsidecarserver.NewGRPCServer()
 	if err != nil {
 		log.Fatalf("failed to create server: %v", err)
 	}
-	xbsidecarapi.RegisterXtrabackupServiceServer(grpcServ, app)
 
 	log.Printf("server listening at %v", lis.Addr())
 	if err := grpcServ.Serve(lis); err != nil {

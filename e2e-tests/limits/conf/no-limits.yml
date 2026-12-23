@@ -9,6 +9,8 @@ spec:
   pxc:
     size: 3
     image: -pxc
+    autoConfig:
+      enabled: true
     imagePullPolicy: IfNotPresent
     resources:
       requests:

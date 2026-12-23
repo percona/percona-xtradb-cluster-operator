@@ -1,6 +1,8 @@
 package app
 
 import (
+	"slices"
+
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -29,4 +31,17 @@ func SecretKeySelectorWithOptional(name, key string, optional bool) *corev1.Secr
 	evs.Optional = &optional
 
 	return evs
+}
+
+// WithoutEmptySecretRefs drops env vars that read from a secret with no name,
+// so a storage without credentialsSecret falls back to the IAM role.
+func WithoutEmptySecretRefs(envs []corev1.EnvVar) []corev1.EnvVar {
+	return slices.DeleteFunc(envs, func(e corev1.EnvVar) bool {
+		// Not read from a secret (plain value, configmap, field ref): keep.
+		if e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+			return false
+		}
+		// Read from a secret: drop only when the secret has no name.
+		return e.ValueFrom.SecretKeyRef.Name == ""
+	})
 }

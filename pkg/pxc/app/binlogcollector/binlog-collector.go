@@ -257,6 +257,9 @@ func getStorageEnvs(cr *api.PerconaXtraDBCluster) ([]corev1.EnvVar, error) {
 			return nil, errors.New("s3 storage is not specified")
 		}
 		bucketURL, err := storage.S3.BucketURL()
+		if cr.CompareVersionWith("1.21.0") >= 0 {
+			bucketURL, err = storage.S3.BucketURLWithPrefix()
+		}
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to get bucket url")
 		}

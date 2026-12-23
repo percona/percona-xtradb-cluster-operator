@@ -269,8 +269,12 @@ func (c *Node) AppContainer(ctx context.Context, cl client.Client, spec *api.Pod
 			MountPath: "/etc/mysql/init-file",
 		})
 
-		appc.ReadinessProbe = app.Probe(&cr.Spec.PXC.ReadinessProbe, "/var/lib/mysql/readiness-check.sh")
-		appc.LivenessProbe = app.Probe(&cr.Spec.PXC.LivenessProbe, "/var/lib/mysql/liveness-check.sh")
+		probe := app.Probe
+		if cr.CompareVersionWith("1.21.0") < 0 {
+			probe = app.LegacyProbe
+		}
+		appc.ReadinessProbe = probe(&cr.Spec.PXC.ReadinessProbe, "/var/lib/mysql/readiness-check.sh")
+		appc.LivenessProbe = probe(&cr.Spec.PXC.LivenessProbe, "/var/lib/mysql/liveness-check.sh")
 	}
 
 	if cr.Spec.PXC != nil && (cr.Spec.PXC.Lifecycle.PostStart != nil || cr.Spec.PXC.Lifecycle.PreStop != nil) {

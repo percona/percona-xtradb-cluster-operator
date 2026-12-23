@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -810,7 +811,9 @@ func TestIncrementalStartLSN(t *testing.T) {
 		sidecar         *stubSidecar
 		expectTransient bool
 		expectMismatch  bool
-		noUserSecret    bool
+
+		expectCertificate bool
+		noUserSecret      bool
 
 		noCASecret       bool
 		plaintextSidecar bool
@@ -919,15 +922,16 @@ func TestIncrementalStartLSN(t *testing.T) {
 			noUserSecret: true,
 			expectedErr:  "get secret internal-" + incrClusterName,
 		},
-		"a missing CA secret fails the backup": {
+		"missing CA secrets are retried": {
 			cr: incrBackup("incr-1",
 				withBackupType(api.BackupTypeIncremental),
 				withBaseAnnotation(incrBaseLeaf),
 				withDestination(incrDest(1)),
 				withState(api.BackupStarting),
 			),
-			noCASecret:  true,
-			expectedErr: "secrets " + incrSSLInternalSecret + " and " + incrSSLSecret + " don't exist",
+			noCASecret:      true,
+			expectTransient: true,
+			expectedErr:     "secrets " + incrSSLInternalSecret + " and " + incrSSLSecret + " don't exist",
 		},
 		// The pod hasn't restarted since TLS was turned on, so its sidecar
 		// still speaks plaintext.
@@ -940,6 +944,18 @@ func TestIncrementalStartLSN(t *testing.T) {
 			),
 			plaintextSidecar: true,
 			expected:         "prefix/" + incrBaseLeaf,
+		},
+		"a certificate that can't be verified is retried for a while": {
+			cr: incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest(1)),
+				withState(api.BackupStarting),
+			),
+			sidecar: &stubSidecar{err: status.Error(codes.Unavailable,
+				`connection error: desc = "transport: authentication handshake failed: tls: failed to verify certificate: x509: certificate has expired"`)},
+			expectCertificate: true,
+			expectedErr:       "certificate has expired",
 		},
 		"a sidecar that times out is retried too": {
 			cr: incrBackup("incr-1",
@@ -1049,6 +1065,7 @@ func TestIncrementalStartLSN(t *testing.T) {
 			if tt.expectedErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectedErr)
+				assert.Equal(t, tt.expectCertificate, errors.Is(err, errCertificate))
 				if tt.expectTransient {
 					assert.ErrorIs(t, err, errTransient,
 						"an unreachable sidecar must not fail the backup, since a failed member closes the chain")

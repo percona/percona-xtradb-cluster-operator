@@ -273,8 +273,13 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 		return reconcile.Result{}, nil
 	}
 
-	if err := r.reconcileBackupJob(ctx, cr, cluster); err != nil {
+	jobDeleted, err := r.reconcileBackupJob(ctx, cr, cluster)
+	if err != nil {
 		return reconcile.Result{}, errors.Wrap(err, "reconcile backup job")
+	}
+	if jobDeleted {
+		// The cache can still have the deleted job, don't take it for a live one.
+		return rr, nil
 	}
 
 	if err := cluster.CanBackup(); err != nil {
@@ -312,8 +317,13 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 		return reconcile.Result{}, err
 	}
 
-	var job *batchv1.Job
-	job, err = r.createBackupJob(ctx, cr, cluster, storage)
+	job, err := r.getBackupJob(ctx, cr)
+	if client.IgnoreNotFound(err) != nil {
+		return reconcile.Result{}, errors.Wrap(err, "get backup job")
+	}
+	if k8sErrors.IsNotFound(err) {
+		job, err = r.createBackupJob(ctx, cr, cluster, storage)
+	}
 	if err != nil {
 		// A incremental backup blocks the whole chain, so retry where necessary.
 		retry, err := retryBackupJob(cr, err, time.Now())
@@ -326,7 +336,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 		setFailedStatus(cr, err)
 		return reconcile.Result{}, err
 	}
-	meta.RemoveStatusCondition(&cr.Status.Conditions, api.BackupConditionPasswordMismatch)
+	clearSidecarWaits(cr, nil)
 
 	if err := r.observeBackupJob(ctx, cr, job, cluster); err != nil {
 		return reconcile.Result{}, err
@@ -412,16 +422,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) createBackupJob(
 	incrementalLSN, err := r.incrementalStartLSN(ctx, cr, cluster)
 	if err != nil {
 		return nil, errors.Wrap(err, "resolve where the incremental backup starts")
-	}
-
-	// This runs on every reconcile. Once the job is there, only its result
-	// matters, even if the source pod is gone by now.
-	existing, err := r.getBackupJob(ctx, cr)
-	if err == nil {
-		return existing, nil
-	}
-	if !k8sErrors.IsNotFound(err) {
-		return nil, errors.Wrapf(errTransient, "get backup job: %v", err)
 	}
 
 	xtrabackupEnabled := features.Enabled(ctx, features.XtrabackupSidecar)
@@ -640,41 +640,83 @@ var errTransient = errors.New("could not be reached")
 // sidecar picks the new one up a bit later, so it's retried for a while.
 var errPasswordMismatch = errors.New("the xtrabackup sidecar has another password")
 
-const passwordMismatchTimeout = 5 * time.Minute
+// errCertificate can clear up on its own too: after a certificate is renewed,
+// the operator sees the new CA a bit before the sidecar gets its certificate.
+var errCertificate = errors.New("the certificate of the xtrabackup sidecar can't be verified")
 
-// retryBackupJob also returns the error to fail the backup with.
-func retryBackupJob(cr *api.PerconaXtraDBClusterBackup, err error, now time.Time) (bool, error) {
-	if !errors.Is(err, errPasswordMismatch) {
-		// The password matches again, so a later mismatch gets the full wait.
-		meta.RemoveStatusCondition(&cr.Status.Conditions, api.BackupConditionPasswordMismatch)
-		return errors.Is(err, errTransient), err
-	}
+const sidecarWaitTimeout = 5 * time.Minute
 
-	// Once the job exists the backup is running, so it's never failed for
-	// this: only a backup that hasn't started yet gives up.
-	if cr.Status.State != api.BackupNew || waitForPassword(cr, now) {
-		return true, err
-	}
-	return false, errors.Wrapf(err, "the sidecar still has another xtrabackup password after %s; "+
-		"once the cluster has settled on one password, delete this backup and create a new one",
-		passwordMismatchTimeout)
+// sidecarWait is an error that is retried until sidecarWaitTimeout.
+type sidecarWait struct {
+	err       error
+	condition string
+	reason    string
+	message   string
+	// failure is what the backup fails with after the timeout.
+	failure string
 }
 
-// waitForPassword keeps the first mismatch in the backup status, so the wait
+var sidecarWaits = []sidecarWait{
+	{
+		err:       errPasswordMismatch,
+		condition: api.BackupConditionPasswordMismatch,
+		reason:    "SidecarHasAnotherPassword",
+		message:   "waiting for the xtrabackup sidecar to pick up the xtrabackup password",
+		failure: "the sidecar still has another xtrabackup password after %s; " +
+			"once the cluster has settled on one password, delete this backup and create a new one",
+	},
+	{
+		err:       errCertificate,
+		condition: api.BackupConditionCertificateInvalid,
+		reason:    "SidecarCertificateInvalid",
+		message:   "waiting for the xtrabackup sidecar to get a certificate that can be verified",
+		failure: "the sidecar's certificate still can't be verified after %s; " +
+			"fix the cluster's TLS certificates, then delete this backup and create a new one",
+	},
+}
+
+// retryBackupJob also returns the error to fail the backup with. It's only
+// called while the backup has no job, so a running backup never fails here.
+func retryBackupJob(cr *api.PerconaXtraDBClusterBackup, err error, now time.Time) (bool, error) {
+	clearSidecarWaits(cr, err)
+
+	for _, wait := range sidecarWaits {
+		if !errors.Is(err, wait.err) {
+			continue
+		}
+		if waitForSidecar(cr, wait, now) {
+			return true, err
+		}
+		return false, errors.Wrapf(err, wait.failure, sidecarWaitTimeout)
+	}
+	return errors.Is(err, errTransient), err
+}
+
+// clearSidecarWaits ends the waits that err isn't about, so that the same
+// problem gets the full wait if it comes back.
+func clearSidecarWaits(cr *api.PerconaXtraDBClusterBackup, err error) {
+	for _, wait := range sidecarWaits {
+		if !errors.Is(err, wait.err) {
+			meta.RemoveStatusCondition(&cr.Status.Conditions, wait.condition)
+		}
+	}
+}
+
+// waitForSidecar keeps the start of the wait in the backup status, so it
 // survives operator restarts.
-func waitForPassword(cr *api.PerconaXtraDBClusterBackup, now time.Time) bool {
-	cond := meta.FindStatusCondition(cr.Status.Conditions, api.BackupConditionPasswordMismatch)
+func waitForSidecar(cr *api.PerconaXtraDBClusterBackup, wait sidecarWait, now time.Time) bool {
+	cond := meta.FindStatusCondition(cr.Status.Conditions, wait.condition)
 	if cond == nil {
 		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
-			Type:               api.BackupConditionPasswordMismatch,
+			Type:               wait.condition,
 			Status:             metav1.ConditionTrue,
-			Reason:             "SidecarHasAnotherPassword",
-			Message:            "waiting for the xtrabackup sidecar to pick up the xtrabackup password",
+			Reason:             wait.reason,
+			Message:            wait.message,
 			LastTransitionTime: metav1.NewTime(now),
 		})
 		return true
 	}
-	return now.Sub(cond.LastTransitionTime.Time) < passwordMismatchTimeout
+	return now.Sub(cond.LastTransitionTime.Time) < sidecarWaitTimeout
 }
 
 // resolves the starting LSN for an incremental backup based on its predecessor in the backup chain.
@@ -790,6 +832,9 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 
 	info, err := client.GetBackupInfo(ctx, &xbscapi.GetBackupInfoRequest{BackupConfig: cfg})
 	if err != nil {
+		if xbscapi.IsCertificateError(err) {
+			return nil, errors.Wrapf(errCertificate, "ask the xtrabackup sidecar on %s about %s: %v", node.FQDN, dest, err)
+		}
 		if transientRPC(err) {
 			return nil, errors.Wrapf(errTransient, "ask the xtrabackup sidecar on %s about %s: %v", node.FQDN, dest, err)
 		}
@@ -864,7 +909,9 @@ func (r *ReconcilePerconaXtraDBClusterBackup) xtrabackupCA(ctx context.Context, 
 		}
 	}
 	if !found {
-		return nil, errors.Errorf("secrets %s don't exist", strings.Join(names, " and "))
+		// The operator creates them again, for example after a user deleted them
+		// to get new certificates.
+		return nil, errors.Wrapf(errTransient, "secrets %s don't exist", strings.Join(names, " and "))
 	}
 	return nil, nil
 }
@@ -1635,13 +1682,13 @@ func (r *ReconcilePerconaXtraDBClusterBackup) resumeJobIfNeeded(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterBackup,
 	cluster *api.PerconaXtraDBCluster,
-) error {
+) (jobDeleted bool, err error) {
 	if cluster.Status.Status != api.AppStateReady {
-		return nil
+		return false, nil
 	}
 
 	if cluster.Status.PXC.Ready != cluster.Status.PXC.Size {
-		return nil
+		return false, nil
 	}
 
 	log := logf.FromContext(ctx)
@@ -1649,9 +1696,9 @@ func (r *ReconcilePerconaXtraDBClusterBackup) resumeJobIfNeeded(
 	job, err := r.getBackupJob(ctx, cr)
 	if err != nil {
 		if k8sErrors.IsNotFound(err) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 
 	suspended := false
@@ -1662,24 +1709,29 @@ func (r *ReconcilePerconaXtraDBClusterBackup) resumeJobIfNeeded(
 	}
 
 	if suspendedSpec := job.Spec.Suspend; suspendedSpec != nil && !*suspendedSpec {
-		return nil // already resumed
+		return false, nil // already resumed
 	}
 
 	if !suspended {
-		return nil
+		return false, nil
 	}
 
 	outdated, err := r.jobTLSOutdated(ctx, cr, cluster, job)
 	if err != nil {
-		return errors.Wrap(err, "check if the job can be resumed")
+		return false, errors.Wrap(err, "check if the job can be resumed")
 	}
 	if outdated {
-		// A job's pod template can't be changed. createBackupJob makes a new
-		// job, and the backup stays suspended until then.
+		// A job's pod template can't be changed, so the next reconcile creates
+		// a new job. The backup is suspended until then: checkRunningDeadline
+		// needs a job for a starting one.
 		log.Info("Recreating backup job, the source pod's TLS setting has changed",
 			"job", job.Name,
 			"sourcePod", cr.Status.SourcePod)
-		return errors.Wrap(r.cleanUpJob(ctx, cluster, cr), "delete outdated job")
+		if err := r.cleanUpJob(ctx, cluster, cr); err != nil {
+			return false, errors.Wrap(err, "delete outdated job")
+		}
+		cr.Status.State = api.BackupSuspended
+		return true, nil
 	}
 
 	log.Info("Resuming backup job",
@@ -1704,7 +1756,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) resumeJobIfNeeded(
 		return nil
 	})
 
-	return err
+	return false, err
 }
 
 // jobTLSOutdated reports whether the source pod's sidecar was switched to or
@@ -1729,16 +1781,13 @@ func (r *ReconcilePerconaXtraDBClusterBackup) reconcileBackupJob(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterBackup,
 	cluster *api.PerconaXtraDBCluster,
-) error {
+) (jobDeleted bool, err error) {
 	if err := r.suspendJobIfNeeded(ctx, cr, cluster); err != nil {
-		return errors.Wrap(err, "suspend job if needed")
+		return false, errors.Wrap(err, "suspend job if needed")
 	}
 
-	if err := r.resumeJobIfNeeded(ctx, cr, cluster); err != nil {
-		return errors.Wrap(err, "resume job if needed")
-	}
-
-	return nil
+	jobDeleted, err = r.resumeJobIfNeeded(ctx, cr, cluster)
+	return jobDeleted, errors.Wrap(err, "resume job if needed")
 }
 
 func (r *ReconcilePerconaXtraDBClusterBackup) getBackupJob(

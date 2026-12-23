@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 )
 
 // kubernetesCAFiles are the CAs PXC uses when its TLS secrets have no ca.crt.
@@ -32,6 +34,14 @@ func ClientTLS(caPEM []byte, host string) (credentials.TransportCredentials, err
 		RootCAs:    pool,
 		ServerName: ServerName(host),
 	}), nil
+}
+
+// IsCertificateError reports whether a call failed because the sidecar's
+// certificate can't be verified. gRPC reports that as Unavailable and only
+// keeps the text of the original error.
+func IsCertificateError(err error) bool {
+	return status.Code(err) == codes.Unavailable &&
+		strings.Contains(err.Error(), "tls: failed to verify certificate")
 }
 
 // ReadCA returns the first ca.crt in dirs, or nil if there is none.

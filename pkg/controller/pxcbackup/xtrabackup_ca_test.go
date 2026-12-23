@@ -42,7 +42,7 @@ func TestXtrabackupCA(t *testing.T) {
 				caSecret(incrSSLSecret, map[string][]byte{"tls.crt": []byte("cert")}),
 			},
 		},
-		"no secrets is an error": {
+		"no secrets is retried": {
 			expectedErr: "secrets " + incrSSLInternalSecret + " and " + incrSSLSecret + " don't exist",
 		},
 	}
@@ -56,6 +56,7 @@ func TestXtrabackupCA(t *testing.T) {
 			if tt.expectedErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectedErr)
+				assert.ErrorIs(t, err, errTransient)
 				return
 			}
 			require.NoError(t, err)

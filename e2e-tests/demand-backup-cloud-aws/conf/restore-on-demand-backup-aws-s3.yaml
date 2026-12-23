@@ -9,4 +9,4 @@ spec:
     args:
       xtrabackup:
       - "--innodb-undo-directory=./undo"
-      - "--defaults-file=backup-my.cnf"
+      - "--defaults-file=/dev/null"

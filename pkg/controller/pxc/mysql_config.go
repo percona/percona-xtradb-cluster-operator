@@ -386,10 +386,10 @@ func setPodGlobalVariables(
 		err := db.SetGlobalVariable(name, config.CanonicalValue(value))
 		switch {
 		case err == nil:
-		case errors.Is(err, queries.ErrUnknownVariable) && config.IsLooseOption(option):
+		case notSettable(err) && config.IsLooseOption(option):
 			log.V(1).Info("skipping unknown loose option", "option", option, "pod", pod.Name)
-		case errors.Is(err, queries.ErrUnknownVariable):
-			// a startup option without a system variable
+		case notSettable(err):
+			// a startup option without a system variable, or a name we cannot set at runtime
 			restartNeeded = true
 		case errors.Is(err, queries.ErrReadOnlyVariable),
 			errors.Is(err, queries.ErrIncorrectArguments) && name == config.ProviderOptionsVariable:
@@ -405,4 +405,8 @@ func setPodGlobalVariables(
 		}
 	}
 	return restartNeeded, nil
+}
+
+func notSettable(err error) bool {
+	return errors.Is(err, queries.ErrUnknownVariable) || errors.Is(err, queries.ErrInvalidVariableName)
 }

@@ -74,11 +74,13 @@ func TestSetPodGlobalVariables(t *testing.T) {
 	errDriver := errors.New("driver: bad connection")
 
 	conf := config.MySQLdConfig{
-		"max_connections":               "200",
-		"innodb_buffer_pool_chunk_size": "128M",
-		"loose_audit_log_policy":        "ALL",
-		"plugin_load_add":               "audit_log.so",
-		"wsrep_provider_options":        "gcs.fc_limit=73;gcache.size=128M",
+		"max_connections":                 "200",
+		"innodb_buffer_pool_chunk_size":   "128M",
+		"loose_audit_log_policy":          "ALL",
+		"plugin_load_add":                 "audit_log.so",
+		"audit_log_filter.max_size":       "536870912",
+		"loose_audit_log_filter.max_size": "536870912",
+		"wsrep_provider_options":          "gcs.fc_limit=73;gcache.size=128M",
 	}
 
 	tests := map[string]struct {
@@ -140,6 +142,20 @@ func TestSetPodGlobalVariables(t *testing.T) {
 			options: []string{"loose_audit_log_policy"},
 			db: &fakeGlobalVariables{
 				setErrs: map[string]error{"audit_log_policy": queries.ErrUnknownVariable},
+			},
+		},
+		"name rejected by validation restarts and applies the rest": {
+			options: []string{"audit_log_filter.max_size", "max_connections"},
+			db: &fakeGlobalVariables{
+				setErrs: map[string]error{"audit_log_filter.max_size": queries.ErrInvalidVariableName},
+			},
+			wantRestart: true,
+			wantSet:     map[string]string{"max_connections": "200"},
+		},
+		"loose option rejected by validation": {
+			options: []string{"loose_audit_log_filter.max_size"},
+			db: &fakeGlobalVariables{
+				setErrs: map[string]error{"audit_log_filter.max_size": queries.ErrInvalidVariableName},
 			},
 		},
 		"startup option without a variable": {

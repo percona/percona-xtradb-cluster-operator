@@ -15,6 +15,8 @@ spec:
   pxc:
     size: 3
     image: -pxc
+    autoConfig:
+      enabled: true
     configuration: |
       [sst]
       xbstream-opts=--decompress
@@ -27,13 +29,13 @@ spec:
         memory: 0.1G
         cpu: 100m
       limits:
-        memory: "2G"
-        cpu: "1"
+        memory: 4Gi
+        cpu: "4"
     volumeSpec:
       persistentVolumeClaim:
         resources:
           requests:
-            storage: 2Gi
+            storage: 16Gi
     affinity:
       antiAffinityTopologyKey: "kubernetes.io/hostname"
   proxysql:

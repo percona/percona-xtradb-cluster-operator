@@ -22,11 +22,6 @@ const (
 	ReplicationStatusNotInitiated
 )
 
-const (
-	WriterHostgroup = "writer_hostgroup"
-	ReaderHostgroup = "reader_hostgroup"
-)
-
 // Hostgroup IDs are hardcoded in ProxySQL config inside docker image
 // https://github.com/percona/percona-docker/blob/pxc-operator-1.3.0/proxysql/dockerdir/etc/proxysql-admin.cnf#L23
 const (
@@ -486,7 +481,7 @@ func (p *Database) ReadVariable(variable string) (string, error) {
 	return value, nil
 }
 
-var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+var variableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$`)
 
 var sqlNumberRegex = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 

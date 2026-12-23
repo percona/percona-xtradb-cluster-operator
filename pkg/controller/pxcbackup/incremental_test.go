@@ -71,6 +71,15 @@ func incrCluster(crVersion string, allowParallel bool) *api.PerconaXtraDBCluster
 
 type backupOption func(*api.PerconaXtraDBClusterBackup)
 
+// incrUserSecret is the internal secret the operator reads the xtrabackup
+// password from before it connects to the sidecar.
+func incrUserSecret() *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "internal-" + incrClusterName, Namespace: incrNamespace},
+		Data:       map[string][]byte{users.Xtrabackup: []byte("xb-password")},
+	}
+}
+
 func withBackupType(backupType api.PXCBackupType) backupOption {
 	return func(bcp *api.PerconaXtraDBClusterBackup) { bcp.Status.Type = backupType }
 }
@@ -954,10 +963,7 @@ func TestIncrementalStartLSN(t *testing.T) {
 			// it before writing the annotation these backups carry.
 			objs := []client.Object{tt.cr, cluster, fullBackup("base-full", incrBaseDest, 0)}
 			if !tt.noUserSecret {
-				objs = append(objs, &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: "internal-" + incrClusterName, Namespace: incrNamespace},
-					Data:       map[string][]byte{users.Xtrabackup: []byte("xb-password")},
-				})
+				objs = append(objs, incrUserSecret())
 			}
 			objs = append(objs, tt.chain...)
 
@@ -1074,7 +1080,7 @@ func TestIncrementalStartLSNReadsPredecessorWithItsOwnOptions(t *testing.T) {
 			cluster := incrCluster("1.21.0", true)
 			cluster.Spec.Backup.Storages[incrStorageName].ContainerOptions = tt.storageOptions
 
-			objs := append([]client.Object{cr, cluster, tt.base}, tt.chain...)
+			objs := append([]client.Object{cr, cluster, incrUserSecret(), tt.base}, tt.chain...)
 			r := incrReconciler(t, objs...)
 
 			sidecar := &stubSidecar{toLSN: defaultStubLSN, backupUUID: defaultStubUUID, nodeUUID: defaultStubUUID}
@@ -1136,7 +1142,7 @@ func TestCreateBackupJobSkipsLSNLookupWhenJobExists(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: naming.BackupJobName(cr.Name), Namespace: incrNamespace},
 			}
 
-			cached := []client.Object{cr, cluster, fullBackup("base-full", incrBaseDest, 0)}
+			cached := []client.Object{cr, cluster, incrUserSecret(), fullBackup("base-full", incrBaseDest, 0)}
 			if tt.job == jobInCache {
 				cached = append(cached, job.DeepCopy())
 			}

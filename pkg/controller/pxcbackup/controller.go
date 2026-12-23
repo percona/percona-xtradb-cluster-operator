@@ -756,7 +756,9 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupInfo(
 	}
 
 	password, err := k8s.GetSystemUserPassword(ctx, r.client, cluster, users.Xtrabackup)
-	if err != nil {
+	if k8sErrors.IsNotFound(err) {
+		return nil, errors.Wrap(err, "cannot find user secret")
+	} else if err != nil {
 		return nil, errors.Wrapf(errTransient, "get the xtrabackup user password: %v", err)
 	}
 

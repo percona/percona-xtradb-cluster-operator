@@ -13,8 +13,10 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
@@ -51,7 +53,12 @@ func (opts *restorerOptions) validateIncrementalChainLSNs(ctx context.Context, c
 		return skip("no PXC pod has a running xtrabackup sidecar")
 	}
 
-	xbClient, closeConn, err := opts.newXtrabackupClient(ctx, host)
+	password, err := k8s.GetSystemUserPassword(ctx, opts.k8sClient, opts.cluster, users.Xtrabackup)
+	if err != nil {
+		return errors.Wrap(err, "get xtrabackup password")
+	}
+
+	xbClient, closeConn, err := opts.newXtrabackupClient(ctx, host, password)
 	if err != nil {
 		return skip("connect to the xtrabackup sidecar on " + host + ": " + err.Error())
 	}

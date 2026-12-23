@@ -15,7 +15,9 @@ import (
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/features"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app/statefulset"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 )
@@ -85,6 +87,12 @@ func TestValidateIncrementalChainLSNs(t *testing.T) {
 	}
 
 	restoreArgs := []string{"--encrypt=AES256", "--encrypt-key-file=/etc/restore-key"}
+
+	const xtrabackupPassword = "xb-pass"
+	internalSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: naming.InternalSecretName(cluster), Namespace: namespace},
+		Data:       map[string][]byte{users.Xtrabackup: []byte(xtrabackupPassword)},
+	}
 
 	tests := map[string]struct {
 		gateDisabled bool
@@ -166,7 +174,7 @@ func TestValidateIncrementalChainLSNs(t *testing.T) {
 				},
 			}
 
-			var dialed []string
+			var dialed, passwords []string
 			opts := &restorerOptions{
 				cr: &api.PerconaXtraDBClusterRestore{
 					ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: namespace},
@@ -176,9 +184,10 @@ func TestValidateIncrementalChainLSNs(t *testing.T) {
 				},
 				bcp:       bcp,
 				cluster:   cluster,
-				k8sClient: buildFakeClient(append(tt.pods, bcp)...),
-				newXtrabackupClient: func(_ context.Context, host string) (xtrabackup.Client, func() error, error) {
+				k8sClient: buildFakeClient(append(tt.pods, bcp, internalSecret)...),
+				newXtrabackupClient: func(_ context.Context, host, password string) (xtrabackup.Client, func() error, error) {
 					dialed = append(dialed, host)
+					passwords = append(passwords, password)
 					return tt.sidecar, func() error { return nil }, nil
 				},
 			}
@@ -203,6 +212,7 @@ func TestValidateIncrementalChainLSNs(t *testing.T) {
 
 			if tt.wantAsked != nil {
 				assert.Equal(t, []string{"c1-pxc-0.c1-pxc." + namespace}, dialed)
+				assert.Equal(t, []string{xtrabackupPassword}, passwords)
 			}
 		})
 	}

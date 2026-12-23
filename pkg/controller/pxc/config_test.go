@@ -465,6 +465,27 @@ func TestDeleteConfigMapIfExists(t *testing.T) {
 			wantKept:   true,
 			wantErrMsg: "get config map",
 		},
+		"configmap deleted after the cached get": {
+			existing: newTestConfigMap("cluster1-pxc", nil, cr),
+			funcs: interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if err := c.Delete(ctx, obj, opts...); err != nil {
+						return err
+					}
+					return k8serrors.NewNotFound(corev1.Resource("configmaps"), obj.GetName())
+				},
+			},
+		},
+		"delete error": {
+			existing: newTestConfigMap("cluster1-pxc", nil, cr),
+			funcs: interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					return k8serrors.NewForbidden(corev1.Resource("configmaps"), obj.GetName(), nil)
+				},
+			},
+			wantKept:   true,
+			wantErrMsg: "forbidden",
+		},
 	}
 
 	for name, tc := range tests {

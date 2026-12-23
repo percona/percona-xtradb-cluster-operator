@@ -39,8 +39,8 @@ func (s *appServer) GetBackupInfo(ctx context.Context, req *api.GetBackupInfoReq
 	log := s.log.WithName("xtrabackup-server").WithName("GetBackupInfo")
 
 	cfg := req.GetBackupConfig()
-	if cfg == nil {
-		return nil, status.Error(codes.InvalidArgument, "backup_config is required")
+	if err := validateBackupConfig(cfg); err != nil {
+		return nil, err
 	}
 
 	log = log.WithValues("namespace", s.namespace, "destination", cfg.Destination, "storage", cfg.Type)

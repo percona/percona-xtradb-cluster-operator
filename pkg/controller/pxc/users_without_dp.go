@@ -171,7 +171,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleMonitorUserWithoutDP(ctx context.C
 			return err
 		}
 
-		um, err := getUserManager(cr, internalSecrets)
+		um, err := r.getUserManager(cr, internalSecrets)
 		if err != nil {
 			return err
 		}
@@ -346,7 +346,6 @@ func (r *ReconcilePerconaXtraDBCluster) handleReplicationUserWithoutDP(ctx conte
 	}
 	log.Info("Internal secrets updated", "user", user.Name)
 
-	actions.updateReplicationPass = true
 	return nil
 }
 
@@ -396,7 +395,7 @@ func (r *ReconcilePerconaXtraDBCluster) handleProxyadminUserWithoutDP(ctx contex
 }
 
 func (r *ReconcilePerconaXtraDBCluster) updateUserPassWithoutDP(ctx context.Context, cr *api.PerconaXtraDBCluster, internalSecrets *corev1.Secret, user *users.SysUser) error {
-	um, err := getUserManager(cr, internalSecrets)
+	um, err := r.getUserManager(cr, internalSecrets)
 	if err != nil {
 		return err
 	}

@@ -29,6 +29,58 @@ wait_haproxy_primary() {
 	echo "$primary"
 }
 
+# get_errant_gtids prints GTIDs executed on the replica cluster but not on the source cluster
+get_errant_gtids() {
+	local replica_gtids source_gtids
+
+	replica_gtids=$(run_mysql "SELECT REPLACE(@@GLOBAL.gtid_executed, '\\n', '');" "-h $replica_primary_endpoint -uroot -proot_password")
+	source_gtids=$(run_mysql "SELECT REPLACE(@@GLOBAL.gtid_executed, '\\n', '');" "-h $source_primary_endpoint -uroot -proot_password")
+	run_mysql "SELECT GTID_SUBTRACT('${replica_gtids}', '${source_gtids}');" "-h $replica_primary_endpoint -uroot -proot_password"
+}
+
+# wait_internal_replication_password waits until the replication password is saved to the internal secret
+# and, on a replica cluster, applied to the replication channels
+wait_internal_replication_password() {
+	local ns=$1
+	local cluster=$2
+	local password=$3
+	local retry=0
+	local current outdated
+
+	until [[ $current == "$password" && -z $outdated ]]; do
+		[ $retry -ge 60 ] && echo "Replication password is not applied on ${cluster} after 5 min" && exit 1
+		[ $retry -gt 0 ] && sleep 5
+		current=$(kubectl_bin get secret "internal-${cluster}" -n "$ns" -o jsonpath='{.data.replication}' | base64 --decode)
+		outdated=$(kubectl_bin get secret "internal-${cluster}" -n "$ns" -o jsonpath='{.metadata.annotations.internal\.percona\.com/replication-channel-pass-outdated}')
+		retry=$((retry + 1))
+	done
+}
+
+# wait_monitor_password_discarded waits until the cluster stops accepting the monitor password
+wait_monitor_password_discarded() {
+	local host=$1
+	local password=$2
+	local retry=0
+	local out
+
+	until [[ $out == *"ERROR 1045"* ]]; do
+		[ $retry -ge 60 ] && echo "Old monitor password still works on ${host} after 5 min. Last output: '${out}'" && exit 1
+		[ $retry -gt 0 ] && sleep 5
+		out=$(run_mysql "SELECT 1" "-h $host -umonitor -p${password}") || :
+		retry=$((retry + 1))
+	done
+}
+
+# get_pxc_restart_counts prints restart counts of pxc containers in the cluster
+get_pxc_restart_counts() {
+	local cluster=$1
+	local i
+
+	for i in 0 1 2; do
+		kubectl_bin get pod "${cluster}-pxc-${i}" -o jsonpath='{.metadata.name}={.status.containerStatuses[?(@.name=="pxc")].restartCount} '
+	done
+}
+
 main() {
 	local source_cluster="cross-site-source"
 	local replica_cluster="cross-site-replica"
@@ -93,6 +145,14 @@ main() {
 		'DELETE FROM myApp.myApp WHERE id=100500' \
 		"-h $replica_primary_endpoint -uroot -proot_password"
 
+	desc "get errant GTIDs on replica cluster before replication is configured"
+	local errant_gtids new_errant_gtids
+	errant_gtids=$(get_errant_gtids)
+	if [[ ! $errant_gtids =~ ^[0-9a-f-]{36}:[0-9-]+$ ]]; then
+		echo "Unexpected errant GTIDs on replica cluster: '${errant_gtids}'"
+		exit 1
+	fi
+
 	desc "patch replica cluster with replicationChannels settings"
 	kubectl_bin patch pxc $replica_cluster --type=merge --patch '{"spec": {"pxc": {"replicationChannels":[{"name": "source_to_replica", "isSource": false, "configuration": {"ssl": true, "sslSkipVerify": true, "ca": "/etc/mysql/ssl-internal/ca.crt"}, "sourcesList": [{"host": "'${source_endpoint0}'", "port": 3306, "weight": 100},{"host": "'${source_endpoint1}'", "port": 3306, "weight": 100},{"host": "'${source_endpoint2}'", "port": 3306, "weight": 100}]}]}}}'
 
@@ -105,6 +165,83 @@ main() {
 	compare_mysql_cmd "select-2" "SELECT * from myApp.testSourceReplica;" "-h $replica_endpoint0 -uroot -proot_password"
 	compare_mysql_cmd "select-2" "SELECT * from myApp.testSourceReplica;" "-h $replica_endpoint1 -uroot -proot_password"
 	compare_mysql_cmd "select-2" "SELECT * from myApp.testSourceReplica;" "-h $replica_endpoint2 -uroot -proot_password"
+
+	desc "Check configuring replication didn't create errant transactions on replica"
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
+
+	desc "change system users passwords on source and replica clusters"
+	for ns in "$namespace" "$replica_namespace"; do
+		kubectl_bin patch secret my-cluster-secrets -n "$ns" -p '{"data":{"operator": "'$(echo -n new_operator_password | base64)'", "monitor": "'$(echo -n new_monitor_password | base64)'"}}'
+	done
+	local retry=0
+	until [[ "$(getSecretData "internal-${replica_cluster}" operator)" == "new_operator_password" && "$(getSecretData "internal-${replica_cluster}" monitor)" == "new_monitor_password" ]]; do
+		[ $retry -ge 60 ] && echo "Passwords are not updated in internal-${replica_cluster} secret after 5 min" && exit 1
+		sleep 5
+		retry=$((retry + 1))
+	done
+	sleep 60
+	wait_cluster_consistency "$replica_cluster" 3 2
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
+
+	desc "change replication password on source and replica clusters while replication is running"
+	kubectl_bin patch secret my-cluster-secrets -n "$namespace" -p '{"data":{"replication": "'$(echo -n new_replication_password | base64)'"}}'
+	wait_internal_replication_password "$namespace" "$source_cluster" "new_replication_password"
+	kubectl_bin patch secret my-cluster-secrets -n "$replica_namespace" -p '{"data":{"replication": "'$(echo -n new_replication_password | base64)'"}}'
+	wait_internal_replication_password "$replica_namespace" "$replica_cluster" "new_replication_password"
+	wait_replication_channel "$replica_primary_endpoint" "source_to_replica"
+
+	desc "change monitor password only on replica cluster"
+	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n replica_only_password | base64)'"}}'
+	sleep 30
+	if [[ "$(getSecretData "internal-${replica_cluster}" monitor)" != "new_monitor_password" ]]; then
+		echo "Replica cluster applied a monitor password which doesn't exist on the source cluster"
+		exit 1
+	fi
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
+	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n new_monitor_password | base64)'"}}'
+
+	desc "change monitor password on replica cluster after the source cluster discards the old one"
+	wait_cluster_consistency "$replica_cluster" 3 2
+	local restart_counts new_restart_counts
+	restart_counts=$(get_pxc_restart_counts "$replica_cluster")
+	kubectl_bin patch secret my-cluster-secrets -n "$namespace" -p '{"data":{"monitor": "'$(echo -n late_monitor_password | base64)'"}}'
+	wait_monitor_password_discarded "$replica_primary_endpoint" "new_monitor_password"
+	retry=0
+	until [[ "$(kubectl_bin get pxc "$replica_cluster" -o jsonpath='{.status.state}')" != "ready" ]]; do
+		[ $retry -ge 60 ] && echo "Replica cluster is still ready with outdated monitor password after 5 min" && exit 1
+		sleep 5
+		retry=$((retry + 1))
+	done
+	sleep 60 # keep the outdated password longer than the default liveness probe limit (30s)
+	kubectl_bin patch secret my-cluster-secrets -p '{"data":{"monitor": "'$(echo -n late_monitor_password | base64)'"}}'
+	wait_cluster_consistency "$replica_cluster" 3 2
+	new_restart_counts=$(get_pxc_restart_counts "$replica_cluster")
+	if [[ $new_restart_counts != "$restart_counts" ]]; then
+		echo "PXC containers restarted with outdated monitor password. Before: '${restart_counts}', after: '${new_restart_counts}'"
+		exit 1
+	fi
+	if [[ "$(getSecretData "internal-${replica_cluster}" monitor)" != "late_monitor_password" ]]; then
+		echo "Replica cluster didn't apply the monitor password replicated from the source cluster"
+		exit 1
+	fi
+	wait_replication_channel "$replica_primary_endpoint" "source_to_replica"
+	new_errant_gtids=$(get_errant_gtids)
+	if [[ $new_errant_gtids != "$errant_gtids" ]]; then
+		echo "New errant transactions on replica cluster. Before: '${errant_gtids}', after: '${new_errant_gtids}'"
+		exit 1
+	fi
 
 	run_backup "$replica_cluster" "backup-local-s3-replica"
 

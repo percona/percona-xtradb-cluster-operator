@@ -19,13 +19,31 @@ const UsingPassErrorMessage = `mysqlbinlog: [Warning] Using a password on the co
 
 // PXC is a type for working with pxc
 type PXC struct {
-	db   *sql.DB // handle for work with database
-	host string  // host for connection
+	db      *sql.DB // handle for work with database
+	host    string  // host for connection
+	udfUser string  // user that creates missing binlog UDFs, empty means the connection user
+	udfPass string
+	connect func(host, user, pass string) (*PXC, error)
+}
+
+type Option func(*PXC)
+
+// WithUDFInstaller makes the connection create missing binlog UDFs as the given user.
+// We need it when the connection user (xtrabackup) is not allowed to run
+// CREATE FUNCTION or INSTALL COMPONENT.
+func WithUDFInstaller(user, pass string) Option {
+	return func(p *PXC) {
+		p.udfUser = user
+		p.udfPass = pass
+	}
 }
 
 // NewManager return new manager for work with pxc
-func NewPXC(addr string, user, pass string) (*PXC, error) {
+func NewPXC(addr string, user, pass string, opts ...Option) (*PXC, error) {
 	var pxc PXC
+	for _, opt := range opts {
+		opt(&pxc)
+	}
 
 	config := mysql.NewConfig()
 	config.User = user
@@ -46,6 +64,7 @@ func NewPXC(addr string, user, pass string) (*PXC, error) {
 
 	pxc.db = mysqlDB
 	pxc.host = addr
+	pxc.connect = func(host, user, pass string) (*PXC, error) { return NewPXC(host, user, pass) }
 
 	return &pxc, nil
 }
@@ -72,24 +91,8 @@ func (p *PXC) GetGTIDSet(ctx context.Context, binlogName string) (string, error)
 		return nil
 	}
 
-	if err := scan(); err != nil {
-		if strings.Contains(err.Error(), "does not exist") {
-			version, err := p.GetVersion(ctx)
-
-			switch {
-			case strings.HasPrefix(version, "8.0"):
-				if cerr := p.CreateCollectorFunctions(ctx); err != nil {
-					return "", stderrors.Join(err, cerr)
-				}
-			case strings.HasPrefix(version, "8.4"):
-				if cerr := p.InstallBinlogUDFComponent(ctx); err != nil {
-					return "", stderrors.Join(err, cerr)
-				}
-			}
-
-			return binlogSet, scan()
-		}
-		return "", errors.Wrap(err, "scan binlog timestamp")
+	if err := p.retryWithBinlogUDFs(ctx, scan); err != nil {
+		return "", err
 	}
 
 	return binlogSet, nil
@@ -130,27 +133,69 @@ func (p *PXC) queryNullString(ctx context.Context, query string, args ...any) (s
 		return value.String, nil
 	}
 
-	value, err := scan()
-	if err != nil && strings.Contains(err.Error(), "does not exist") {
-		if ierr := p.ensureBinlogUDFs(ctx); ierr != nil {
-			return "", stderrors.Join(err, ierr)
-		}
+	var value string
+	err := p.retryWithBinlogUDFs(ctx, func() error {
+		var err error
 		value, err = scan()
-	}
+		return err
+	})
 	return value, err
 }
 
+// retryWithBinlogUDFs runs scan and, if a binlog UDF does not exist on the host,
+// creates the UDFs and runs scan once more.
+func (p *PXC) retryWithBinlogUDFs(ctx context.Context, scan func() error) error {
+	err := scan()
+	if !isBinlogUDFMissing(err) {
+		return err
+	}
+
+	if uerr := p.ensureBinlogUDFs(ctx); uerr != nil {
+		return stderrors.Join(err, uerr)
+	}
+
+	return scan()
+}
+
+const (
+	errSPDoesNotExist   = 1305 // ER_SP_DOES_NOT_EXIST
+	errProcAccessDenied = 1370 // ER_PROCACCESS_DENIED_ERROR
+)
+
+// isBinlogUDFMissing reports whether err means a binlog UDF is not loaded.
+// We connect with the mysql schema as default database, so MySQL resolves a
+// missing UDF as a stored function in that schema. A user with EXECUTE on
+// mysql.* gets 1305, a user without it (xtrabackup) gets 1370. Calling a loaded
+// UDF needs no privilege, so neither error can come from a UDF that exists.
+func isBinlogUDFMissing(err error) bool {
+	var myErr *mysql.MySQLError
+	if !errors.As(err, &myErr) {
+		return false
+	}
+	return myErr.Number == errSPDoesNotExist || myErr.Number == errProcAccessDenied
+}
+
 func (p *PXC) ensureBinlogUDFs(ctx context.Context) error {
-	version, err := p.GetVersion(ctx)
+	installer := p
+	if p.udfUser != "" {
+		db, err := p.connect(p.host, p.udfUser, p.udfPass)
+		if err != nil {
+			return errors.Wrapf(err, "connect to %s as %s", p.host, p.udfUser)
+		}
+		defer db.Close()
+		installer = db
+	}
+
+	version, err := installer.GetVersion(ctx)
 	if err != nil {
 		return errors.Wrap(err, "get version")
 	}
 
 	switch {
 	case strings.HasPrefix(version, "8.0"):
-		return p.CreateCollectorFunctions(ctx)
+		return installer.CreateCollectorFunctions(ctx)
 	case strings.HasPrefix(version, "8.4"):
-		return p.InstallBinlogUDFComponent(ctx)
+		return installer.InstallBinlogUDFComponent(ctx)
 	}
 	return nil
 }
@@ -293,24 +338,8 @@ func (p *PXC) GetBinLogFirstTimestamp(ctx context.Context, binlog string) (strin
 		err := row.Scan(&timestamp)
 		return errors.Wrap(err, "scan binlog timestamp")
 	}
-	if err := scan(); err != nil {
-		if strings.Contains(err.Error(), "does not exist") {
-			version, err := p.GetVersion(ctx)
-
-			switch {
-			case strings.HasPrefix(version, "8.0"):
-				if cerr := p.CreateCollectorFunctions(ctx); err != nil {
-					return "", stderrors.Join(err, cerr)
-				}
-			case strings.HasPrefix(version, "8.4"):
-				if cerr := p.InstallBinlogUDFComponent(ctx); err != nil {
-					return "", stderrors.Join(err, cerr)
-				}
-			}
-
-			return timestamp, scan()
-		}
-		return "", errors.Wrap(err, "scan binlog timestamp")
+	if err := p.retryWithBinlogUDFs(ctx, scan); err != nil {
+		return "", err
 	}
 
 	return timestamp, nil
@@ -325,24 +354,8 @@ func (p *PXC) GetBinLogLastTimestamp(ctx context.Context, binlog string) (string
 		return errors.Wrap(err, "scan binlog timestamp")
 	}
 
-	if err := scan(); err != nil {
-		if strings.Contains(err.Error(), "does not exist") {
-			version, err := p.GetVersion(ctx)
-
-			switch {
-			case strings.HasPrefix(version, "8.0"):
-				if cerr := p.CreateCollectorFunctions(ctx); err != nil {
-					return "", stderrors.Join(err, cerr)
-				}
-			case strings.HasPrefix(version, "8.4"):
-				if cerr := p.InstallBinlogUDFComponent(ctx); err != nil {
-					return "", stderrors.Join(err, cerr)
-				}
-			}
-
-			return timestamp, scan()
-		}
-		return "", errors.Wrap(err, "scan binlog timestamp")
+	if err := p.retryWithBinlogUDFs(ctx, scan); err != nil {
+		return "", err
 	}
 
 	return timestamp, nil
@@ -421,7 +434,7 @@ func GetPXCFirstHost(ctx context.Context, pxcServiceName string) (string, error)
 	return lastHost, nil
 }
 
-func GetPXCOldestBinlogHost(ctx context.Context, pxcServiceName, user, pass, prevHost string) (string, error) {
+func GetPXCOldestBinlogHost(ctx context.Context, pxcServiceName, user, pass, prevHost string, opts ...Option) (string, error) {
 	nodes, err := GetNodesByServiceName(ctx, pxcServiceName)
 	if err != nil {
 		return "", errors.Wrap(err, "get nodes by service name")
@@ -436,7 +449,7 @@ func GetPXCOldestBinlogHost(ctx context.Context, pxcServiceName, user, pass, pre
 			prevNode = node
 		}
 		if IsSyncedPrimary(node) {
-			binlogTime, err := getBinlogTime(ctx, nodeArr[0], user, pass)
+			binlogTime, err := getBinlogTime(ctx, nodeArr[0], user, pass, opts...)
 			if err != nil {
 				log.Printf("ERROR: get binlog time: %v", err)
 				continue
@@ -462,8 +475,8 @@ func GetPXCOldestBinlogHost(ctx context.Context, pxcServiceName, user, pass, pre
 	return oldestHost, nil
 }
 
-func getBinlogTime(ctx context.Context, host, user, pass string) (int64, error) {
-	db, err := NewPXC(host, user, pass)
+func getBinlogTime(ctx context.Context, host, user, pass string, opts ...Option) (int64, error) {
+	db, err := NewPXC(host, user, pass, opts...)
 	if err != nil {
 		return 0, errors.Errorf("creating connection for host %s: %v", host, err)
 	}

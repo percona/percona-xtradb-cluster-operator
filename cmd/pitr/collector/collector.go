@@ -105,7 +105,7 @@ type Collector struct {
 	pxcServiceName  string      // k8s service name for PXC, its for get correct host for connection
 	pxcUser         string      // user for connection to PXC
 	pxcPass         string      // password for connection to PXC
-	operatorPass    string      // password of the operator user, used to create the 8.0 collector functions
+	operatorPass    string      // password of the operator user, used to create the binlog UDFs
 	lastRun         lastRun     // what the last successful run read, to skip runs with nothing new
 	lastSetWritten  time.Time   // when the last-set objects were last written
 	lastSetPending  bool        // lastUploadedSet isn't in the last-set objects yet
@@ -245,14 +245,14 @@ func (c *Collector) pxcHosts() hostFuncs {
 			return pxc.IsHostSyncedPrimary(ctx, c.pxcServiceName, host)
 		},
 		connect: func(host string) (hostConn, error) {
-			db, err := pxc.NewPXC(host, c.pxcUser, c.pxcPass)
+			db, err := pxc.NewPXC(host, c.pxcUser, c.pxcPass, c.udfInstaller())
 			if err != nil {
 				return nil, err
 			}
 			return db, nil
 		},
 		oldest: func(ctx context.Context, prevHost string) (string, error) {
-			return pxc.GetPXCOldestBinlogHost(ctx, c.pxcServiceName, c.pxcUser, c.pxcPass, prevHost)
+			return pxc.GetPXCOldestBinlogHost(ctx, c.pxcServiceName, c.pxcUser, c.pxcPass, prevHost, c.udfInstaller())
 		},
 	}
 }
@@ -282,12 +282,23 @@ func (c *Collector) Init(ctx context.Context) error {
 		}
 	case strings.HasPrefix(version, "8.4"):
 		log.Println("installing binlog UDF component")
-		if err := db.InstallBinlogUDFComponent(ctx); err != nil {
+		opdb, err := pxc.NewPXC(host, users.Operator, c.operatorPass)
+		if err != nil {
+			return errors.Wrapf(err, "new operator connection with host %s", host)
+		}
+		defer opdb.Close()
+		if err := opdb.InstallBinlogUDFComponent(ctx); err != nil {
 			return errors.Wrap(err, "init 8.4: install component")
 		}
 	}
 
 	return nil
+}
+
+// udfInstaller makes connections create missing binlog UDFs as the operator user,
+// because the xtrabackup user is not allowed to run CREATE FUNCTION or INSTALL COMPONENT.
+func (c *Collector) udfInstaller() pxc.Option {
+	return pxc.WithUDFInstaller(users.Operator, c.operatorPass)
 }
 
 func (c *Collector) CreateCollectorFunctions(ctx context.Context) error {

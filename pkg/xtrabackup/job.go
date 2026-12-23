@@ -23,6 +23,7 @@ func JobSpec(
 	job *batchv1.Job,
 	initImage string,
 	primaryPodHost string,
+	sidecarTLS bool,
 	incrementalLSN string,
 ) (batchv1.JobSpec, error) {
 	var volumeMounts []corev1.VolumeMount
@@ -42,18 +43,19 @@ func JobSpec(
 			MountPath: naming.BinVolumeMountPath,
 		},
 	)
+
 	spec := backup.Spec
 	storage := cluster.Spec.Backup.Storages[backup.Spec.StorageName]
 	var initContainers []corev1.Container
 	initContainers = append(initContainers, statefulset.BackupInitContainer(cluster, initImage, storage.ContainerSecurityContext))
 
-	envs, err := xtrabackupJobEnvVars(cluster, backup, storage, primaryPodHost, incrementalLSN)
+	envs, err := xtrabackupJobEnvVars(cluster, backup, storage, primaryPodHost, sidecarTLS, incrementalLSN)
 	if err != nil {
 		return batchv1.JobSpec{}, errors.Wrap(err, "failed to get xtrabackup job env vars")
 	}
 
 	container := corev1.Container{
-		Name:            "xtrabackup",
+		Name:            naming.ContainerNameXtrabackup,
 		Image:           cluster.Spec.Backup.Image,
 		SecurityContext: storage.ContainerSecurityContext,
 		ImagePullPolicy: cluster.Spec.Backup.ImagePullPolicy,
@@ -103,6 +105,7 @@ func xtrabackupJobEnvVars(
 	backup *pxcv1.PerconaXtraDBClusterBackup,
 	storage *pxcv1.BackupStorageSpec,
 	primaryPodHost string,
+	sidecarTLS bool,
 	incrementalLSN string,
 ) ([]corev1.EnvVar, error) {
 	envs := []corev1.EnvVar{
@@ -132,6 +135,14 @@ func xtrabackupJobEnvVars(
 
 	if cluster.CompareVersionWith("1.20.0") >= 0 {
 		envs = append(envs, backup.Spec.ContainerOptions.GetEnvVar(cluster, backup.Spec.StorageName)...)
+	}
+
+	if sidecarTLS {
+		// backup.appendStorageSecret mounts the TLS secrets.
+		envs = append(envs, corev1.EnvVar{
+			Name:  naming.EnvXtrabackupTLSDirs,
+			Value: naming.XtrabackupTLSDirs,
+		})
 	}
 
 	if backup.GetType() == pxcv1.BackupTypeIncremental && cluster.CompareVersionWith("1.21.0") >= 0 {

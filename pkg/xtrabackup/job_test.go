@@ -1,6 +1,8 @@
 package xtrabackup
 
 import (
+	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +15,7 @@ import (
 	pxcv1 "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/app"
+	pxcbackup "github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
 
@@ -50,6 +53,9 @@ func TestJobSpec(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster1"},
 		Spec: pxcv1.PerconaXtraDBClusterSpec{
 			CRVersion: version.Version(),
+			PXC: &pxcv1.PXCSpec{
+				PodSpec: &pxcv1.PodSpec{SSLInternalSecretName: "cluster1-ssl-internal"},
+			},
 			Backup: &pxcv1.BackupSpec{
 				Image:           backupImage,
 				ImagePullPolicy: corev1.PullIfNotPresent,
@@ -165,7 +171,7 @@ func TestJobSpec(t *testing.T) {
 	backup := &pxcv1.PerconaXtraDBClusterBackup{
 		Spec: *spec,
 	}
-	jobSpec, err := JobSpec(backup, cluster, job, initImage, primaryPodHost, "")
+	jobSpec, err := JobSpec(backup, cluster, job, initImage, primaryPodHost, true, "")
 	assert.NoError(t, err)
 
 	// Assert JobSpec fields
@@ -226,7 +232,7 @@ func TestJobSpec(t *testing.T) {
 	assert.Equal(t, naming.BinVolumeMountPath, container.VolumeMounts[0].MountPath)
 
 	// Assert Environment Variables
-	assert.Len(t, container.Env, 9)
+	assert.Len(t, container.Env, 10)
 	envMap := make(map[string]string)
 	for _, env := range container.Env {
 		envMap[env.Name] = env.Value
@@ -242,6 +248,74 @@ func TestJobSpec(t *testing.T) {
 		Name:      "XTRABACKUP_USER_PASS",
 		ValueFrom: &corev1.EnvVarSource{SecretKeyRef: app.SecretKeySelector("internal-cluster1", "xtrabackup")},
 	})
+}
+
+func TestJobSpecSidecarTLS(t *testing.T) {
+	const storageName = "s3-storage"
+
+	for _, sidecarTLS := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sidecar TLS %t", sidecarTLS), func(t *testing.T) {
+			cluster := &pxcv1.PerconaXtraDBCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster1"},
+				Spec: pxcv1.PerconaXtraDBClusterSpec{
+					CRVersion: version.Version(),
+					PXC: &pxcv1.PXCSpec{
+						PodSpec: &pxcv1.PodSpec{SSLInternalSecretName: "cluster1-ssl-internal"},
+					},
+					InitContainer: pxcv1.InitContainerSpec{Resources: &corev1.ResourceRequirements{}},
+					Backup: &pxcv1.BackupSpec{
+						Storages: map[string]*pxcv1.BackupStorageSpec{
+							storageName: {
+								Type: pxcv1.BackupStorageS3,
+								S3:   &pxcv1.BackupStorageS3Spec{Bucket: "bucket"},
+							},
+						},
+					},
+				},
+			}
+			backup := &pxcv1.PerconaXtraDBClusterBackup{
+				ObjectMeta: metav1.ObjectMeta{Name: "backup1"},
+				Spec:       pxcv1.PXCBackupSpec{StorageName: storageName},
+				Status: pxcv1.PXCBackupStatus{
+					SSLSecretName:         "cluster1-ssl",
+					SSLInternalSecretName: "cluster1-ssl-internal",
+				},
+			}
+
+			jobSpec, err := JobSpec(backup, cluster, &batchv1.Job{}, "init", "cluster1-pxc-0.cluster1-pxc.ns", sidecarTLS, "")
+			require.NoError(t, err)
+			// The operator adds the storage volumes afterwards, and the API
+			// server refuses a pod with two mounts at the same path.
+			require.NoError(t, pxcbackup.SetStoragePVC(t.Context(), &jobSpec, backup, "backup-pvc"))
+			assertUniqueMounts(t, jobSpec.Template.Spec)
+			podSpec := jobSpec.Template.Spec
+			container := podSpec.Containers[0]
+
+			tlsEnv := corev1.EnvVar{Name: naming.EnvXtrabackupTLSDirs, Value: naming.XtrabackupTLSDirs}
+			assert.Equal(t, sidecarTLS, JobUsesTLS(&batchv1.Job{Spec: jobSpec}))
+			if !sidecarTLS {
+				assert.NotContains(t, container.Env, tlsEnv)
+				return
+			}
+			assert.Contains(t, container.Env, tlsEnv)
+
+			volumeSecrets := map[string]string{}
+			for _, v := range podSpec.Volumes {
+				if v.Secret != nil {
+					volumeSecrets[v.Name] = v.Secret.SecretName
+				}
+			}
+			pathSecrets := map[string]string{}
+			for _, m := range container.VolumeMounts {
+				pathSecrets[m.MountPath] = volumeSecrets[m.Name]
+			}
+			var secrets []string
+			for _, dir := range filepath.SplitList(naming.XtrabackupTLSDirs) {
+				secrets = append(secrets, pathSecrets[dir])
+			}
+			assert.Equal(t, []string{"cluster1-ssl-internal", "cluster1-ssl"}, secrets)
+		})
+	}
 }
 
 // TestXtrabackupJobEnvVarsIncremental covers INCREMENTAL_LSN, the only thing
@@ -313,7 +387,7 @@ func TestXtrabackupJobEnvVarsIncremental(t *testing.T) {
 				crVersion = version.Version()
 			}
 
-			envs, err := xtrabackupJobEnvVars(cluster(crVersion), backup(tt.backupType), storage, "cluster1-pxc-0", tt.lsn)
+			envs, err := xtrabackupJobEnvVars(cluster(crVersion), backup(tt.backupType), storage, "cluster1-pxc-0", false, tt.lsn)
 			if tt.expectedErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectedErr)
@@ -333,5 +407,21 @@ func TestXtrabackupJobEnvVarsIncremental(t *testing.T) {
 			}
 			assert.Equal(t, tt.expectedLSN, envMap["INCREMENTAL_LSN"])
 		})
+	}
+}
+
+func assertUniqueMounts(t *testing.T, podSpec corev1.PodSpec) {
+	t.Helper()
+	volumes := map[string]bool{}
+	for _, v := range podSpec.Volumes {
+		assert.False(t, volumes[v.Name], "volume %s is defined twice", v.Name)
+		volumes[v.Name] = true
+	}
+	for _, c := range podSpec.Containers {
+		paths := map[string]bool{}
+		for _, m := range c.VolumeMounts {
+			assert.False(t, paths[m.MountPath], "%s is mounted twice in container %s", m.MountPath, c.Name)
+			paths[m.MountPath] = true
+		}
 	}
 }

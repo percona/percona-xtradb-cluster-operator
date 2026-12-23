@@ -14,6 +14,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
@@ -40,9 +41,14 @@ func main() {
 		log.Fatalf("%s environment variable is not set", naming.EnvXtrabackupUserPassword)
 	}
 
+	creds, err := transportCredentials(os.Getenv(naming.EnvXtrabackupTLSDirs), serverHost)
+	if err != nil {
+		log.Fatalf("Failed to set up TLS: %v", err)
+	}
+
 	connUrl := fmt.Sprintf("%s:%d", serverHost, xbscserver.DefaultPort)
 	conn, err := grpc.NewClient(connUrl,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(creds),
 		xbscapi.WithUser(users.Xtrabackup, password),
 	)
 	if err != nil {
@@ -60,6 +66,24 @@ func main() {
 		log.Fatalf("Backup failed: %v", err)
 	}
 	log.Println("Backup created successfully")
+}
+
+func transportCredentials(tlsDirs, host string) (credentials.TransportCredentials, error) {
+	if tlsDirs == "" {
+		return insecure.NewCredentials(), nil
+	}
+	ca, err := xbscapi.ReadCA(tlsDirs)
+	if err != nil {
+		return nil, err
+	}
+	if len(ca) == 0 {
+		log.Printf("No CA in %s, checking the server certificate with the system and Kubernetes CAs", tlsDirs)
+	}
+	creds, err := xbscapi.ClientTLS(ca, host)
+	if err != nil {
+		return nil, fmt.Errorf("load CA from %s: %w", tlsDirs, err)
+	}
+	return creds, nil
 }
 
 func runBackup(ctx context.Context, client xbscapi.XtrabackupServiceClient, req *xbscapi.CreateBackupRequest) error {

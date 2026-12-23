@@ -393,6 +393,7 @@ main() {
 	desc 'take a full backup'
 	write_row 100501 2
 	run_backup "${cluster}" "backup-full"
+	check_xtrabackup_sidecar_tls "${cluster}" "backup-full"
 	assert_backup_type "backup-full" "full"
 	assert_full_destination "backup-full"
 
@@ -403,6 +404,7 @@ main() {
 	desc 'incremental #1 with an implicit base'
 	write_row 100502 3
 	run_backup "${cluster}" "backup-incr-1"
+	check_xtrabackup_sidecar_tls "${cluster}" "backup-incr-1"
 	assert_backup_type "backup-incr-1" "incremental"
 	assert_incremental_destination "backup-incr-1" "${full_dest}"
 

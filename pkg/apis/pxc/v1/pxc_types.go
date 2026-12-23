@@ -1418,6 +1418,12 @@ func (cr *PerconaXtraDBCluster) TLSEnabled() bool {
 	return !(cr.Spec.Unsafe.TLS && !*cr.Spec.TLS.Enabled)
 }
 
+// XtrabackupSidecarTLSEnabled is the setting for new pods. Running ones can
+// still have the old one, use xtrabackup.SidecarServesTLS to connect to them.
+func (cr *PerconaXtraDBCluster) XtrabackupSidecarTLSEnabled() bool {
+	return cr.CompareVersionWith("1.21.0") >= 0 && cr.TLSEnabled()
+}
+
 // CheckNSetDefaults sets defaults options and overwrites wrong settings
 // and checks if other options' values are allowable
 // returned "changed" means CR should be updated on cluster

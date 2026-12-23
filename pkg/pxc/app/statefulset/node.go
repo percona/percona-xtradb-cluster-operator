@@ -580,7 +580,7 @@ func (c *Node) XtrabackupContainer(ctx context.Context, cr *api.PerconaXtraDBClu
 		return nil, nil
 	}
 	container := &corev1.Container{
-		Name:            "xtrabackup",
+		Name:            naming.ContainerNameXtrabackup,
 		Image:           cr.Spec.Backup.Image,
 		ImagePullPolicy: cr.Spec.Backup.ImagePullPolicy,
 		Env: []corev1.EnvVar{
@@ -653,6 +653,25 @@ func (c *Node) XtrabackupContainer(ctx context.Context, cr *api.PerconaXtraDBClu
 				ReadOnly:  true,
 			},
 		)
+	}
+	if cr.XtrabackupSidecarTLSEnabled() {
+		// The pod already has these volumes for PXC.
+		container.VolumeMounts = append(container.VolumeMounts,
+			corev1.VolumeMount{
+				Name:      "ssl",
+				MountPath: naming.SSLMountPath,
+				ReadOnly:  true,
+			},
+			corev1.VolumeMount{
+				Name:      "ssl-internal",
+				MountPath: naming.SSLInternalMountPath,
+				ReadOnly:  true,
+			},
+		)
+		container.Env = append(container.Env, corev1.EnvVar{
+			Name:  naming.EnvXtrabackupTLSDirs,
+			Value: naming.XtrabackupTLSDirs,
+		})
 	}
 	return container, nil
 }

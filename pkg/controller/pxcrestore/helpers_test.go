@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake" //nolint
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	fakestorage "github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage/fake"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
@@ -153,6 +154,7 @@ func buildFakeClient(objs ...runtime.Object) client.Client {
 		new(api.PerconaXtraDBClusterRestore),
 		new(api.PerconaXtraDBClusterRestoreList),
 		new(api.PerconaXtraDBClusterBackup),
+		new(api.PerconaXtraDBClusterBackupList),
 		new(api.PerconaXtraDBCluster),
 	}
 
@@ -173,6 +175,13 @@ func buildFakeClient(objs ...runtime.Object) client.Client {
 		WithScheme(s).
 		WithRuntimeObjects(objs...).
 		WithStatusSubresource(toClientObj(types)...).
+		WithIndex(new(api.PerconaXtraDBClusterBackup), backup.PXCClusterBackupField, func(obj client.Object) []string {
+			bcp, ok := obj.(*api.PerconaXtraDBClusterBackup)
+			if !ok {
+				return nil
+			}
+			return []string{bcp.Spec.PXCCluster}
+		}).
 		Build()
 
 	return cl

@@ -168,7 +168,15 @@ func (r *ReconcilePerconaXtraDBClusterRestore) isPITRReady(ctx context.Context, 
 		return false, errors.Wrap(err, "new storage")
 	}
 
-	filepath := bcp.Status.Destination.BackupName() + "." + naming.PITRNotReady
+	destination := bcp.Status.Destination
+	if destination.IsIncremental() {
+		// Binlog gaps are recorded only on full backups.
+		destination = destination.IncrementalBaseDestination()
+		_, basePrefix := destination.BucketAndPrefix()
+		stg.SetPrefix(basePrefix)
+	}
+
+	filepath := destination.BackupName() + "." + naming.PITRNotReady
 	objReader, err := stg.GetObject(ctx, filepath)
 	if err == nil {
 		objReader.Close()

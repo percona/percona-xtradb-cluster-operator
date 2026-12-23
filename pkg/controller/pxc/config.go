@@ -495,5 +495,5 @@ func deleteConfigMapIfExists(ctx context.Context, cl client.Client, cr *api.Perc
 	}
 
 	log.V(1).Info("Deleting object", "object", configMap.Name, "kind", configMap.GetObjectKind())
-	return cl.Delete(ctx, configMap)
+	return client.IgnoreNotFound(cl.Delete(ctx, configMap))
 }

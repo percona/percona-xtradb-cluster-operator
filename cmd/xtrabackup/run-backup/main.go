@@ -17,6 +17,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 	xbscapi "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/api"
 	xbscserver "github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup/server"
@@ -33,8 +35,16 @@ func main() {
 		log.Fatalf("HOST environment variable is not set")
 	}
 
+	password := os.Getenv(naming.EnvXtrabackupUserPassword)
+	if password == "" {
+		log.Fatalf("%s environment variable is not set", naming.EnvXtrabackupUserPassword)
+	}
+
 	connUrl := fmt.Sprintf("%s:%d", serverHost, xbscserver.DefaultPort)
-	conn, err := grpc.NewClient(connUrl, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(connUrl,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		xbscapi.WithUser(users.Xtrabackup, password),
+	)
 	if err != nil {
 		log.Fatalf("Failed to connect to server: %v", err)
 	}
@@ -46,27 +56,33 @@ func main() {
 	defer cancel()
 	client := xbscapi.NewXtrabackupServiceClient(conn)
 
+	if err := runBackup(ctx, client, req); err != nil {
+		log.Fatalf("Backup failed: %v", err)
+	}
+	log.Println("Backup created successfully")
+}
+
+func runBackup(ctx context.Context, client xbscapi.XtrabackupServiceClient, req *xbscapi.CreateBackupRequest) error {
 	defer printLogs(ctx, req.BackupName, client)
 
 	stream, err := client.CreateBackup(ctx, req)
 	if err != nil {
-		if status.Code(err) == codes.FailedPrecondition {
-			log.Fatal("Backup is already running")
-		}
-		log.Fatal("Failed to create backup: %w", err)
+		return fmt.Errorf("create backup: %w", err)
 	}
 
 	log.Println("Backup requested")
 	for {
 		_, err := stream.Recv()
-		if err == io.EOF {
-			break
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if status.Code(err) == codes.FailedPrecondition {
+			return fmt.Errorf("another backup is already running: %w", err)
 		}
 		if err != nil {
-			log.Fatal("Failed to receive response: %w", err)
+			return fmt.Errorf("receive response: %w", err)
 		}
 	}
-	log.Println("Backup created successfully")
 }
 
 // printLogs streams the sidecar's log for this backup to stdout.

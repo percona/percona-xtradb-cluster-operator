@@ -22,11 +22,6 @@ const (
 	ReplicationStatusNotInitiated
 )
 
-const (
-	WriterHostgroup = "writer_hostgroup"
-	ReaderHostgroup = "reader_hostgroup"
-)
-
 // Hostgroup IDs are hardcoded in ProxySQL config inside docker image
 // https://github.com/percona/percona-docker/blob/pxc-operator-1.3.0/proxysql/dockerdir/etc/proxysql-admin.cnf#L23
 const (

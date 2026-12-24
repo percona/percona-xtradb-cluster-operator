@@ -304,7 +304,7 @@ var _ = Describe("Suspended deadline", func() {
 		err = r.checkSuspendedDeadline(context.Background(), cluster, cr)
 		Expect(err).To(HaveOccurred())
 
-		err = r.cleanUpJob(context.Background(), cluster, cr)
+		err = r.cleanUpJob(context.Background(), cr)
 		Expect(err).NotTo(HaveOccurred())
 
 		j := new(batchv1.Job)

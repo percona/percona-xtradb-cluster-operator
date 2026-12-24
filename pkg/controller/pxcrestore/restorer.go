@@ -20,6 +20,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/k8s"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 )
 
 var (
@@ -34,6 +35,7 @@ type Restorer interface {
 	Finalize(ctx context.Context) error
 	Validate(ctx context.Context) error
 	ValidateJob(ctx context.Context, job *batchv1.Job) error
+	IncrementalChain(ctx context.Context) (*api.RestoreIncrementalChain, error)
 }
 
 type s3 struct{ *restorerOptions }
@@ -273,12 +275,13 @@ func (r *ReconcilePerconaXtraDBClusterRestore) getRestorer(
 	cluster *api.PerconaXtraDBCluster,
 ) (Restorer, error) {
 	s := restorerOptions{
-		cr:               cr,
-		bcp:              bcp,
-		cluster:          cluster,
-		k8sClient:        r.client,
-		scheme:           r.scheme,
-		newStorageClient: r.newStorageClientFunc,
+		cr:                  cr,
+		bcp:                 bcp,
+		cluster:             cluster,
+		k8sClient:           r.client,
+		scheme:              r.scheme,
+		newStorageClient:    r.newStorageClientFunc,
+		newXtrabackupClient: r.newXtrabackupClientFunc,
 	}
 	initImage, err := k8s.GetInitImage(ctx, cluster, r.client)
 	if err != nil {
@@ -301,28 +304,31 @@ func (r *ReconcilePerconaXtraDBClusterRestore) getRestorer(
 }
 
 type restorerOptions struct {
-	cr               *api.PerconaXtraDBClusterRestore
-	bcp              *api.PerconaXtraDBClusterBackup
-	cluster          *api.PerconaXtraDBCluster
-	k8sClient        client.Client
-	scheme           *runtime.Scheme
-	newStorageClient storage.NewClientFunc
-	initImage        string
+	cr                  *api.PerconaXtraDBClusterRestore
+	bcp                 *api.PerconaXtraDBClusterBackup
+	cluster             *api.PerconaXtraDBCluster
+	k8sClient           client.Client
+	scheme              *runtime.Scheme
+	newStorageClient    storage.NewClientFunc
+	newXtrabackupClient xtrabackup.NewClientFunc
+	initImage           string
 }
 
 const incrementalUploadMarkerPrefix = "xtrabackup_info."
 
-// cloudRestoreJob builds the restore job for an object-storage backup.
+// cloudRestoreJob builds the restore job for an object-storage backup. An
+// incremental restore applies the chain recorded in the restore's status.
 func (opts *restorerOptions) cloudRestoreJob(ctx context.Context) (*batchv1.Job, error) {
 	destination := opts.bcp.Status.Destination
 
 	var incrementals []string
 	if opts.bcp.GetType() == api.BackupTypeIncremental {
-		var err error
-		destination, incrementals, err = opts.resolveIncrementalChain(ctx)
-		if err != nil {
-			return nil, errors.Wrap(err, "resolve incremental chain")
+		chain := opts.cr.Status.IncrementalChain
+		if chain == nil {
+			return nil, errors.Errorf("incremental restore %s/%s has no backup chain recorded in its status",
+				opts.cr.Namespace, opts.cr.Name)
 		}
+		destination, incrementals = chain.Base, chain.Incrementals
 	}
 
 	return backup.RestoreJob(ctx, opts.cr, opts.bcp, opts.cluster, opts.initImage, opts.scheme, destination, incrementals, false)
@@ -366,6 +372,60 @@ func (opts *restorerOptions) setIncrementalValidationPrefix(storageClient storag
 
 	_, prefix := opts.bcp.Status.Destination.BucketAndPrefix()
 	storageClient.SetPrefix(prefix)
+}
+
+// IncrementalChain resolves the chain an incremental restore applies and checks
+// that it can be restored: its base is in storage, and its incrementals follow
+// each other without a gap. It returns nil for a full restore.
+//
+// It lists storage and asks the xtrabackup sidecar, so it runs once, before the
+// cluster is stopped. Every later step reads the chain from the restore's status.
+func (opts *restorerOptions) IncrementalChain(ctx context.Context) (*api.RestoreIncrementalChain, error) {
+	if err := opts.validateIncrementalRestore(); err != nil {
+		return nil, err
+	}
+	if opts.bcp.GetType() != api.BackupTypeIncremental {
+		return nil, nil
+	}
+
+	base, incrementals, err := opts.resolveIncrementalChain(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chain := &api.RestoreIncrementalChain{Base: base, Incrementals: incrementals}
+
+	if err := opts.validateIncrementalBase(ctx, chain.Base); err != nil {
+		return nil, err
+	}
+	if err := opts.validateIncrementalChainLSNs(ctx, chain); err != nil {
+		return nil, err
+	}
+
+	return chain, nil
+}
+
+func (opts *restorerOptions) validateIncrementalBase(ctx context.Context, baseDest api.PXCBackupDestination) error {
+	storageOpts, err := storage.GetOptionsFromBackup(ctx, opts.k8sClient, opts.cluster, opts.bcp)
+	if err != nil {
+		return errors.Wrap(err, "failed to get storage options")
+	}
+	storageClient, err := opts.newStorageClient(ctx, storageOpts)
+	if err != nil {
+		return errors.Wrap(err, "failed to create storage client")
+	}
+
+	_, basePrefix := baseDest.BucketAndPrefix()
+	storageClient.SetPrefix(basePrefix)
+
+	objs, err := storageClient.ListObjects(ctx, backupListPath(storageClient.GetPrefix(), baseDest))
+	if err != nil {
+		return errors.Wrap(err, "failed to list base backup objects")
+	}
+	if len(objs) == 0 {
+		return errors.Errorf("base backup %s of incremental backup %s not found", baseDest, opts.bcp.Status.Destination)
+	}
+
+	return nil
 }
 
 // resolveIncrementalChain discovers every incremental backup in the chain up to and

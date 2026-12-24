@@ -143,6 +143,28 @@ main() {
 
 	desc "[CASE 2] PiTR with datetime: OK"
 
+	desc "PiTR with datetime from an incremental backup"
+	run_backup "$cluster" "on-pitr-local-s3" "on-pitr-local-s3-incr-base"
+	write_data_for_pitr "$cluster" 100503 2
+	run_backup "$cluster" "on-pitr-local-s3-incr"
+
+	# this row is not in the incremental backup, it must come from binlogs
+	write_data_for_pitr "$cluster" 100505 1
+	sleep_with_log 65 # wait for one binlog collection cycle
+	time_now=$(run_mysql "SELECT now();" "-h ${mysql_host} -uroot -proot_password")
+
+	# this row is written after the target time, it must not be restored
+	write_data_for_pitr "$cluster" 100506 1
+	sleep_with_log 65 # wait for one binlog collection cycle
+
+	check_latest_restorable_time "on-pitr-local-s3-incr-base"
+	check_binlog_gap "on-pitr-local-s3-incr-base"
+	run_recovery_check_pitr "$cluster" "restore-on-pitr-local-s3-incr-time" "on-pitr-local-s3-incr" "select-4" "$time_now" "" ""
+
+	# go back to the data the next case starts from
+	run_mysql "DELETE FROM test.test WHERE id > 100502;" "-h $(get_proxy "$cluster") -uroot -proot_password"
+	desc "PiTR with datetime from an incremental backup: OK"
+
 	run_backup "$cluster" "on-pitr-local-s3" "on-pitr-local-s3-3"
 	sleep_with_log 65 # wait for one binlog collection cycle
 

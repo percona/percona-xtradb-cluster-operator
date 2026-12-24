@@ -71,6 +71,15 @@ func incrCluster(crVersion string, allowParallel bool) *api.PerconaXtraDBCluster
 
 type backupOption func(*api.PerconaXtraDBClusterBackup)
 
+// incrUserSecret is the internal secret the operator reads the xtrabackup
+// password from before it connects to the sidecar.
+func incrUserSecret() *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "internal-" + incrClusterName, Namespace: incrNamespace},
+		Data:       map[string][]byte{users.Xtrabackup: []byte("xb-password")},
+	}
+}
+
 func withBackupType(backupType api.PXCBackupType) backupOption {
 	return func(bcp *api.PerconaXtraDBClusterBackup) { bcp.Status.Type = backupType }
 }
@@ -203,12 +212,15 @@ type stubSidecar struct {
 	err        error
 	// seen records the destinations it was asked about.
 	seen []string
+	// seenConfigs records the full configs it was sent.
+	seenConfigs []*xbscapi.BackupConfig
 	// password is the one the operator connected with.
 	password string
 }
 
 func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfoRequest, _ ...grpc.CallOption) (*xbscapi.BackupInfo, error) {
 	s.seen = append(s.seen, in.GetBackupConfig().GetDestination())
+	s.seenConfigs = append(s.seenConfigs, in.GetBackupConfig())
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -250,7 +262,7 @@ func incrReconciler(t *testing.T, objs ...client.Object) *ReconcilePerconaXtraDB
 		}).
 		Build()
 
-	return &ReconcilePerconaXtraDBClusterBackup{client: cl, scheme: scheme}
+	return &ReconcilePerconaXtraDBClusterBackup{client: cl, apiReader: cl, scheme: scheme}
 }
 
 func contextWithSidecarGate(t *testing.T, enabled bool) context.Context {
@@ -951,10 +963,7 @@ func TestIncrementalStartLSN(t *testing.T) {
 			// it before writing the annotation these backups carry.
 			objs := []client.Object{tt.cr, cluster, fullBackup("base-full", incrBaseDest, 0)}
 			if !tt.noUserSecret {
-				objs = append(objs, &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: "internal-" + incrClusterName, Namespace: incrNamespace},
-					Data:       map[string][]byte{users.Xtrabackup: []byte("xb-password")},
-				})
+				objs = append(objs, incrUserSecret())
 			}
 			objs = append(objs, tt.chain...)
 
@@ -976,7 +985,7 @@ func TestIncrementalStartLSN(t *testing.T) {
 			}
 			r.newXtrabackupClientFunc = stubSidecarFunc(sidecar)
 
-			lsn, err := r.incrementalStartLSN(t.Context(), tt.cr, cluster)
+			lsn, err := r.incrementalStartLSN(t.Context(), tt.cr, cluster, incrS3Storage())
 			if tt.expectedErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectedErr)
@@ -1009,6 +1018,155 @@ func TestIncrementalStartLSN(t *testing.T) {
 			// other member of the chain.
 			assert.Equal(t, []string{tt.expected}, sidecar.seen)
 			assert.Equal(t, "xb-password", sidecar.password)
+		})
+	}
+}
+
+// The sidecar reads the predecessor's files, so it must be given the
+// predecessor's container options: they may carry encryption flags that the
+// new incremental does not set.
+func TestIncrementalStartLSNReadsPredecessorWithItsOwnOptions(t *testing.T) {
+	const incrDest = incrBaseDest + ".incr/cluster1-2026-11-03-13:00:00-incr"
+
+	opts := func(args ...string) *api.BackupContainerOptions {
+		return &api.BackupContainerOptions{Args: api.BackupContainerArgs{Xtrabackup: args}}
+	}
+	withContainerOptions := func(o *api.BackupContainerOptions) backupOption {
+		return func(bcp *api.PerconaXtraDBClusterBackup) { bcp.Spec.ContainerOptions = o }
+	}
+
+	baseArgs := []string{"--encrypt=AES256", "--encrypt-key-file=/etc/base-key"}
+	lastArgs := []string{"--encrypt=AES256", "--encrypt-key-file=/etc/last-key"}
+	storageArgs := []string{"--encrypt=AES256", "--encrypt-key-file=/etc/storage-key"}
+
+	tests := map[string]struct {
+		base           *api.PerconaXtraDBClusterBackup
+		chain          []client.Object
+		storageOptions *api.BackupContainerOptions
+		expectedDest   string
+		expectedArgs   []string
+	}{
+		"first incremental reads the base with the base's own options": {
+			base:         fullBackup("base-full", incrBaseDest, 0, withContainerOptions(opts(baseArgs...))),
+			expectedDest: "prefix/" + incrBaseLeaf,
+			expectedArgs: baseArgs,
+		},
+		"later incremental reads the newest member with that member's own options": {
+			base: fullBackup("base-full", incrBaseDest, 0, withContainerOptions(opts(baseArgs...))),
+			chain: []client.Object{
+				incrementalBackup("incr-1", api.BackupSucceeded, 1, withContainerOptions(opts(lastArgs...))),
+			},
+			expectedDest: "prefix/" + incrBaseLeaf + ".incr/cluster1-2026-11-03-11:00:00-incr",
+			expectedArgs: lastArgs,
+		},
+		"a predecessor without its own options is read with its storage's": {
+			base:           fullBackup("base-full", incrBaseDest, 0),
+			storageOptions: opts(storageArgs...),
+			expectedDest:   "prefix/" + incrBaseLeaf,
+			expectedArgs:   storageArgs,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The new incremental sets no options of its own in every case.
+			cr := incrBackup("incr-new",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest),
+				withSourcePod(incrBaseSourcePod),
+				withState(api.BackupStarting),
+			)
+			cluster := incrCluster("1.21.0", true)
+			cluster.Spec.Backup.Storages[incrStorageName].ContainerOptions = tt.storageOptions
+
+			objs := append([]client.Object{cr, cluster, incrUserSecret(), tt.base}, tt.chain...)
+			r := incrReconciler(t, objs...)
+
+			sidecar := &stubSidecar{toLSN: defaultStubLSN, backupUUID: defaultStubUUID, nodeUUID: defaultStubUUID}
+			r.newXtrabackupClientFunc = stubSidecarFunc(sidecar)
+
+			_, err := r.incrementalStartLSN(t.Context(), cr, cluster, cluster.Spec.Backup.Storages[incrStorageName])
+			require.NoError(t, err)
+
+			require.Len(t, sidecar.seenConfigs, 1)
+			cfg := sidecar.seenConfigs[0]
+			assert.Equal(t, tt.expectedDest, cfg.GetDestination())
+			assert.Equal(t, tt.expectedArgs, cfg.GetContainerOptions().GetArgs().GetXtrabackup())
+		})
+	}
+}
+
+// createBackupJob must not resolve the incremental LSN once the Job exists,
+// even if the cache has not seen the Job yet: the sidecar would re-read the
+// predecessor from storage, and a storage error would fail a running backup.
+func TestCreateBackupJobSkipsLSNLookupWhenJobExists(t *testing.T) {
+	const incrDest = incrBaseDest + ".incr/cluster1-2026-11-03-11:00:00-incr"
+
+	type jobLocation int
+	const (
+		jobNowhere jobLocation = iota
+		jobInCache
+		jobOnlyInAPIServer
+	)
+
+	tests := map[string]struct {
+		job         jobLocation
+		expectedErr string
+	}{
+		"job in the cache is returned without asking the sidecar": {
+			job: jobInCache,
+		},
+		"job the cache has not seen yet is found on the apiserver": {
+			job: jobOnlyInAPIServer,
+		},
+		"without a job the predecessor is read and its errors are reported": {
+			job:         jobNowhere,
+			expectedErr: "resolve where the incremental backup starts",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := incrBackup("incr-1",
+				withBackupType(api.BackupTypeIncremental),
+				withBaseAnnotation(incrBaseLeaf),
+				withDestination(incrDest),
+				withSourcePod(incrBaseSourcePod),
+				withState(api.BackupRunning),
+			)
+			cluster := incrCluster("1.21.0", true)
+			cluster.Spec.InitImage = "percona/init:test"
+
+			job := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: naming.BackupJobName(cr.Name), Namespace: incrNamespace},
+			}
+
+			cached := []client.Object{cr, cluster, incrUserSecret(), fullBackup("base-full", incrBaseDest, 0)}
+			if tt.job == jobInCache {
+				cached = append(cached, job.DeepCopy())
+			}
+			r := incrReconciler(t, cached...)
+
+			if tt.job == jobOnlyInAPIServer {
+				r.apiReader = incrReconciler(t, job.DeepCopy()).client
+			}
+
+			sidecar := &stubSidecar{err: status.Error(codes.Unknown, "read xtrabackup_checkpoints: 503 Slow Down")}
+			r.newXtrabackupClientFunc = stubSidecarFunc(sidecar)
+
+			got, err := r.createBackupJob(contextWithSidecarGate(t, true), cr, cluster, incrS3Storage())
+
+			if tt.expectedErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.expectedErr)
+				assert.NotEmpty(t, sidecar.seen)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, job.Name, got.Name)
+			assert.Empty(t, sidecar.seen, "the sidecar must not be asked once the job exists")
 		})
 	}
 }

@@ -260,8 +260,9 @@ func newBackup(name, ns string) (*pxcv1.PerconaXtraDBClusterBackup, error) {
 func newTestReconciler() *ReconcilePerconaXtraDBClusterBackup {
 	cli, _ := clientcmd.NewClient()
 	return &ReconcilePerconaXtraDBClusterBackup{
-		client: k8sClient,
-		scheme: k8sClient.Scheme(),
+		client:    k8sClient,
+		apiReader: k8sClient,
+		scheme:    k8sClient.Scheme(),
 		serverVersion: &version.ServerVersion{
 			Platform: version.PlatformKubernetes,
 		},

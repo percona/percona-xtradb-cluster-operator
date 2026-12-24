@@ -5,8 +5,6 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,7 +22,8 @@ import (
 const (
 	// stopBackupTimeout is how long, since its deletion was requested, a backup is
 	// waited for when it can't be confirmed that it has stopped, e.g. because a
-	// node is down. The backup lock is held meanwhile, so this can't be unlimited.
+	// node is down or the sidecar is from an older operator version. The backup
+	// lock is held meanwhile, so this can't be unlimited.
 	stopBackupTimeout = 5 * time.Minute
 
 	sidecarRequestTimeout = 10 * time.Second
@@ -43,11 +42,11 @@ func (r *ReconcilePerconaXtraDBClusterBackup) stopBackup(
 		return true, nil
 	}
 
-	if !cr.Status.State.IsTerminal() {
-		deleted, err := r.deleteBackupJob(ctx, cr)
-		if err != nil || !deleted {
-			return false, errors.Wrap(err, "delete backup job")
-		}
+	// The job of a failed backup may still be running, e.g. if its storage was
+	// removed from the cluster in the meantime.
+	deleted, err := r.deleteBackupJob(ctx, cr)
+	if err != nil || !deleted {
+		return false, errors.Wrap(err, "delete backup job")
 	}
 
 	log := logf.FromContext(ctx).WithValues("namespace", cr.Namespace, "name", cr.Name)
@@ -133,8 +132,9 @@ func (r *ReconcilePerconaXtraDBClusterBackup) isSidecarUploading(
 	ctx context.Context,
 	cr *api.PerconaXtraDBClusterBackup,
 ) (bool, error) {
-	// It's set only for backups taken by the sidecar.
-	if cr.Status.SourcePod == "" {
+	// The source pod is set only for backups taken by the sidecar, and nothing is
+	// uploaded before the destination is set.
+	if cr.Status.SourcePod == "" || cr.Status.Destination == "" {
 		return false, nil
 	}
 
@@ -172,10 +172,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) isSidecarUploading(
 
 	current, err := sidecar.GetCurrentBackupConfig(ctx, &xbscapi.GetCurrentBackupConfigRequest{})
 	if err != nil {
-		if status.Code(err) == codes.Unimplemented {
-			// The sidecar is from an older operator version.
-			return false, nil
-		}
 		return false, errors.Wrapf(err, "get current backup of %s", host)
 	}
 

@@ -9,5 +9,10 @@ spec:
   storageName: local-s3
   type: incremental
   activeDeadlineSeconds: 7200
+  # Slows the upload down, so that it's still running when the backup is deleted.
+  containerOptions:
+    args:
+      xtrabackup:
+        - "--throttle=1"
   # spec.incrementalBaseBackupName is deliberately omitted: the operator has to
   # resolve the latest succeeded full backup in this same storage as the base.

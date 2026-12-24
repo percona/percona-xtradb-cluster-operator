@@ -326,6 +326,16 @@ assert_incremental_refused_after_restore() {
 	wait_backup_gone "${backup}" 300
 }
 
+# sidecar_logged checks if the xtrabackup sidecar logged the message for the
+# backup with the given destination directory.
+sidecar_logged() {
+	local pod="$1"
+	local message="$2"
+	local leaf="$3"
+
+	kubectl_bin logs "${pod}" -c xtrabackup 2>/dev/null | grep -F "${message}" | grep -qF "${leaf}"
+}
+
 # assert_running_incremental_deleted deletes an incremental while it is being
 # taken. The upload has to stop before its objects are removed, otherwise the
 # rest of it is left in the chain directory and breaks restores of every later
@@ -335,27 +345,29 @@ assert_running_incremental_deleted() {
 
 	kubectl_bin apply -f "${test_dir}/conf/${backup}.yml"
 
-	log "waiting for pxc-backup/${backup} to start"
+	log "waiting for pxc-backup/${backup} to start uploading"
 	local deadline=$(($(date +%s) + 300))
-	local state=""
-	until [[ ${state} == "Running" || ${state} == "Succeeded" ]]; do
+	local state="" dest="" source_pod=""
+	until [[ -n ${dest} && -n ${source_pod} ]] && sidecar_logged "${source_pod}" "Backup starting" "${dest##*/}"; do
+		state=$(backup_field "${backup}" ".status.state")
 		if [[ ${state} == "Failed" || $(date +%s) -ge ${deadline} ]]; then
-			log "pxc-backup/${backup} did not start, its state is '${state}'"
+			log "pxc-backup/${backup} did not start uploading, its state is '${state}'"
 			dump_operator_logs
 			exit 1
 		fi
 		sleep 1
-		state=$(backup_field "${backup}" ".status.state")
+		dest=$(backup_field "${backup}" ".status.destination")
+		source_pod=$(backup_field "${backup}" ".status.sourcePod")
 	done
-	if [[ ${state} == "Succeeded" ]]; then
-		log "WARNING: pxc-backup/${backup} finished before it could be deleted"
-	fi
-
-	local dest
-	dest=$(backup_field "${backup}" ".status.destination")
 
 	kubectl_bin delete pxc-backup "${backup}" --wait=false
 	wait_backup_gone "${backup}" 420
+
+	# Otherwise the deletion of a running backup was not tested.
+	if sidecar_logged "${source_pod}" "Backup finished successfully" "${dest##*/}"; then
+		log "pxc-backup/${backup} finished before it was stopped"
+		exit 1
+	fi
 
 	if kubectl_bin get job "xb-${backup}" >/dev/null 2>&1; then
 		log "job/xb-${backup} is left after its backup was deleted"

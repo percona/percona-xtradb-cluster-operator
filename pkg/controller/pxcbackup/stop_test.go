@@ -65,6 +65,7 @@ func TestStopBackup(t *testing.T) {
 		}
 	}
 	unavailable := status.Error(codes.Unavailable, "down")
+	unimplemented := status.Error(codes.Unimplemented, "not implemented")
 
 	tests := map[string]struct {
 		state api.PXCBackupState
@@ -100,13 +101,19 @@ func TestStopBackup(t *testing.T) {
 			},
 			want: false,
 		},
+		"job of a failed backup is deleted and waited for": {
+			state: api.BackupFailed,
+			objects: func(bcp *api.PerconaXtraDBClusterBackup) []client.Object {
+				return []client.Object{stopTestJob(bcp)}
+			},
+			want: false,
+		},
 		"failed backup waits for its pod too": {
 			state: api.BackupFailed,
 			objects: func(bcp *api.PerconaXtraDBClusterBackup) []client.Object {
-				return []client.Object{stopTestJob(bcp), stopTestJobPod(bcp, jobNameLabel, corev1.PodRunning)}
+				return []client.Object{stopTestJobPod(bcp, jobNameLabel, corev1.PodRunning)}
 			},
-			want:        false,
-			wantJobKept: true,
+			want: false,
 		},
 		"pod stuck past the timeout is not waited for": {
 			state: api.BackupRunning,
@@ -176,8 +183,27 @@ func TestStopBackup(t *testing.T) {
 			objects: func(*api.PerconaXtraDBClusterBackup) []client.Object {
 				return []client.Object{stopTestSourcePod(true)}
 			},
-			sidecarErr: status.Error(codes.Unimplemented, "not implemented"),
+			sidecarErr: unimplemented,
+			wantErr:    true,
+		},
+		"sidecar is too old to tell past the timeout": {
+			state: api.BackupRunning,
+			opts:  []backupOption{withSourcePod(incrBaseSourcePod), deletedAgo(2 * stopBackupTimeout)},
+			objects: func(*api.PerconaXtraDBClusterBackup) []client.Object {
+				return []client.Object{stopTestSourcePod(true)}
+			},
+			sidecarErr: unimplemented,
 			want:       true,
+		},
+		"backup failed before it got a destination": {
+			state: api.BackupFailed,
+			opts: []backupOption{withSourcePod(incrBaseSourcePod), func(bcp *api.PerconaXtraDBClusterBackup) {
+				bcp.Status.Destination = ""
+			}},
+			objects: func(*api.PerconaXtraDBClusterBackup) []client.Object {
+				return []client.Object{stopTestSourcePod(true)}
+			},
+			want: true,
 		},
 		"sidecar doesn't answer": {
 			state: api.BackupRunning,

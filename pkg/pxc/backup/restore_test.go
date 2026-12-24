@@ -433,6 +433,73 @@ func TestAzureEnvsPITRBinlogContainerPath(t *testing.T) {
 	}
 }
 
+func TestAzureEnvsPITRBackupPath(t *testing.T) {
+	const (
+		full = "c1-2026-11-03-10:00:00-full"
+		incr = full + ".incr/c1-2026-11-03-11:00:00-incr"
+	)
+
+	tests := map[string]struct {
+		azure       pxcv1.BackupStorageAzureSpec
+		destination pxcv1.PXCBackupDestination
+		expected    string
+	}{
+		"full without prefix": {
+			azure:       pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc"},
+			destination: "azure://pxc/" + full,
+			expected:    full,
+		},
+		"full with prefix missing from destination": {
+			azure:       pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc/data"},
+			destination: "azure://pxc/" + full,
+			expected:    "data/" + full,
+		},
+		"incremental without prefix": {
+			azure:       pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc"},
+			destination: "azure://pxc/" + incr,
+			expected:    incr,
+		},
+		"incremental with prefix in container path": {
+			azure:       pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc/data"},
+			destination: "azure://pxc/data/" + incr,
+			expected:    "data/" + incr,
+		},
+		"incremental with prefix field": {
+			azure:       pxcv1.BackupStorageAzureSpec{ContainerPath: "pxc/data", Prefix: "p3/"},
+			destination: "azure://pxc/data/p3/" + incr,
+			expected:    "data/p3/" + incr,
+		},
+		"incremental with empty container path": {
+			destination: "azure://pxc/data/" + incr,
+			expected:    "data/" + incr,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cluster := &pxcv1.PerconaXtraDBCluster{
+				Spec: pxcv1.PerconaXtraDBClusterSpec{CRVersion: version.Version()},
+			}
+			cr := &pxcv1.PerconaXtraDBClusterRestore{
+				Spec: pxcv1.PerconaXtraDBClusterRestoreSpec{
+					PITR: &pxcv1.PITR{BackupSource: &pxcv1.PXCBackupStatus{
+						Azure: &pxcv1.BackupStorageAzureSpec{ContainerPath: "binlogs"},
+					}},
+				},
+			}
+			bcp := &pxcv1.PerconaXtraDBClusterBackup{
+				Status: pxcv1.PXCBackupStatus{Azure: &tt.azure},
+			}
+
+			envs, err := azureEnvs(cr, bcp, cluster, tt.destination, true)
+			require.NoError(t, err)
+
+			idx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "BACKUP_PATH" })
+			require.NotEqual(t, -1, idx)
+			assert.Equal(t, tt.expected, envs[idx].Value)
+		})
+	}
+}
+
 func TestRestoreJobPITRWithoutPITRSpec(t *testing.T) {
 	cr := &pxcv1.PerconaXtraDBClusterRestore{
 		ObjectMeta: metav1.ObjectMeta{Name: "restore", Namespace: "test-ns"},

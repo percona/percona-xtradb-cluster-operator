@@ -59,7 +59,7 @@ spec:
             - name: PMM_AGENT_PORTS_MAX
               value: "30105"
             - name: PMM_AGENT_CONFIG_FILE
-              value: /usr/local/percona/pmm/config/pmm-agent.yaml
+              value: /tmp/pmm-agent.yaml
             - name: PMM_AGENT_SERVER_INSECURE_TLS
               value: "1"
             - name: PMM_AGENT_LISTEN_ADDRESS
@@ -146,6 +146,8 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/mysql
               name: bin
+            - mountPath: /tmp
+              name: pmm-tmp
         - args:
             - proxysql
             - -f
@@ -364,6 +366,8 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/mysql
               name: bin
+            - mountPath: /pmm-tmp
+              name: pmm-tmp
         - command:
             - /proxysql-init-entrypoint.sh
           imagePullPolicy: IfNotPresent
@@ -406,6 +410,8 @@ spec:
                 path: proxyadmin
             optional: false
             secretName: internal-no-limits
+        - emptyDir: {}
+          name: pmm-tmp
   updateStrategy:
     rollingUpdate:
       partition: 0

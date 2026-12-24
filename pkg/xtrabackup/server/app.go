@@ -78,9 +78,15 @@ func vaultKeyringFileExists() bool {
 	return err == nil
 }
 
-func (s *appServer) GetCurrentBackupConfig(ctx context.Context, req *api.GetCurrentBackupConfigRequest) (*api.BackupConfig, error) {
-	// TODO
-	return nil, status.Errorf(codes.Unimplemented, "method GetCurrentBackupConfig not implemented")
+// GetCurrentBackupConfig returns the destination and storage type of the backup
+// that is running now, without its credentials. The destination is empty if there
+// is no running backup.
+func (s *appServer) GetCurrentBackupConfig(_ context.Context, _ *api.GetCurrentBackupConfigRequest) (*api.BackupConfig, error) {
+	current := s.backupStatus.getBackupConfig()
+	return &api.BackupConfig{
+		Destination: current.GetDestination(),
+		Type:        current.GetType(),
+	}, nil
 }
 
 func (s *appServer) DeleteBackup(ctx context.Context, req *api.DeleteBackupRequest) (*api.DeleteBackupResponse, error) {

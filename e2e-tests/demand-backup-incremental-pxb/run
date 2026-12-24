@@ -326,6 +326,53 @@ assert_incremental_refused_after_restore() {
 	wait_backup_gone "${backup}" 300
 }
 
+# assert_running_incremental_deleted deletes an incremental while it is being
+# taken. The upload has to stop before its objects are removed, otherwise the
+# rest of it is left in the chain directory and breaks restores of every later
+# incremental.
+assert_running_incremental_deleted() {
+	local backup="$1"
+
+	kubectl_bin apply -f "${test_dir}/conf/${backup}.yml"
+
+	log "waiting for pxc-backup/${backup} to start"
+	local deadline=$(($(date +%s) + 300))
+	local state=""
+	until [[ ${state} == "Running" || ${state} == "Succeeded" ]]; do
+		if [[ ${state} == "Failed" || $(date +%s) -ge ${deadline} ]]; then
+			log "pxc-backup/${backup} did not start, its state is '${state}'"
+			dump_operator_logs
+			exit 1
+		fi
+		sleep 1
+		state=$(backup_field "${backup}" ".status.state")
+	done
+	if [[ ${state} == "Succeeded" ]]; then
+		log "WARNING: pxc-backup/${backup} finished before it could be deleted"
+	fi
+
+	local dest
+	dest=$(backup_field "${backup}" ".status.destination")
+
+	kubectl_bin delete pxc-backup "${backup}" --wait=false
+	wait_backup_gone "${backup}" 420
+
+	if kubectl_bin get job "xb-${backup}" >/dev/null 2>&1; then
+		log "job/xb-${backup} is left after its backup was deleted"
+		exit 1
+	fi
+
+	# give a leftover upload the time to write something
+	sleep 30
+	if s3_object_keys | grep -F "/${dest##*/}"; then
+		log "objects of the deleted pxc-backup/${backup} are left in the bucket"
+		dump_operator_logs
+		exit 1
+	fi
+
+	log "pxc-backup/${backup} was deleted while running and left nothing behind"
+}
+
 # wait_all_backups_gone polls until the namespace holds no backup objects at all.
 # Cascading chain deletion unwinds one backup per reconcile, so this is minutes,
 # not seconds.
@@ -405,6 +452,9 @@ main() {
 	run_backup "${cluster}" "backup-incr-1"
 	assert_backup_type "backup-incr-1" "incremental"
 	assert_incremental_destination "backup-incr-1" "${full_dest}"
+
+	desc 'deleting a running incremental must not leave its objects in the chain'
+	assert_running_incremental_deleted "backup-incr-deleted"
 
 	desc 'incremental #2 with an implicit base'
 	write_row 100503 4

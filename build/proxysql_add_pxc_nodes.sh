@@ -94,6 +94,31 @@ function sync_query_rules() {
 		SAVE MYSQL QUERY RULES TO DISK;"
 }
 
+# The *_status functions print the --is-enabled exit code of the admin tool:
+#   0 - the setup exists and is active
+#   1 - there is no setup
+#   2 - the setup exists but is paused (active=0)
+
+# scheduler_status reports the percona-scheduler-admin scheduler entry.
+# CRs below 1.19.0 have no scheduler config, so there is no setup to report.
+function scheduler_status() {
+	if [[ ! -r ${PERCONA_SCHEDULER_CFG:-} ]]; then
+		echo 1
+		return
+	fi
+
+	local rc=0
+	percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --is-enabled >/dev/null 2>&1 || rc=$?
+	echo "${rc}"
+}
+
+# proxysql_admin_status reports the proxysql-admin mysql_galera_hostgroups entry.
+function proxysql_admin_status() {
+	local rc=0
+	proxysql-admin --config-file=/etc/proxysql-admin.cnf --is-enabled >/dev/null 2>&1 || rc=$?
+	echo "${rc}"
+}
+
 # proxysql-admin and percona-scheduler-admin rebuild mysql_servers and
 # mysql_users with separate DELETE and INSERT statements. Every invocation of
 # these tools (e.g. the operator's periodic --syncusers) starts with
@@ -176,7 +201,8 @@ function main() {
 	fi
 
 	if [ "${SCHEDULER_ENABLED}" == "true" ]; then
-		if proxysql-admin --config-file=/etc/proxysql-admin.cnf --is-enabled >/dev/null 2>&1; then
+		# Remove the proxysql-admin setup, active or paused.
+		if [[ "$(proxysql_admin_status)" != 1 ]]; then
 			log "Cleaning setup from proxysql-admin..."
 			proxysql-admin --config-file=/etc/proxysql-admin.cnf --disable
 
@@ -184,7 +210,15 @@ function main() {
 			proxysql_admin_exec "127.0.0.1" "DELETE FROM proxysql_servers; LOAD PROXYSQL SERVERS TO RUNTIME;"
 		fi
 
-		if [ "$(proxysql_admin_exec "127.0.0.1" 'SELECT count(*) FROM runtime_scheduler')" -eq 0 ]; then
+		# A paused scheduler stops --sync-multi-cluster-users below from
+		# working, so always recreate it as active.
+		local scheduler_rc
+		scheduler_rc="$(scheduler_status)"
+		if [[ ${scheduler_rc} == 2 ]]; then
+			log "Removing paused scheduler..."
+			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --disable
+		fi
+		if [[ ${scheduler_rc} != 0 ]]; then
 			retry percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --enable --force
 		fi
 
@@ -224,9 +258,17 @@ function main() {
 			--config-file="${PERCONA_SCHEDULER_CFG}" \
 			--update-mysql-version
 	else
-		if percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --is-enabled >/dev/null 2>&1; then
+		# Remove the scheduler setup, active or paused.
+		if [[ "$(scheduler_status)" != 1 ]]; then
 			log "Cleaning setup from percona-scheduler-admin..."
 			percona-scheduler-admin --config-file="${PERCONA_SCHEDULER_CFG}" --disable
+		fi
+
+		# --enable below keeps an existing galera hostgroups entry as it is,
+		# so remove a paused one to have it recreated as active.
+		if [[ "$(proxysql_admin_status)" == 2 ]]; then
+			log "Removing paused proxysql-admin setup..."
+			proxysql-admin --config-file=/etc/proxysql-admin.cnf --disable
 		fi
 
 		retry proxysql-admin \

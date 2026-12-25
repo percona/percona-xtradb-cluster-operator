@@ -477,6 +477,12 @@ compare_mysql_servers "${cluster}-proxysql-1" "mysql-servers-1"
 log "status message is gone when the writer is back: OK"
 
 desc 'check disabling scheduler'
+# Pause the scheduler first: a paused scheduler must be removed too.
+# Save it to disk so the paused state survives the ProxySQL restart.
+for pod in "${cluster}-proxysql-0" "${cluster}-proxysql-1"; do
+	run_mysql_local "UPDATE scheduler SET active=0; LOAD SCHEDULER TO RUNTIME; SAVE SCHEDULER TO DISK;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${pod}"
+done
 kubectl_bin patch pxc ${cluster} --type=merge -p '{"spec": {"proxysql": {"scheduler": {"enabled": false}}}}'
 sleep_with_log 90
 wait_cluster_consistency "${cluster}" 3 2
@@ -492,6 +498,12 @@ kubectl get pod
 kubectl get pxc
 
 desc 'check enabling scheduler'
+# Pause the proxysql-admin galera hostgroups first: a paused setup must be removed too.
+# Save it to disk so the paused state survives the ProxySQL restart.
+for pod in "${cluster}-proxysql-0" "${cluster}-proxysql-1"; do
+	run_mysql_local "UPDATE mysql_galera_hostgroups SET active=0; LOAD MYSQL SERVERS TO RUNTIME; SAVE MYSQL SERVERS TO DISK;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${pod}"
+done
 kubectl_bin patch pxc ${cluster} --type=merge -p '{"spec": {"proxysql": {"scheduler": {"enabled": true}}}}'
 sleep_with_log 90
 wait_cluster_consistency "${cluster}" 3 2
@@ -499,6 +511,32 @@ compare_scheduler "${cluster}-proxysql-0" "scheduler-0"
 log "scheduler is enabled in ${cluster}-proxysql-0: OK"
 compare_scheduler "${cluster}-proxysql-1" "scheduler-1"
 log "scheduler is enabled in ${cluster}-proxysql-1: OK"
+for pod in "${cluster}-proxysql-0" "${cluster}-proxysql-1"; do
+	leftovers=$(run_mysql_local "SELECT (SELECT COUNT(*) FROM runtime_mysql_galera_hostgroups) + (SELECT COUNT(*) FROM runtime_proxysql_servers);" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${pod}")
+	if [[ ${leftovers} != "0" ]]; then
+		log "proxysql-admin setup was not removed in ${pod}: ${leftovers} rows left"
+		exit 1
+	fi
+	log "proxysql-admin setup is removed in ${pod}: OK"
+done
+
+desc 'check paused scheduler is re-enabled in scheduler mode'
+# Save the paused state to disk so it survives the ProxySQL restart.
+for pod in "${cluster}-proxysql-0" "${cluster}-proxysql-1"; do
+	run_mysql_local "UPDATE scheduler SET active=0; LOAD SCHEDULER TO RUNTIME; SAVE SCHEDULER TO DISK;" \
+		"-h127.0.0.1 -P6032 -uproxyadmin -padmin_password" "${pod}"
+done
+kubectl_bin delete pod "${cluster}-proxysql-0" "${cluster}-proxysql-1"
+sleep_with_log 60
+wait_cluster_consistency "${cluster}" 3 2
+# The paused entry is deleted and recreated, so its auto-increment id changes.
+# Compare everything except the id.
+scheduler_no_id_query='SELECT active, interval_ms, filename, arg1, arg2, arg3, arg4, arg5, comment FROM runtime_scheduler;'
+compare_scheduler "${cluster}-proxysql-0" "scheduler-no-id" "${scheduler_no_id_query}"
+log "paused scheduler is re-enabled in ${cluster}-proxysql-0: OK"
+compare_scheduler "${cluster}-proxysql-1" "scheduler-no-id" "${scheduler_no_id_query}"
+log "paused scheduler is re-enabled in ${cluster}-proxysql-1: OK"
 
 desc 'check concurrent pxc-monit runs with scheduler enabled'
 check_concurrent_add_pxc_nodes 6

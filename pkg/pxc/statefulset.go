@@ -109,6 +109,8 @@ func StatefulSet(
 		pod.InitContainers = append(pod.InitContainers, initContainers...)
 	}
 
+	app.AddPMMTmpVolume(cr, &pod)
+
 	sideC, err := sfs.SidecarContainers(ctx, cl, podSpec, secrets, cr)
 	if err != nil {
 		return nil, errors.Wrap(err, "sidecar container")

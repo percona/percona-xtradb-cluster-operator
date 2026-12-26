@@ -6,6 +6,19 @@ CLUSTER_NAME="${PMM_PREFIX}${CLUSTER_NAME}"
 
 pmm_args=()
 
+# pmm-admin uses the last value of a repeated flag, so the operator defaults
+# go before the custom params to let users override them.
+if [[ $DB_TYPE == "mysql" ]]; then
+	read -ra DB_ARGS_ARRAY <<<"$DB_ARGS"
+	pmm_args+=(
+		"${DB_ARGS_ARRAY[@]}"
+	)
+fi
+
+if [[ $DB_TYPE == "proxysql" ]]; then
+	pmm_args+=(--tls --tls-skip-verify)
+fi
+
 read -ra PMM_ADMIN_CUSTOM_PARAMS_ARRAY <<<"$PMM_ADMIN_CUSTOM_PARAMS"
 pmm_args+=(
 	"${PMM_ADMIN_CUSTOM_PARAMS_ARRAY[@]}"
@@ -22,17 +35,6 @@ if [[ $DB_TYPE != "haproxy" ]]; then
 		--host="$pmm_host"
 		--port="$DB_PORT"
 	)
-fi
-
-if [[ $DB_TYPE == "mysql" ]]; then
-	read -ra DB_ARGS_ARRAY <<<"$DB_ARGS"
-	pmm_args+=(
-		"${DB_ARGS_ARRAY[@]}"
-	)
-fi
-
-if [[ $DB_TYPE == "proxysql" ]]; then
-	pmm_args+=(--tls --tls-skip-verify)
 fi
 
 if [[ $DB_TYPE == "haproxy" ]]; then

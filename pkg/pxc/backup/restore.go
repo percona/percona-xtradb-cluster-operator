@@ -554,6 +554,9 @@ func azureEnvs(cr *api.PerconaXtraDBClusterRestore, bcp *api.PerconaXtraDBCluste
 		container, prefix = destination.BucketAndPrefix()
 	}
 	backupPath := path.Join(prefix, destination.BackupName())
+	if destination.IsIncremental() {
+		backupPath = destination.PathWithoutBucket()
+	}
 	envs := []corev1.EnvVar{
 		{
 			Name: "AZURE_STORAGE_ACCOUNT",

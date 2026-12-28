@@ -460,9 +460,24 @@ func TestApply_ChangedDefinition(t *testing.T) {
 		"p0:set_filter(" + wanted[0].Filter + ")",
 		"p0:set_user(%," + wanted[0].Filter + ")",
 		"p1:flush", "p2:flush",
-		"p0:remove_filter(" + old[0].Filter + ")",
 	}, f.writes())
+	assert.Contains(t, f.filters, old[0].Filter)
 	assert.Empty(t, res.Replaced)
+	assert.EqualValues(t, 3, res.Ready)
+}
+
+func TestApply_UnusedOperatorFilterIsKeptAndWritesNothing(t *testing.T) {
+	const unused = "percona_operator_audit_0badc0de"
+	wanted := defaultRules(t)
+	f, rec := enabledFake(t, wanted)
+	f.addFilter(unused)
+
+	res, err := Apply(t.Context(), f, Input{Pods: f.pods(), Wanted: wanted, Recorded: rec, Account: "operator@%", BeforeAssign: noopBeforeAssign})
+	require.NoError(t, err)
+	assert.Empty(t, f.writes())
+	assert.Contains(t, f.filters, unused)
+	assert.NotContains(t, f.reads, "p1:synced_tables")
+	assert.NotContains(t, f.reads, "p2:synced_tables")
 	assert.EqualValues(t, 3, res.Ready)
 }
 
@@ -502,7 +517,6 @@ func TestApply_RefusedUserKeepsPreviousRules(t *testing.T) {
 }
 
 func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
-	const unused = "percona_operator_audit_0badc0de"
 	tests := []struct {
 		name   string
 		setup  func(t *testing.T) (*fakeCluster, map[string]PodState)
@@ -552,16 +566,6 @@ func TestApply_TablesThatDifferBetweenPodsAreNotWritten(t *testing.T) {
 			},
 			rotate: true,
 			want:   []string{"p2"},
-		},
-		{
-			name: "only an unused operator filter is left to remove",
-			setup: func(t *testing.T) (*fakeCluster, map[string]PodState) {
-				f, rec := enabledFake(t, defaultRules(t))
-				f.addFilter(unused)
-				f.ownTables("p2", map[string]string{"%": defaultName})
-				return f, rec
-			},
-			want: []string{"p2"},
 		},
 	}
 	for _, tt := range tests {
@@ -618,7 +622,6 @@ func TestApply_PodThatCannotBeReadPostponesEveryWrite(t *testing.T) {
 		"p0:set_filter(" + wanted[0].Filter + ")",
 		"p0:set_user(%," + wanted[0].Filter + ")",
 		"p1:flush", "p2:flush",
-		"p0:remove_filter(" + old[0].Filter + ")",
 	}, f.writes())
 	assert.EqualValues(t, 3, res.Ready)
 }
@@ -1064,13 +1067,8 @@ func TestApply_FailedReadInAPassThatWritesNothingIsAReadError(t *testing.T) {
 			message: "read audit rules: Lost connection to MySQL server during query",
 		},
 		{
-			name:    "filters cannot be read before the unused ones are removed",
-			fail:    func(f *fakeCluster) { f.failFiltersAt = 2 },
-			message: "read audit filters: Lost connection to MySQL server during query",
-		},
-		{
 			name:    "filters cannot be read before the pods are checked",
-			fail:    func(f *fakeCluster) { f.failFiltersAt = 3 },
+			fail:    func(f *fakeCluster) { f.failFiltersAt = 2 },
 			message: "read audit filters: Lost connection to MySQL server during query",
 		},
 	}

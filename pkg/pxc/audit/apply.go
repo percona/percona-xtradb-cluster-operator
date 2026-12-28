@@ -187,10 +187,6 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 		}
 	}
 
-	if err := removeUnusedFilters(ctx, first, in.Wanted); err != nil {
-		return Result{Replaced: result.Replaced}, readError(err, writes)
-	}
-
 	filters, err := first.AuditFilters(ctx)
 	if err != nil {
 		return Result{Replaced: result.Replaced}, readError(errors.Wrap(err, "read audit filters"), writes)
@@ -307,15 +303,8 @@ func writesTables(existing map[string]uint64, current []queries.AuditRule, wante
 	if !sameRules(current, wanted) {
 		return true
 	}
-	used := make(map[string]bool, len(wanted))
 	for _, r := range wanted {
 		if _, ok := existing[r.Filter]; !ok {
-			return true
-		}
-		used[r.Filter] = true
-	}
-	for name := range existing {
-		if IsOperatorFilter(name) && !used[name] {
 			return true
 		}
 	}

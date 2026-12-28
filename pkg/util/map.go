@@ -2,16 +2,7 @@ package util
 
 import (
 	"maps"
-
-	appsv1 "k8s.io/api/apps/v1"
 )
-
-func MergeTemplateAnnotations(sfs *appsv1.StatefulSet, annotations map[string]string) {
-	if len(annotations) == 0 {
-		return
-	}
-	MergeMaps(sfs.Spec.Template.Annotations, annotations)
-}
 
 // MergeMaps merges multiple maps into the provided `dest` map.
 // If `dest` is nil, a new map is created.

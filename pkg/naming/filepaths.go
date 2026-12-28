@@ -7,10 +7,9 @@ const (
 )
 
 const (
-	PITRNotReady     = "pitr-not-ready"
-	GapDetected      = "/tmp/gap-detected"
-	TimelinePath     = "/tmp/pitr-timeline" // path to file with timeline
-	LatestBackupPath = "/tmp/latest-backup"
+	PITRNotReady = "pitr-not-ready"
+	GapDetected  = "/tmp/gap-detected"
+	TimelinePath = "/tmp/pitr-timeline" // path to file with timeline
 )
 
 const (

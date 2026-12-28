@@ -49,10 +49,12 @@ spec:
     envVarsSecret: my-env-var-secrets
   pmm:
     enabled: true
-    image: perconalab/pmm-client:3.1.0
+    image: -pmm
     serverHost: monitoring-service
     customClusterName: "foo-custom-cluster-name"
     pxcParams: "--disable-tablestats-limit=2000"
+    containerSecurityContext:
+      readOnlyRootFilesystem: true
     resources:
       limits:
         cpu: 1000m

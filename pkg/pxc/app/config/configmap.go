@@ -49,10 +49,6 @@ func CustomConfigMapName(clusterName, component string) string {
 	return fmt.Sprintf("%s-%s", clusterName, component)
 }
 
-func AuthPolicyConfigMapName(clusterName string) string {
-	return fmt.Sprintf("%s-auth-policy", clusterName)
-}
-
 func AuditFlagConfigMapName(clusterName string) string {
 	return fmt.Sprintf("%s-audit-flag", clusterName)
 }

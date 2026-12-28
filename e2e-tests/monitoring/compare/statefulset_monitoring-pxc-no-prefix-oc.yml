@@ -56,7 +56,7 @@ spec:
             - name: PMM_AGENT_PORTS_MAX
               value: "30105"
             - name: PMM_AGENT_CONFIG_FILE
-              value: /usr/local/percona/pmm/config/pmm-agent.yaml
+              value: /tmp/pmm-agent.yaml
             - name: PMM_AGENT_SERVER_INSECURE_TLS
               value: "1"
             - name: PMM_AGENT_LISTEN_ADDRESS
@@ -155,11 +155,15 @@ spec:
             requests:
               cpu: 308m
               memory: 508M
+          securityContext:
+            readOnlyRootFilesystem: true
           terminationMessagePath: /dev/termination-log
           terminationMessagePolicy: File
           volumeMounts:
             - mountPath: /var/lib/mysql
               name: datadir
+            - mountPath: /tmp
+              name: pmm-tmp
         - args:
             - mysqld
           command:
@@ -291,6 +295,8 @@ spec:
               name: datadir
             - mountPath: /opt/percona
               name: bin
+            - mountPath: /pmm-tmp
+              name: pmm-tmp
       restartPolicy: Always
       schedulerName: default-scheduler
       securityContext:
@@ -339,6 +345,8 @@ spec:
             secretName: monitoring-mysql-init
         - emptyDir: {}
           name: bin
+        - emptyDir: {}
+          name: pmm-tmp
   updateStrategy:
     rollingUpdate:
       partition: 0

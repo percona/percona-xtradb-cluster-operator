@@ -12,7 +12,7 @@ cluster="some-name"
 function compare_scheduler() {
 	local pod=$1
 	local compare_file=$2
-	local query='SELECT * FROM runtime_scheduler;'
+	local query=${3:-'SELECT * FROM runtime_scheduler;'}
 
 	local retry=0
 	echo -n "check runtime_scheduler in ${pod}"

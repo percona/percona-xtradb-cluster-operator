@@ -130,7 +130,7 @@ new_filter=$(audit_sql "${pods[0]}" "SELECT filtername FROM mysql.audit_log_user
 	echo "unexpected filter name $new_filter"
 	exit 1
 }
-expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='$default_filter'")" "1" "old operator filter kept"
+expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='$default_filter'")" "0" "old operator filter"
 check_statement everything "SELECT '%s'" 1
 [[ $(sleeping_session) == "$open_id" ]] || {
 	echo "${pods[0]}: the session opened before the change is not running $open_sleep"

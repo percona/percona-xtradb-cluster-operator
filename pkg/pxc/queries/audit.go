@@ -143,7 +143,16 @@ func (p *Database) AuditSetFilter(ctx context.Context, name, definition string) 
 }
 
 func (p *Database) AuditRemoveFilter(ctx context.Context, name string) error {
-	return auditCall(p.db.QueryRowContext(ctx, "SELECT audit_log_filter_remove_filter(?)", name), "audit_log_filter_remove_filter("+name+")")
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		return errors.Wrap(err, "get connection")
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "SET SESSION wsrep_sync_wait=1"); err != nil {
+		return errors.Wrap(err, "set wsrep_sync_wait")
+	}
+	return auditCall(conn.QueryRowContext(ctx, "SELECT audit_log_filter_remove_filter(?)", name), "audit_log_filter_remove_filter("+name+")")
 }
 
 func (p *Database) AuditSetUser(ctx context.Context, account, filter string) error {

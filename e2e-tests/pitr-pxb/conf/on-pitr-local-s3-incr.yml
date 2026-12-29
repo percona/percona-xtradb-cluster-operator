@@ -1,0 +1,8 @@
+apiVersion: pxc.percona.com/v1
+kind: PerconaXtraDBClusterBackup
+metadata:
+  name: on-pitr-local-s3-incr
+spec:
+  pxcCluster: pitr
+  storageName: local-s3
+  type: incremental

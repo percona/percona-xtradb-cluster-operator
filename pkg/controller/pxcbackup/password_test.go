@@ -12,18 +12,18 @@ import (
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
 )
 
-func TestWaitForPassword(t *testing.T) {
+func TestWaitForSidecar(t *testing.T) {
 	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	cr := new(api.PerconaXtraDBClusterBackup)
 
-	assert.True(t, waitForPassword(cr, start), "the first mismatch starts the wait")
+	assert.True(t, waitForSidecar(cr, sidecarWaits[0], start), "the first mismatch starts the wait")
 	cond := meta.FindStatusCondition(cr.Status.Conditions, api.BackupConditionPasswordMismatch)
 	require.NotNil(t, cond)
 	assert.Equal(t, start, cond.LastTransitionTime.Time.UTC())
 
-	assert.True(t, waitForPassword(cr, start.Add(passwordMismatchTimeout-time.Second)),
+	assert.True(t, waitForSidecar(cr, sidecarWaits[0], start.Add(sidecarWaitTimeout-time.Second)),
 		"the backup keeps waiting until the timeout")
-	assert.False(t, waitForPassword(cr, start.Add(passwordMismatchTimeout)),
+	assert.False(t, waitForSidecar(cr, sidecarWaits[0], start.Add(sidecarWaitTimeout)),
 		"the backup stops waiting at the timeout")
 
 	cond = meta.FindStatusCondition(cr.Status.Conditions, api.BackupConditionPasswordMismatch)
@@ -33,7 +33,7 @@ func TestWaitForPassword(t *testing.T) {
 
 func TestRetryBackupJob(t *testing.T) {
 	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	late := start.Add(passwordMismatchTimeout)
+	late := start.Add(sidecarWaitTimeout)
 	mismatch := errors.Wrap(errPasswordMismatch, "ask the sidecar")
 
 	t.Run("a new backup gives up after the timeout", func(t *testing.T) {
@@ -49,14 +49,35 @@ func TestRetryBackupJob(t *testing.T) {
 		assert.Contains(t, err.Error(), "delete this backup and create a new one")
 	})
 
-	t.Run("a running backup is never failed for it", func(t *testing.T) {
+	t.Run("a certificate problem has a limit too", func(t *testing.T) {
 		cr := new(api.PerconaXtraDBClusterBackup)
-		cr.Status.State = api.BackupRunning
+		certificate := errors.Wrap(errCertificate, "ask the sidecar")
+
+		// A password mismatch before it doesn't count towards the wait.
+		retry, _ := retryBackupJob(cr, mismatch, start.Add(-time.Hour))
+		require.True(t, retry)
+
+		retry, err := retryBackupJob(cr, certificate, start)
+		assert.True(t, retry)
+		assert.ErrorIs(t, err, errCertificate)
+		assert.Nil(t, meta.FindStatusCondition(cr.Status.Conditions, api.BackupConditionPasswordMismatch))
+		assert.NotNil(t, meta.FindStatusCondition(cr.Status.Conditions, api.BackupConditionCertificateInvalid))
+
+		retry, err = retryBackupJob(cr, certificate, late)
+		assert.False(t, retry)
+		assert.ErrorIs(t, err, errCertificate)
+		assert.Contains(t, err.Error(), "fix the cluster's TLS certificates")
+	})
+
+	// Its job was deleted to be created again, so it has to give up as well.
+	t.Run("a suspended backup without a job gives up too", func(t *testing.T) {
+		cr := new(api.PerconaXtraDBClusterBackup)
+		cr.Status.State = api.BackupSuspended
 
 		retry, _ := retryBackupJob(cr, mismatch, start)
 		assert.True(t, retry)
 		retry, _ = retryBackupJob(cr, mismatch, late)
-		assert.True(t, retry)
+		assert.False(t, retry)
 	})
 
 	t.Run("the wait starts over once the password matches", func(t *testing.T) {

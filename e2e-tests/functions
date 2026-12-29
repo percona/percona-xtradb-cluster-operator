@@ -1490,6 +1490,32 @@ run_backup() {
 	wait_backup "${backup}" "${status}"
 }
 
+check_xtrabackup_sidecar_tls() {
+	local cluster=$1
+	local backup=$2
+
+	local pod
+	for pod in $(kubectl_bin get pods -l "app.kubernetes.io/instance=${cluster},app.kubernetes.io/component=pxc" -o name); do
+		if ! kubectl_bin logs "${pod}" -c xtrabackup | grep -q 'Serving TLS'; then
+			echo "xtrabackup sidecar in ${pod} doesn't serve TLS"
+			exit 1
+		fi
+	done
+
+	local tls_dirs
+	tls_dirs=$(kubectl_bin get job "xb-${backup}" -o json \
+		| jq -r '.spec.template.spec.containers[]
+			| select(.name == "xtrabackup")
+			| .env[]?
+			| select(.name == "XTRABACKUP_TLS_DIRS")
+			| .value')
+	if [[ ${tls_dirs} != "/etc/mysql/ssl-internal:/etc/mysql/ssl" ]]; then
+		echo "backup job xb-${backup} doesn't connect with TLS, XTRABACKUP_TLS_DIRS='${tls_dirs}'"
+		exit 1
+	fi
+	log "xtrabackup sidecar TLS for ${backup} OK"
+}
+
 get_container_options() {
 	local backup_name=$1
 	local cluster_name=$2

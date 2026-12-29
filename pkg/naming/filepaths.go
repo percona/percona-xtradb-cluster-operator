@@ -17,4 +17,9 @@ const (
 	BackupLogDir              = "/var/log/xtrabackup"
 	MySQLUsersSecretMountPath = "/etc/mysql/mysql-users-secret"
 	CustomConfigMountPath     = "/etc/xtrabackup/pxc-config"
+	SSLMountPath              = "/etc/mysql/ssl"
+	SSLInternalMountPath      = "/etc/mysql/ssl-internal"
+	// XtrabackupTLSDirs has the same order as PXC. ssl-internal is empty when
+	// the user only created the ssl secret.
+	XtrabackupTLSDirs = SSLInternalMountPath + ":" + SSLMountPath
 )

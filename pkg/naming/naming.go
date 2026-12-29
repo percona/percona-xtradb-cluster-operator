@@ -40,6 +40,8 @@ const (
 
 const (
 	ContainerNamePXC = "pxc"
+	// ContainerNameXtrabackup is used in both PXC and backup job pods.
+	ContainerNameXtrabackup = "xtrabackup"
 )
 
 const (

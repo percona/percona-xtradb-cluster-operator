@@ -408,9 +408,10 @@ func TestRestorerValidateIncremental(t *testing.T) {
 		wantErr        string
 		wantSetPrefix  []string
 		wantListPrefix []string
-		// wantFullPath is clientPrefix + listPrefix: the object-storage path the
-		// existence check actually looks at, whichever way the prefix was split.
-		wantFullPath string
+		// wantFullPaths are clientPrefix + listPrefix for each listing: the
+		// object-storage paths the existence check actually looks at, whichever
+		// way the prefix was split.
+		wantFullPaths []string
 	}{
 		{
 			name: "full backup is unaffected",
@@ -419,7 +420,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			// straight from backupListPath.
 			wantSetPrefix:  nil,
 			wantListPrefix: []string{"pfx/" + baseName + "/"},
-			wantFullPath:   "pfx/" + baseName,
+			wantFullPaths:  []string{"pfx/" + baseName},
 		},
 		{
 			name:    "an incremental destination typed full is refused",
@@ -437,7 +438,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			bcp:            newBackup("s3://my-bucket/pfx/"+baseName, ""),
 			wantSetPrefix:  nil,
 			wantListPrefix: []string{"pfx/" + baseName + "/"},
-			wantFullPath:   "pfx/" + baseName,
+			wantFullPaths:  []string{"pfx/" + baseName},
 		},
 		{
 			name: "incremental on s3 is accepted and scoped to its own directory",
@@ -447,7 +448,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			// incremental, so the client is pinned to the incremental's prefix.
 			wantSetPrefix:  []string{"pfx/" + baseName + ".incr/"},
 			wantListPrefix: []string{incrName + "/"},
-			wantFullPath:   "pfx/" + baseName + ".incr/" + incrName,
+			wantFullPaths:  []string{"pfx/" + baseName + ".incr/" + incrName},
 		},
 		{
 			name: "incremental on azure is accepted",
@@ -456,7 +457,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			azure:          true,
 			wantSetPrefix:  []string{"pfx/" + baseName + ".incr/"},
 			wantListPrefix: []string{incrName + "/"},
-			wantFullPath:   "pfx/" + baseName + ".incr/" + incrName,
+			wantFullPaths:  []string{"pfx/" + baseName + ".incr/" + incrName},
 		},
 		{
 			name: "incremental on gcs is rejected",
@@ -492,7 +493,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 				tc.bcp.Status.Azure = &api.BackupStorageAzureSpec{CredentialsSecret: "azure-secret"}
 			}
 
-			var listPrefixCalls, setPrefixCalls []string
+			var listPrefixCalls, setPrefixCalls, fullPaths []string
 			// Model the real clients: SetPrefix is what GetPrefix reports back,
 			// and ListObjects resolves its argument against it.
 			clientPrefix := ""
@@ -502,9 +503,11 @@ func TestRestorerValidateIncremental(t *testing.T) {
 				setPrefixCalls = append(setPrefixCalls, clientPrefix)
 			}).Return()
 			stg.On("GetPrefix").Return(func() string { return clientPrefix })
-			stg.On("ListObjects", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-				listPrefixCalls = append(listPrefixCalls, args.String(1))
-			}).Return([]string{"some-object"}, nil)
+			stg.On("ListObjects", mock.Anything, mock.Anything).Return(func(_ context.Context, prefix string) ([]string, error) {
+				listPrefixCalls = append(listPrefixCalls, prefix)
+				fullPaths = append(fullPaths, path.Join(clientPrefix, prefix))
+				return []string{"some-object"}, nil
+			})
 
 			objs := []runtime.Object{
 				tc.bcp,
@@ -537,7 +540,7 @@ func TestRestorerValidateIncremental(t *testing.T) {
 			assert.Equal(t, tc.wantSetPrefix, setPrefixCalls, "prefix the storage client was scoped to")
 			assert.Equal(t, tc.wantListPrefix, listPrefixCalls, "prefix passed to ListObjects")
 			// Whatever the two combine to must still address the backup itself.
-			assert.Equal(t, tc.wantFullPath, path.Join(clientPrefix, listPrefixCalls[0]))
+			assert.Equal(t, tc.wantFullPaths, fullPaths)
 		})
 	}
 }

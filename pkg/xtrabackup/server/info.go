@@ -65,16 +65,18 @@ func (s *appServer) GetBackupInfo(ctx context.Context, req *api.GetBackupInfoReq
 		return nil, errors.Wrapf(err, "parse %s from %s", backupMyCnfFile, cfg.Destination)
 	}
 
-	password, err := getUserPassword()
-	if err != nil {
-		return nil, errors.Wrap(err, "get backup user password")
-	}
+	if !req.GetSkipNodeServerUuid() {
+		password, err := getUserPassword()
+		if err != nil {
+			return nil, errors.Wrap(err, "get backup user password")
+		}
 
-	// A node whose mysqld cannot be reached could not take a backup either, so
-	// this is reported as transient rather than as an answer about the backup.
-	info.NodeServerUuid, err = readServerUUID(ctx, password)
-	if err != nil {
-		return nil, status.Errorf(codes.Unavailable, "read this node's server_uuid: %v", err)
+		// A node whose mysqld cannot be reached could not take a backup either, so
+		// this is reported as transient rather than as an answer about the backup.
+		info.NodeServerUuid, err = readServerUUID(ctx, password)
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "read this node's server_uuid: %v", err)
+		}
 	}
 
 	log.Info("Read backup info",

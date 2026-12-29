@@ -8,10 +8,13 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/percona/percona-xtradb-cluster-operator/pkg/apis/pxc/v1"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/naming"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
 
@@ -98,4 +101,27 @@ func operatorImageName(operatorPod *corev1.Pod) (string, error) {
 		}
 	}
 	return "", errors.New("operator image not found")
+}
+
+func GetSystemUserPassword(
+	ctx context.Context,
+	cl client.Reader,
+	cluster *api.PerconaXtraDBCluster,
+	user string,
+) (string, error) {
+	name := naming.InternalSecretName(cluster)
+
+	secret := new(corev1.Secret)
+	if err := cl.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, secret); err != nil {
+		if k8sErrors.IsNotFound(err) {
+			return "", errors.Wrapf(err, "get secret %s", name)
+		}
+		return "", errors.Wrapf(err, "get secret %s", name)
+	}
+
+	password := string(secret.Data[user])
+	if password == "" {
+		return "", errors.Errorf("secret %s has no password for user %s", name, user)
+	}
+	return password, nil
 }

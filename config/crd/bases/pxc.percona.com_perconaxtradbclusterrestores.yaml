@@ -669,6 +669,15 @@ spec:
               haproxySize:
                 format: int32
                 type: integer
+              incrementalChain:
+                properties:
+                  base:
+                    type: string
+                  incrementals:
+                    items:
+                      type: string
+                    type: array
+                type: object
               lastscheduled:
                 format: date-time
                 type: string

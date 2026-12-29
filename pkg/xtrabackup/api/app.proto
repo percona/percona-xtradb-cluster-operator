@@ -38,6 +38,9 @@ message DeleteBackupResponse {}
 
 message GetBackupInfoRequest {
     BackupConfig backup_config = 1;
+    // skip_node_server_uuid leaves node_server_uuid empty instead of asking
+    // this node's mysqld for it, so the call works while mysqld is down.
+    bool skip_node_server_uuid = 2;
 }
 
 message BackupInfo {

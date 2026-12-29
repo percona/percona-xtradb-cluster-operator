@@ -27,6 +27,20 @@ type PerconaXtraDBClusterRestoreStatus struct {
 	HAProxySize   int32        `json:"haproxySize,omitempty"`
 	ProxySQLSize  int32        `json:"proxysqlSize,omitempty"`
 	Unsafe        UnsafeFlags  `json:"unsafeFlags,omitempty"`
+	// IncrementalChain is the backup chain an incremental restore applies.
+	// It is resolved and checked once, before the cluster is stopped, and every
+	// later step of the restore reads it from here.
+	// +optional
+	IncrementalChain *RestoreIncrementalChain `json:"incrementalChain,omitempty"`
+}
+
+// RestoreIncrementalChain lists the backups an incremental restore applies.
+type RestoreIncrementalChain struct {
+	// Base is the destination of the full backup the chain starts from.
+	Base PXCBackupDestination `json:"base"`
+	// Incrementals are the bucket-relative paths of the incremental backups
+	// applied on top of Base, oldest first.
+	Incrementals []string `json:"incrementals"`
 }
 
 const (

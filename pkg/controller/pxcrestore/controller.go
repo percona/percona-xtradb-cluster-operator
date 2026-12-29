@@ -26,6 +26,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/xtrabackup"
 )
 
 // Add creates a new PerconaXtraDBClusterRestore Controller and adds it to the Manager. The Manager will set fields on the Controller
@@ -51,11 +52,12 @@ func newReconciler(ctx context.Context, mgr manager.Manager) (reconcile.Reconcil
 	}
 
 	return &ReconcilePerconaXtraDBClusterRestore{
-		client:               mgr.GetClient(),
-		clientcmd:            cli,
-		scheme:               mgr.GetScheme(),
-		serverVersion:        sv,
-		newStorageClientFunc: storage.NewClient,
+		client:                  mgr.GetClient(),
+		clientcmd:               cli,
+		scheme:                  mgr.GetScheme(),
+		serverVersion:           sv,
+		newStorageClientFunc:    storage.NewClient,
+		newXtrabackupClientFunc: xtrabackup.NewClient,
 	}, nil
 }
 
@@ -79,7 +81,8 @@ type ReconcilePerconaXtraDBClusterRestore struct {
 
 	serverVersion *version.ServerVersion
 
-	newStorageClientFunc storage.NewClientFunc
+	newStorageClientFunc    storage.NewClientFunc
+	newXtrabackupClientFunc xtrabackup.NewClientFunc
 }
 
 // Reconcile reads that state of the cluster for a PerconaXtraDBClusterRestore object and makes changes based on the state read
@@ -240,6 +243,14 @@ func (r *ReconcilePerconaXtraDBClusterRestore) reconcileStateStartCluster(ctx co
 }
 
 func validate(ctx context.Context, restorer Restorer, cr *api.PerconaXtraDBClusterRestore) error {
+	// The only place the incremental chain is resolved: building the job below,
+	// and every later state, read it from the status.
+	chain, err := restorer.IncrementalChain(ctx)
+	if err != nil {
+		return errors.Wrap(err, "resolve incremental chain")
+	}
+	cr.Status.IncrementalChain = chain
+
 	job, err := restorer.Job(ctx)
 	if err != nil {
 		return errors.Wrap(err, "failed to create restore job")

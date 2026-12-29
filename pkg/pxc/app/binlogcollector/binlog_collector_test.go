@@ -329,3 +329,55 @@ func TestGetStorageEnvsAzureContainerPath(t *testing.T) {
 		})
 	}
 }
+
+func TestGetStorageEnvsS3Prefix(t *testing.T) {
+	tests := map[string]struct {
+		crVersion string
+		s3        api.BackupStorageS3Spec
+		expected  string
+	}{
+		"no prefix": {
+			crVersion: version.Version(),
+			s3:        api.BackupStorageS3Spec{Bucket: "pxc", Region: "us-east-1", CredentialsSecret: "s"},
+			expected:  "pxc",
+		},
+		"prefix is appended to the bucket": {
+			crVersion: version.Version(),
+			s3:        api.BackupStorageS3Spec{Bucket: "pxc", Prefix: "p3", Region: "us-east-1", CredentialsSecret: "s"},
+			expected:  "pxc/p3",
+		},
+		"prefix is appended to the bucket path": {
+			crVersion: version.Version(),
+			s3:        api.BackupStorageS3Spec{Bucket: "pxc/data", Prefix: "p3/", Region: "us-east-1", CredentialsSecret: "s"},
+			expected:  "pxc/data/p3",
+		},
+		"prefix is ignored before 1.21.0": {
+			crVersion: "1.20.0",
+			s3:        api.BackupStorageS3Spec{Bucket: "pxc/data", Prefix: "p3", Region: "us-east-1", CredentialsSecret: "s"},
+			expected:  "pxc/data",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s3 := tt.s3
+			cr := &api.PerconaXtraDBCluster{
+				Spec: api.PerconaXtraDBClusterSpec{
+					CRVersion: tt.crVersion,
+					Backup: &api.BackupSpec{
+						PITR: api.PITRSpec{StorageName: "st"},
+						Storages: map[string]*api.BackupStorageSpec{
+							"st": {Type: api.BackupStorageS3, S3: &s3},
+						},
+					},
+				},
+			}
+
+			envs, err := getStorageEnvs(cr)
+			require.NoError(t, err)
+
+			idx := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == "S3_BUCKET_URL" })
+			require.NotEqual(t, -1, idx)
+			assert.Equal(t, tt.expected, envs[idx].Value)
+		})
+	}
+}

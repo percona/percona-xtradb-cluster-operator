@@ -430,3 +430,42 @@ func TestGetContainerAndPrefixFromContainerPathWithPrefix(t *testing.T) {
 		})
 	}
 }
+
+func TestGetBucketAndPrefixFromBucketURLWithPrefix(t *testing.T) {
+	tests := map[string]struct {
+		spec           api.BackupStorageS3Spec
+		expectedPrefix string
+	}{
+		"explicit prefix": {
+			spec:           api.BackupStorageS3Spec{Bucket: "backups", Prefix: "cluster-a"},
+			expectedPrefix: "cluster-a/",
+		},
+		"bucket path and explicit prefix": {
+			spec:           api.BackupStorageS3Spec{Bucket: "backups/daily/", Prefix: "cluster-a/"},
+			expectedPrefix: "daily/cluster-a/",
+		},
+		"explicit prefix with leading slash": {
+			spec:           api.BackupStorageS3Spec{Bucket: "backups", Prefix: "/cluster-a"},
+			expectedPrefix: "/cluster-a/",
+		},
+		"bucket path with trailing slash and prefix with leading slash": {
+			spec:           api.BackupStorageS3Spec{Bucket: "backups/daily/", Prefix: "/cluster-a"},
+			expectedPrefix: "daily/cluster-a/",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			bucketURL, err := tt.spec.BucketURLWithPrefix()
+			require.NoError(t, err)
+
+			bucket, prefix, err := getBucketAndPrefix(bucketURL)
+			require.NoError(t, err)
+			assert.Equal(t, "backups", bucket)
+			assert.Equal(t, tt.expectedPrefix, prefix)
+
+			// the binlog collector derives its prefix from S3_BUCKET_URL this way (cmd/pitr/collector)
+			_, collectorPrefix, _ := strings.Cut(bucketURL, "/")
+			assert.Equal(t, path.Clean(collectorPrefix+"/")+"/", prefix)
+		})
+	}
+}

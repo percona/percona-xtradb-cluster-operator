@@ -69,6 +69,7 @@ func GetDeployment(cr *api.PerconaXtraDBCluster, initImage string, existingMatch
 	if err != nil {
 		return appsv1.Deployment{}, errors.Wrap(err, "get storage envs")
 	}
+	envs = app.WithoutEmptySecretRefs(envs)
 	timeout := fmt.Sprintf("%.2f", cr.Spec.Backup.PITR.TimeoutSeconds)
 	envs = append(envs, []corev1.EnvVar{
 		{

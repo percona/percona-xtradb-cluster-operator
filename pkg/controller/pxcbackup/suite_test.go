@@ -120,8 +120,9 @@ func readDefaultBackup(name, namespace string) (*pxcv1.PerconaXtraDBClusterBacku
 
 func reconciler(cl client.Client) *ReconcilePerconaXtraDBClusterBackup {
 	return &ReconcilePerconaXtraDBClusterBackup{
-		client: cl,
-		scheme: cl.Scheme(),
+		client:    cl,
+		apiReader: cl,
+		scheme:    cl.Scheme(),
 	}
 }
 

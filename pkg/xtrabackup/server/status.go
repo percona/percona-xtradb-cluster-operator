@@ -27,6 +27,12 @@ func (s *backupStatus) setBackupConfig(conf *api.BackupConfig) {
 	s.mu.Unlock()
 }
 
+func (s *backupStatus) getBackupConfig() *api.BackupConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.currentBackupConf
+}
+
 func (s *backupStatus) removeBackupConfig() {
 	s.mu.Lock()
 	s.currentBackupConf = nil

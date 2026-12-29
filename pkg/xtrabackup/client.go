@@ -15,6 +15,7 @@ import (
 // Client is the part of the sidecar's API the operator uses. It is an interface
 // so a test can stand in for a sidecar that is not there.
 type Client interface {
+	GetCurrentBackupConfig(ctx context.Context, in *xbscapi.GetCurrentBackupConfigRequest, opts ...grpc.CallOption) (*xbscapi.BackupConfig, error)
 	GetBackupInfo(ctx context.Context, in *xbscapi.GetBackupInfoRequest, opts ...grpc.CallOption) (*xbscapi.BackupInfo, error)
 }
 

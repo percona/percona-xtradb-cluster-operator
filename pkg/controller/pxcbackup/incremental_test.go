@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
+	coordv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -205,6 +206,15 @@ type stubSidecar struct {
 	seen []string
 	// password is the one the operator connected with.
 	password string
+	// uploading is the destination of the backup it is taking now, if any.
+	uploading string
+}
+
+func (s *stubSidecar) GetCurrentBackupConfig(context.Context, *xbscapi.GetCurrentBackupConfigRequest, ...grpc.CallOption) (*xbscapi.BackupConfig, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &xbscapi.BackupConfig{Destination: s.uploading}, nil
 }
 
 func (s *stubSidecar) GetBackupInfo(_ context.Context, in *xbscapi.GetBackupInfoRequest, _ ...grpc.CallOption) (*xbscapi.BackupInfo, error) {
@@ -236,6 +246,7 @@ func incrReconciler(t *testing.T, objs ...client.Object) *ReconcilePerconaXtraDB
 	require.NoError(t, api.SchemeBuilder.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, batchv1.AddToScheme(scheme))
+	require.NoError(t, coordv1.AddToScheme(scheme))
 
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -393,7 +404,9 @@ func TestBackupLeaseHolderStale(t *testing.T) {
 	tests := map[string]struct {
 		holderState    api.PXCBackupState
 		holderDeleting bool
-		holderMissing  bool
+		// holderHasLockFinalizer means the deleted holder hasn't released the lock yet.
+		holderHasLockFinalizer bool
+		holderMissing          bool
 		// identityOverride replaces the identity asked about; nil asks about
 		// the holder backup itself.
 		identityOverride *string
@@ -419,7 +432,13 @@ func TestBackupLeaseHolderStale(t *testing.T) {
 			holderState: api.BackupFailed,
 			want:        true,
 		},
-		"a holder being deleted is stale": {
+		"a holder being deleted keeps the lease until it releases it": {
+			holderState:            api.BackupRunning,
+			holderDeleting:         true,
+			holderHasLockFinalizer: true,
+			want:                   false,
+		},
+		"a holder being deleted without the lock finalizer is stale": {
 			holderState:    api.BackupRunning,
 			holderDeleting: true,
 			want:           true,
@@ -449,6 +468,9 @@ func TestBackupLeaseHolderStale(t *testing.T) {
 			}
 			bcp := incrBackup("holder", opts...)
 			bcp.UID = holderUID
+			if tt.holderHasLockFinalizer {
+				controllerutil.AddFinalizer(bcp, naming.FinalizerReleaseLock)
+			}
 
 			var objs []client.Object
 			if !tt.holderMissing {

@@ -106,7 +106,7 @@ func TestServerUser(t *testing.T) {
 		conn := dial(withUser(users.Xtrabackup, password)...)
 
 		forEachMethod(t, server, func(t *testing.T, method string, streaming bool) {
-			assert.Contains(t, []codes.Code{codes.InvalidArgument, codes.Unimplemented},
+			assert.Contains(t, []codes.Code{codes.OK, codes.InvalidArgument, codes.Unimplemented},
 				callMethod(t, conn, method, streaming))
 		})
 	})

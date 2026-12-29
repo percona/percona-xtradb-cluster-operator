@@ -256,14 +256,14 @@ func (r *ReconcilePerconaXtraDBClusterBackup) Reconcile(
 
 		if errors.Is(err, errSuspendedDeadlineExceeded) {
 			log.Info("cleaning up suspended backup job")
-			if err := r.cleanUpJob(ctx, cluster, cr); err != nil {
+			if err := r.cleanUpJob(ctx, cr); err != nil {
 				return reconcile.Result{}, errors.Wrap(err, "clean up suspended job")
 			}
 		}
 
 		if errors.Is(err, errRunningDeadlineExceeded) {
 			log.Info("running deadline exceeded, deleting the job and its pods")
-			if err := r.cleanUpJob(ctx, cluster, cr); err != nil {
+			if err := r.cleanUpJob(ctx, cr); err != nil {
 				return reconcile.Result{}, errors.Wrap(err, "clean up running deadline exceeded job")
 			}
 		}
@@ -1009,6 +1009,16 @@ func (r *ReconcilePerconaXtraDBClusterBackup) runBackupFinalizers(ctx context.Co
 		<-r.chLimit
 	}()
 
+	stopped, err := r.stopBackup(ctx, cr)
+	if err != nil {
+		log.Error(err, "failed to stop the backup, its deletion will be retried", "namespace", cr.Namespace, "name", cr.Name)
+		return
+	}
+	if !stopped {
+		log.Info("Waiting for the backup to stop before deleting it", "namespace", cr.Namespace, "name", cr.Name)
+		return
+	}
+
 	var finalizers []string
 	for _, f := range cr.GetFinalizers() {
 		var err error
@@ -1074,7 +1084,7 @@ func (r *ReconcilePerconaXtraDBClusterBackup) runBackupFinalizers(ctx context.Co
 	}
 	cr.SetFinalizers(finalizers)
 
-	err := r.client.Update(ctx, cr)
+	err = r.client.Update(ctx, cr)
 	if err != nil {
 		log.Error(err, "failed to update finalizers for backup", "backup", cr.Name)
 	}
@@ -1177,7 +1187,13 @@ func (r *ReconcilePerconaXtraDBClusterBackup) backupLeaseHolderStale(namespace s
 			if naming.BackupHolderId(bcp) != holder {
 				continue
 			}
-			return bcp.Status.State.IsTerminal() || !bcp.DeletionTimestamp.IsZero(), nil
+			if bcp.Status.State.IsTerminal() {
+				return true, nil
+			}
+			// A deleted backup may still be running. It releases the lock with
+			// its finalizer, once it has stopped.
+			releasesLock := controllerutil.ContainsFinalizer(bcp, naming.FinalizerReleaseLock)
+			return !bcp.DeletionTimestamp.IsZero() && !releasesLock, nil
 		}
 		return true, nil
 	}
@@ -1655,7 +1671,6 @@ func (r *ReconcilePerconaXtraDBClusterBackup) getBackupJob(
 
 func (r *ReconcilePerconaXtraDBClusterBackup) cleanUpJob(
 	ctx context.Context,
-	cluster *api.PerconaXtraDBCluster,
 	cr *api.PerconaXtraDBClusterBackup,
 ) error {
 	job, err := r.getBackupJob(ctx, cr)
@@ -1668,7 +1683,8 @@ func (r *ReconcilePerconaXtraDBClusterBackup) cleanUpJob(
 	}
 
 	// Set propagationPolicy=background because default deletion preserves pods.
-	if err := r.client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+	// The job is already gone if it was only waiting for its finalizer.
+	if err := r.client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
 		return errors.Wrap(err, "delete job")
 	}
 

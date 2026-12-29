@@ -44,6 +44,7 @@ import (
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/audit"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/backup/storage"
+	"github.com/percona/percona-xtradb-cluster-operator/pkg/pxc/users"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/util"
 	"github.com/percona/percona-xtradb-cluster-operator/pkg/version"
 )
@@ -184,6 +185,8 @@ type ReconcilePerconaXtraDBCluster struct {
 	newAuditClusterFunc func(cl client.Client, cr *api.PerconaXtraDBCluster) audit.Cluster
 	auditStateVersions  sync.Map
 	auditStateUnsaved   sync.Map
+
+	newUserManagerFunc func(addr, user, pass string, timeout int32) (users.Manager, error)
 }
 
 type lockStore struct {
@@ -498,7 +501,7 @@ func (r *ReconcilePerconaXtraDBCluster) Reconcile(ctx context.Context, request r
 	}
 
 	if o.CompareVersionWith("1.9.0") >= 0 {
-		err = r.reconcileReplication(ctx, o, userReconcileResult.updateReplicationPassword)
+		err = r.reconcileReplication(ctx, o)
 		if err != nil {
 			log.Info("reconcile replication error", "err", err.Error())
 		}

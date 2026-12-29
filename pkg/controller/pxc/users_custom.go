@@ -30,6 +30,11 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileCustomUsers(ctx context.Context
 
 	log := logf.FromContext(ctx)
 
+	if cr.IsReadOnly() {
+		log.Info("Skipping custom users reconciliation on replica cluster")
+		return nil
+	}
+
 	internalSecrets := corev1.Secret{}
 	err := r.client.Get(ctx,
 		types.NamespacedName{
@@ -42,7 +47,7 @@ func (r *ReconcilePerconaXtraDBCluster) reconcileCustomUsers(ctx context.Context
 		return errors.Wrap(err, "get internal sys users secret")
 	}
 
-	um, err := getUserManager(cr, &internalSecrets)
+	um, err := r.getUserManager(cr, &internalSecrets)
 	if err != nil {
 		return err
 	}
@@ -343,7 +348,7 @@ func upsertUserQuery(user *api.User) []string {
 	query := make([]string, 0)
 
 	for _, db := range user.DBs {
-		query = append(query, (fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", db)))
+		query = append(query, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", db))
 	}
 
 	withGrantOption := ""
@@ -352,7 +357,7 @@ func upsertUserQuery(user *api.User) []string {
 	}
 
 	for _, host := range user.Hosts {
-		query = append(query, (fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY ?", escapeIdentifier(user.Name), escapeIdentifier(host))))
+		query = append(query, fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY ?", escapeIdentifier(user.Name), escapeIdentifier(host)))
 
 		if len(user.Grants) > 0 {
 			grants := strings.Join(user.Grants, ",")

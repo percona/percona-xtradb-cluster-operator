@@ -74,8 +74,16 @@ func NewManager(addr string, user, pass string, timeout int32) (Manager, error) 
 	return um, nil
 }
 
+func NewManagerFromDB(db *sql.DB) Manager {
+	return Manager{db: db}
+}
+
 func (u *Manager) Close() error {
 	return u.db.Close()
+}
+
+func (u *Manager) Ping(ctx context.Context) error {
+	return u.db.PingContext(ctx)
 }
 
 func passwordExpireClause(exemptFromMySQLPolicies bool) string {

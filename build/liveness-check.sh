@@ -28,7 +28,7 @@ TIMEOUT=$((${LIVENESS_CHECK_TIMEOUT:-5} - 1))
 MYSQL_STATE=ready
 MYSQL_VERSION=$(mysqld -V | awk '{print $3}' | awk -F'.' '{print $1"."$2}')
 if [[ ${MYSQL_VERSION} =~ ^(8\.0|8\.4)$ && -f ${MYSQL_STATE_FILE} ]]; then
-	MYSQL_STATE=$(tr -d '\0' < ${MYSQL_STATE_FILE})
+	MYSQL_STATE=$(tr -d '\0' <"${MYSQL_STATE_FILE}")
 fi
 
 EXTRA_ARGS=""
@@ -42,10 +42,16 @@ else
 	MYSQL_CMDLINE="/usr/bin/timeout $TIMEOUT mysql -nNE --connect-timeout=$TIMEOUT ${EXTRA_ARGS}"
 fi
 
-STATUS=$(MYSQL_PWD="${MYSQL_PASSWORD}" $MYSQL_CMDLINE --init-command="SET SESSION wsrep_sync_wait=0;" -e "SHOW GLOBAL STATUS LIKE 'wsrep_cluster_status';" | sed -n -e '3p')
+OUTPUT=$(MYSQL_PWD="${MYSQL_PASSWORD}" $MYSQL_CMDLINE --init-command="SET SESSION wsrep_sync_wait=0;" -e "SHOW GLOBAL STATUS LIKE 'wsrep_cluster_status';" 2>&1)
+STATUS=$(grep -A 1 'wsrep_cluster_status$' <<<"${OUTPUT}" | sed -n -e '2p')
 set -x
 
 if [[ -n ${STATUS} && ${STATUS} == 'Primary' ]]; then
+	exit 0
+fi
+
+if [[ ${OUTPUT} == *"ERROR 1045"* ]]; then
+	echo "MySQL is running but rejected the monitor password, not killing it..."
 	exit 0
 fi
 
@@ -54,4 +60,5 @@ if [[ ${MYSQL_STATE} == "startup" ]]; then
 	exit 0
 fi
 
+echo "${OUTPUT}"
 exit 1

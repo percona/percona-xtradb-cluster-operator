@@ -2,6 +2,7 @@ package statefulset
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -781,4 +782,20 @@ func TestVolumes_ProxySQL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPMMPrerunProxysqlParams(t *testing.T) {
+	t.Run("operator defaults without proxysqlParams", func(t *testing.T) {
+		args := runPMMPrerun(t, pmmProxySQLEnvVars(""))
+
+		assert.Subset(t, args, []string{"--tls", "--tls-skip-verify"})
+	})
+
+	t.Run("proxysqlParams override the operator defaults", func(t *testing.T) {
+		args := runPMMPrerun(t, pmmProxySQLEnvVars("--no-tls-skip-verify"))
+
+		require.Subset(t, args, []string{"--tls", "--tls-skip-verify", "--no-tls-skip-verify"})
+		// pmm-admin uses the last value when a flag is repeated.
+		assert.Greater(t, slices.Index(args, "--no-tls-skip-verify"), slices.Index(args, "--tls-skip-verify"))
+	})
 }

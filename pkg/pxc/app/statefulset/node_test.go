@@ -2,7 +2,11 @@ package statefulset
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -972,4 +976,80 @@ func TestAppContainerDoesNotMountTheAuditFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPMMPrerunPxcParams(t *testing.T) {
+	tests := map[string]struct {
+		pxcParams           string
+		expectedQuerySource string
+		expectedArgs        []string
+	}{
+		"operator default without pxcParams": {
+			expectedQuerySource: "perfschema",
+		},
+		"operator default is kept with unrelated pxcParams": {
+			pxcParams:           "--disable-tablestats-limit=2000",
+			expectedQuerySource: "perfschema",
+			expectedArgs:        []string{"--disable-tablestats-limit=2000"},
+		},
+		"pxcParams override the query source": {
+			pxcParams:           "--query-source=none --disable-tablestats-limit=2000",
+			expectedQuerySource: "none",
+			expectedArgs:        []string{"--disable-tablestats-limit=2000"},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			args := runPMMPrerun(t, pmmPXCNodeEnvVars(tt.pxcParams))
+
+			require.GreaterOrEqual(t, len(args), 2)
+			assert.Equal(t, []string{"add", "mysql"}, args[:2])
+			assert.Subset(t, args, tt.expectedArgs)
+
+			// pmm-admin uses the last value when a flag is repeated.
+			var querySource string
+			for _, arg := range args {
+				if v, ok := strings.CutPrefix(arg, "--query-source="); ok {
+					querySource = v
+				}
+			}
+			assert.Equal(t, tt.expectedQuerySource, querySource)
+		})
+	}
+}
+
+// runPMMPrerun runs build/pmm-prerun.sh against a fake pmm-admin
+// and returns the arguments of the "pmm-admin add" call.
+func runPMMPrerun(t *testing.T, envs []corev1.EnvVar) []string {
+	t.Helper()
+
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "add-args")
+	pmmAdmin := `#!/bin/bash
+case "$1" in
+	status) echo '{"connected": true}' ;;
+	add) printf '%s\n' "$@" >"$ADD_ARGS_FILE" ;;
+esac
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pmm-admin"), []byte(pmmAdmin), 0o755))
+
+	// Read the script here so that go test doesn't reuse cached results after it changes.
+	script, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "build", "pmm-prerun.sh"))
+	require.NoError(t, err)
+
+	cmd := exec.Command("bash", "-c", string(script))
+	cmd.Env = append(os.Environ(),
+		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"ADD_ARGS_FILE="+argsFile,
+	)
+	for _, env := range envs {
+		cmd.Env = append(cmd.Env, env.Name+"="+env.Value)
+	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	args, err := os.ReadFile(argsFile)
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSpace(string(args)), "\n")
 }

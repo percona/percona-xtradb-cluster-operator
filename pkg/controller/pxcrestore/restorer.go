@@ -11,6 +11,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -88,7 +89,7 @@ func (s *s3) Validate(ctx context.Context) error {
 		return errors.New("backup not found")
 	}
 
-	if err := validatePITRTarget(s.bcp, s.cr); err != nil {
+	if err := s.validateCloudPITRTarget(ctx); err != nil {
 		return errors.Wrap(err, "invalid pitr target")
 	}
 	return nil
@@ -251,7 +252,7 @@ func (s *azure) Validate(ctx context.Context) error {
 		return errors.New("no backups found")
 	}
 
-	if err := validatePITRTarget(s.bcp, s.cr); err != nil {
+	if err := s.validateCloudPITRTarget(ctx); err != nil {
 		return errors.Wrap(err, "invalid pitr target")
 	}
 	return nil
@@ -489,6 +490,49 @@ func (opts *restorerOptions) ValidateJob(ctx context.Context, job *batchv1.Job) 
 	return nil
 }
 
+// validateCloudPITRTarget validates the PITR target of an object-storage backup.
+func (opts *restorerOptions) validateCloudPITRTarget(ctx context.Context) error {
+	bcp := opts.bcp
+
+	isDate := opts.cr.Spec.PITR != nil && opts.cr.Spec.PITR.Type == api.PITRTypeDate
+	// With backupSource, the latest restorable time is already set from the target date.
+	if isDate && opts.cr.Spec.BackupSource == nil && bcp.GetType() == api.BackupTypeIncremental {
+		latest, err := opts.baseLatestRestorableTime(ctx)
+		if err != nil {
+			return errors.Wrap(err, "get latest restorable time of the base backup")
+		}
+		bcp = bcp.DeepCopy()
+		bcp.Status.LatestRestorableTime = latest
+	}
+
+	return validatePITRTarget(bcp, opts.cr)
+}
+
+// baseLatestRestorableTime returns the latest restorable time of the full backup
+// that the incremental backup is chained to, because it's tracked only on full
+// backups. It returns nil if the base backup object doesn't exist.
+func (opts *restorerOptions) baseLatestRestorableTime(ctx context.Context) (*metav1.Time, error) {
+	// The backup may belong to a different cluster than the one being restored.
+	sourceCluster := &api.PerconaXtraDBCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      opts.bcp.Spec.PXCCluster,
+			Namespace: opts.bcp.Namespace,
+		},
+	}
+	baseDest := opts.bcp.Status.Destination.IncrementalBaseDestination()
+
+	base, err := backup.GetBackupByDestinationLeaf(ctx, opts.k8sClient, sourceCluster,
+		opts.bcp.Status.IntoBackupStorageSpec(), baseDest.BackupName())
+	if err != nil {
+		if errors.Is(err, backup.ErrBaseBackupNotFound) {
+			return nil, nil
+		}
+		return nil, errors.Wrap(err, "get base backup")
+	}
+
+	return base.Status.LatestRestorableTime, nil
+}
+
 func validatePITRTarget(
 	backup *api.PerconaXtraDBClusterBackup,
 	restore *api.PerconaXtraDBClusterRestore,
@@ -519,6 +563,12 @@ func validatePITRDatetime(
 
 	if backup.Status.LatestRestorableTime.Time.Before(targetTime) {
 		return errors.New("target datetime is after the latest restorable time")
+	}
+
+	// Binlogs can only be replayed forward from the backup.
+	if backup.GetType() == api.BackupTypeIncremental &&
+		backup.Status.CompletedAt != nil && targetTime.Before(backup.Status.CompletedAt.Time) {
+		return errors.New("target datetime is before the completion time of the incremental backup, use an earlier backup")
 	}
 	return nil
 }

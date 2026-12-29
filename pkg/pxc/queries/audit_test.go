@@ -1,9 +1,12 @@
 package queries
 
 import (
+	"context"
 	"database/sql/driver"
 	"testing"
+	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-sql-driver/mysql"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -42,4 +45,21 @@ func TestAuditCallResult(t *testing.T) {
 			assert.Equal(t, tt.refused, errors.As(err, &refused))
 		})
 	}
+}
+
+func TestAuditRemoveFilterWaitsForReplicatedRows(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	mock.ExpectExec("SET SESSION wsrep_sync_wait=1").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT audit_log_filter_remove_filter(?)").WithArgs("old").
+		WillReturnRows(sqlmock.NewRows([]string{"answer"}).AddRow("OK"))
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	p := &Database{db: db}
+	require.NoError(t, p.AuditRemoveFilter(ctx, "old"))
+	require.NoError(t, mock.ExpectationsWereMet())
 }

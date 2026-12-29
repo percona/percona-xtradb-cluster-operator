@@ -1437,11 +1437,11 @@ func TestReconcileAuditLog_FailedRecheckKeepsTheEnabledState(t *testing.T) {
 	r := auditReconciler(t, fa, nil, append([]runtime.Object{cr, auditFlagCM(cr, "true")}, auditPods(cr, 3)...)...)
 	putAuditState(t, r.client, cr, enabledState(cr, wanted, time.Now().Add(-11*time.Minute)))
 
-	require.EqualError(t, r.reconcileAuditLog(t.Context(), cr), "read audit filters: invalid connection")
+	require.EqualError(t, r.reconcileAuditLog(t.Context(), cr), "read audit tables: invalid connection")
 
 	assert.Equal(t, api.AuditLogStateEnabled, cr.Status.AuditLog.State)
 	assert.EqualValues(t, 3, cr.Status.AuditLog.Ready)
-	assert.Equal(t, "check failed: read audit filters: invalid connection", cr.Status.AuditLog.Message)
+	assert.Equal(t, "check failed: read audit tables: invalid connection", cr.Status.AuditLog.Message)
 	assert.Empty(t, fa.log)
 
 	fa.filtersErr = nil

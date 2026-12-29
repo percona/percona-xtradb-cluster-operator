@@ -36,10 +36,10 @@ type fakeCluster struct {
 	failSession   map[string]bool
 	failRotate    map[string]bool
 	own           map[string]*fakeTables
-	rulesReads    int
-	failRulesAt   int
 	filtersReads  int
 	failFiltersAt int
+	syncedReads   int
+	failSyncedAt  int
 	log           []string
 	reads         []string
 }
@@ -185,17 +185,17 @@ func (n *fakeNode) AuditRules(context.Context) ([]queries.AuditRule, error) {
 	if n.f.noTables {
 		return nil, errors.New("Table 'mysql.audit_log_user' doesn't exist")
 	}
-	if n.pod == n.f.names[0] {
-		n.f.rulesReads++
-		if n.f.rulesReads == n.f.failRulesAt {
-			return nil, errors.New("Lost connection to MySQL server during query")
-		}
-	}
 	return n.rules(), nil
 }
 
 func (n *fakeNode) AuditTablesSynced(context.Context) (map[string]uint64, []queries.AuditRule, error) {
 	n.f.reads = append(n.f.reads, n.pod+":synced_tables")
+	if n.pod == n.f.names[0] {
+		n.f.syncedReads++
+		if n.f.syncedReads == n.f.failSyncedAt {
+			return nil, nil, errors.New("Lost connection to MySQL server during query")
+		}
+	}
 	return n.filters(), n.rules(), nil
 }
 
@@ -460,10 +460,50 @@ func TestApply_ChangedDefinition(t *testing.T) {
 		"p0:set_filter(" + wanted[0].Filter + ")",
 		"p0:set_user(%," + wanted[0].Filter + ")",
 		"p1:flush", "p2:flush",
-		"p0:remove_filter(" + old[0].Filter + ")",
+		"p1:remove_filter(" + old[0].Filter + ")",
 	}, f.writes())
 	assert.Empty(t, res.Replaced)
 	assert.EqualValues(t, 3, res.Ready)
+}
+
+func TestApply_OldFilterIsRemovedOnAnotherPod(t *testing.T) {
+	tests := []struct {
+		name    string
+		pods    []string
+		broken  []string
+		remover string
+	}{
+		{name: "three ready pods", pods: []string{"p0", "p1", "p2"}, remover: "p1"},
+		{name: "the second pod cannot take the call", pods: []string{"p0", "p1", "p2"}, broken: []string{"p1"}, remover: "p2"},
+		{name: "one ready pod", pods: []string{"p0"}, remover: "p0"},
+		{name: "no other pod can take the call", pods: []string{"p0", "p1", "p2"}, broken: []string{"p1", "p2"}, remover: "p0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":true}}`})
+			wanted := specRules(t, &api.AuditLogSpec{Filter: `{"filter":{"log":false}}`})
+			f := newFake(tt.pods...)
+			for _, r := range old {
+				f.assign(r.User, r.Filter)
+			}
+			f.syncAll()
+			for _, p := range tt.broken {
+				f.notActive[p] = true
+			}
+
+			_, err := Apply(t.Context(), f, Input{Pods: f.pods(), Wanted: wanted, Recorded: f.recordAll(old), Account: "operator@%", BeforeAssign: noopBeforeAssign})
+
+			require.NoError(t, err)
+			var removals []string
+			for _, w := range f.writes() {
+				if strings.Contains(w, "remove_filter") {
+					removals = append(removals, w)
+				}
+			}
+			assert.Equal(t, []string{tt.remover + ":remove_filter(" + old[0].Filter + ")"}, removals)
+			assert.NotContains(t, f.filters, old[0].Filter)
+		})
+	}
 }
 
 func TestApply_RefusedDefinitionChangesNothing(t *testing.T) {
@@ -618,7 +658,7 @@ func TestApply_PodThatCannotBeReadPostponesEveryWrite(t *testing.T) {
 		"p0:set_filter(" + wanted[0].Filter + ")",
 		"p0:set_user(%," + wanted[0].Filter + ")",
 		"p1:flush", "p2:flush",
-		"p0:remove_filter(" + old[0].Filter + ")",
+		"p1:remove_filter(" + old[0].Filter + ")",
 	}, f.writes())
 	assert.EqualValues(t, 3, res.Ready)
 }
@@ -1037,7 +1077,7 @@ func TestApply_ReplacedIsReturnedWhenReadAfterAssignFails(t *testing.T) {
 	f := newFake("p0", "p1", "p2")
 	f.assign("%", "mine")
 	f.syncAll()
-	f.failFiltersAt = 2
+	f.failFiltersAt = 1
 
 	res, err := Apply(ctx, f, Input{Pods: f.pods(), Wanted: defaultRules(t), Account: "operator@%", BeforeAssign: noopBeforeAssign})
 	require.ErrorContains(t, err, "read audit filters")
@@ -1059,18 +1099,18 @@ func TestApply_FailedReadInAPassThatWritesNothingIsAReadError(t *testing.T) {
 			message: "p0 unreachable",
 		},
 		{
-			name:    "rules cannot be read",
-			fail:    func(f *fakeCluster) { f.failRulesAt = 1 },
-			message: "read audit rules: Lost connection to MySQL server during query",
+			name:    "tables cannot be read",
+			fail:    func(f *fakeCluster) { f.failSyncedAt = 1 },
+			message: "read audit tables: Lost connection to MySQL server during query",
 		},
 		{
 			name:    "filters cannot be read before the unused ones are removed",
-			fail:    func(f *fakeCluster) { f.failFiltersAt = 2 },
+			fail:    func(f *fakeCluster) { f.failFiltersAt = 1 },
 			message: "read audit filters: Lost connection to MySQL server during query",
 		},
 		{
 			name:    "filters cannot be read before the pods are checked",
-			fail:    func(f *fakeCluster) { f.failFiltersAt = 3 },
+			fail:    func(f *fakeCluster) { f.failFiltersAt = 2 },
 			message: "read audit filters: Lost connection to MySQL server during query",
 		},
 	}

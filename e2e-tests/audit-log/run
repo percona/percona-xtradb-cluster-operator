@@ -49,6 +49,13 @@ expect_eq() {
 	fi
 }
 
+sleeping_session() {
+	local id
+
+	id=$(audit_sql "${pods[0]}" "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO = '$open_sleep'")
+	[[ -n $id ]] && echo "$id"
+}
+
 check_statement() {
 	local stage=$1
 	local sql=$2
@@ -104,6 +111,15 @@ audit_check_pods_unchanged "$cluster" "$before"
 desc 'log everything through spec.pxc.auditLog.filter'
 before=$(audit_pod_state "$cluster")
 start_captures everything
+open_marker="audit_open_$RANDOM"
+open_sleep="SELECT SLEEP(3600)"
+kubectl exec "${pods[0]}" -c pxc -- bash -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -s -e "$0"' \
+	"$open_sleep; CREATE TABLE auditdb.$open_marker (id int primary key)" \
+	>"$tmp_dir/open-session.out" 2>"$tmp_dir/open-session.err" &
+open_session=$!
+retry 30 2 sleeping_session
+open_id=$(sleeping_session)
+trap 'audit_sql "${pods[0]}" "KILL $open_id" || true' EXIT
 rules_hash=$(audit_rules_hash "$cluster")
 patch_cluster "$cluster" '{"spec":{"pxc":{"auditLog":{"filter":"{\"filter\": {\"log\": true}}"}}}}'
 wait_audit_rules_changed "$cluster" "$rules_hash"
@@ -116,6 +132,22 @@ new_filter=$(audit_sql "${pods[0]}" "SELECT filtername FROM mysql.audit_log_user
 }
 expect_eq "$(audit_sql "${pods[0]}" "SELECT COUNT(*) FROM mysql.audit_log_filter WHERE name='$default_filter'")" "0" "old operator filter"
 check_statement everything "SELECT '%s'" 1
+[[ $(sleeping_session) == "$open_id" ]] || {
+	echo "${pods[0]}: the session opened before the change is not running $open_sleep"
+	cat "$tmp_dir/open-session.out" "$tmp_dir/open-session.err"
+	exit 1
+}
+audit_sql "${pods[0]}" "KILL QUERY $open_id"
+wait "$open_session" || {
+	cat "$tmp_dir/open-session.out" "$tmp_dir/open-session.err"
+	exit 1
+}
+trap - EXIT
+sleep 10
+[[ $(audit_on_disk "${pods[0]}" "$open_marker") -gt 0 ]] || {
+	echo "${pods[0]}: $open_marker from the session opened before the change is not recorded on disk"
+	exit 1
+}
 stop_captures
 audit_check_pods_unchanged "$cluster" "$before"
 

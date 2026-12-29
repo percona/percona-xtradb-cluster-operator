@@ -109,13 +109,9 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 	}
 	defer first.Close()
 
-	existing, err := first.AuditFilters(ctx)
+	existing, current, err := first.AuditTablesSynced(ctx)
 	if err != nil {
-		return Result{}, &ReadError{Err: errors.Wrap(err, "read audit filters")}
-	}
-	current, err := first.AuditRules(ctx)
-	if err != nil {
-		return Result{}, &ReadError{Err: errors.Wrap(err, "read audit rules")}
+		return Result{}, &ReadError{Err: errors.Wrap(err, "read audit tables")}
 	}
 	writes := writesTables(existing, current, in.Wanted)
 	if writes {
@@ -187,7 +183,7 @@ func Apply(ctx context.Context, c Cluster, in Input) (Result, error) {
 		}
 	}
 
-	if err := removeUnusedFilters(ctx, first, in.Wanted); err != nil {
+	if err := removeUnusedFiltersElsewhere(ctx, c, first, in.Pods, in.Wanted); err != nil {
 		return Result{Replaced: result.Replaced}, readError(err, writes)
 	}
 
@@ -440,19 +436,53 @@ func rollback(ctx context.Context, n Node, accounts []string, have map[string]st
 	return nil
 }
 
+func removeUnusedFiltersElsewhere(ctx context.Context, c Cluster, first Node, pods []Pod, wanted []Rule) error {
+	unused, err := unusedFilters(ctx, first, wanted)
+	if err != nil || len(unused) == 0 {
+		return err
+	}
+	var refused []string
+	for _, p := range pods[1:] {
+		err = onPod(ctx, c, p.Name, func(n Node) error { return removeFilters(ctx, n, unused) })
+		if err == nil {
+			return nil
+		}
+		refused = append(refused, fmt.Sprintf("%s: %v", p.Name, err))
+	}
+	if len(refused) > 0 {
+		logf.FromContext(ctx).Info("removing unused audit filters on the first pod", "pod", pods[0].Name, "filters", unused, "refused", refused)
+	}
+	return removeFilters(ctx, first, unused)
+}
+
 func removeUnusedFilters(ctx context.Context, n Node, wanted []Rule) error {
+	unused, err := unusedFilters(ctx, n, wanted)
+	if err != nil {
+		return err
+	}
+	return removeFilters(ctx, n, unused)
+}
+
+func unusedFilters(ctx context.Context, n Node, wanted []Rule) ([]string, error) {
 	used := make(map[string]bool, len(wanted))
 	for _, r := range wanted {
 		used[r.Filter] = true
 	}
 	filters, err := n.AuditFilters(ctx)
 	if err != nil {
-		return errors.Wrap(err, "read audit filters")
+		return nil, errors.Wrap(err, "read audit filters")
 	}
+	var unused []string
 	for _, name := range slices.Sorted(maps.Keys(filters)) {
-		if !IsOperatorFilter(name) || used[name] {
-			continue
+		if IsOperatorFilter(name) && !used[name] {
+			unused = append(unused, name)
 		}
+	}
+	return unused, nil
+}
+
+func removeFilters(ctx context.Context, n Node, names []string) error {
+	for _, name := range names {
 		if err := n.AuditRemoveFilter(ctx, name); err != nil {
 			return errors.Wrapf(err, "remove filter %s", name)
 		}

@@ -90,6 +90,7 @@ var (
 func init() {
 	prometheus.MustRegister(pxcBinlogCollectorBackupSuccess)
 	prometheus.MustRegister(pxcBinlogCollectorBackupFailure)
+	prometheus.MustRegister(pxcBinlogCollectorBackupSkip)
 	prometheus.MustRegister(pxcBinlogCollectorLastProcessingTime)
 	prometheus.MustRegister(pxcBinlogCollectorLastUploadTime)
 	prometheus.MustRegister(pxcBinlogCollectorGapDetected)

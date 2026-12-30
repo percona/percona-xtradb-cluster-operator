@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	tmock "github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1091,4 +1092,28 @@ func TestWriteLastSetThrottled(t *testing.T) {
 		assert.False(t, c.lastSetPending)
 		assert.Equal(t, 2*lastSetWriteInterval, time.Since(start), "the flush waits for the rest of the interval")
 	})
+}
+
+func TestCollectorMetricsRegistered(t *testing.T) {
+	t.Parallel()
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+
+	registered := make(map[string]bool, len(families))
+	for _, f := range families {
+		registered[f.GetName()] = true
+	}
+
+	for _, name := range []string{
+		"pxc_binlog_collector_success_total",
+		"pxc_binlog_collector_failure_total",
+		"pxc_binlog_collector_skip_total",
+		"pxc_binlog_collector_uploaded_total",
+		"pxc_binlog_collector_last_processing_timestamp",
+		"pxc_binlog_collector_last_upload_timestamp",
+		"pxc_binlog_collector_gap_detected_total",
+	} {
+		assert.True(t, registered[name], "metric %s must be registered with Prometheus", name)
+	}
 }

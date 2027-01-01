@@ -1400,3 +1400,30 @@ func TestAuditLogManaged(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigHasKey(t *testing.T) {
+	tests := map[string]struct {
+		crVersion     string
+		configuration string
+		expected      bool
+	}{
+		"underscores":               {"1.21.0", "[mysqld]\nmax_connections=100", true},
+		"dashes":                    {"1.21.0", "[mysqld]\nmax-connections=100", true},
+		"dashes in older crVersion": {"1.20.0", "[mysqld]\nmax-connections=100", false},
+		"other option":              {"1.21.0", "[mysqld]\nmax-connections-extra=100", false},
+		"other section":             {"1.21.0", "[client]\nmax-connections=100", false},
+		"no configuration":          {"1.21.0", "", false},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cr := &PerconaXtraDBCluster{}
+			cr.Spec.CRVersion = tt.crVersion
+			cr.Spec.PXC = &PXCSpec{PodSpec: &PodSpec{Configuration: tt.configuration}}
+
+			hasKey, err := cr.ConfigHasKey("mysqld", "max_connections")
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, hasKey)
+		})
+	}
+}

@@ -297,6 +297,12 @@ func TestReconcileAutotuneConfigMapLegacy(t *testing.T) {
 			wantExists:    true,
 			wantMissing:   []string{"innodb_buffer_pool_size", "max_connections"},
 		},
+		"user options with dashes are not tuned": {
+			limits:        corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+			configuration: "[mysqld]\ninnodb-buffer-pool-size=128M\nmax-connections=50",
+			wantExists:    true,
+			wantMissing:   []string{"innodb_buffer_pool_size", "max_connections"},
+		},
 		"memory request only": {
 			limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
 		},

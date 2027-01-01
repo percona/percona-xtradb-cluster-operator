@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -1994,7 +1995,8 @@ func (cr *PerconaXtraDBCluster) CompareMySQLVersion(ver string) (int, error) {
 	return statusVer.Compare(v.Must(v.NewVersion(ver))), nil
 }
 
-// ConfigHasKey check if cr.Spec.PXC.Configuration has given key in given section
+// ConfigHasKey check if cr.Spec.PXC.Configuration has given key in given section.
+// To mysqld, max-connections and max_connections are the same option.
 func (cr *PerconaXtraDBCluster) ConfigHasKey(section, key string) (bool, error) {
 	file, err := ini.LoadSources(ini.LoadOptions{AllowBooleanKeys: true}, []byte(cr.Spec.PXC.Configuration))
 	if err != nil {
@@ -2007,7 +2009,16 @@ func (cr *PerconaXtraDBCluster) ConfigHasKey(section, key string) (bool, error) 
 		return false, errors.Wrap(err, "get section")
 	}
 
-	return s.HasKey(key), nil
+	if s.HasKey(key) {
+		return true, nil
+	}
+	// Older clusters keep their configuration, so upgrading the operator doesn't restart them.
+	if cr.CompareVersionWith("1.21.0") < 0 {
+		return false, nil
+	}
+	return slices.ContainsFunc(s.KeyStrings(), func(name string) bool {
+		return strings.ReplaceAll(name, "-", "_") == key
+	}), nil
 }
 
 const AffinityTopologyKeyOff = "none"
